@@ -26,9 +26,15 @@ const toolError = (message) => Object.assign(new Error(message), { fromTool: tru
 // on with --resume. Its only tools are the three that read files (Read, Glob, Grep). --restricted keeps them inside
 // Crosstalk's own folders and the shared folders (--add-dir) and ignores the user's own Claude Code settings;
 // --permission-mode dontAsk turns down anything else without asking; --strict-mcp-config skips the user's MCP servers.
+// Secret files Claude is never allowed to read, even inside a shared or project folder (keys, passwords, tokens).
+// (Codex can't be stopped this way; the window says so.)
+export const SECRET_FILES = ["Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)", "Read(**/*.key)", "Read(**/id_rsa*)", "Read(**/id_ed25519*)", "Read(**/.ssh/**)"];
+
+// A conversation carried on from Claude Code (a project room) starts as a copy: --resume <its id> --fork-session, so
+// the original conversation in Claude Code is never changed. Claude answers with the copy's new id.
 export const claudeAdapter = {
   newSession: () => randomUUID(),
-  args: ({ session, isNew, readable = [] }) => [
+  args: ({ session, isNew, fork, readable = [] }) => [
     "-p",
     "--output-format",
     "json",
@@ -38,9 +44,10 @@ export const claudeAdapter = {
     "--permission-mode",
     "dontAsk",
     "--strict-mcp-config",
+    "--disallowedTools",
+    ...SECRET_FILES,
     ...(readable.length ? ["--add-dir", ...readable] : []),
-    isNew ? "--session-id" : "--resume",
-    session,
+    ...(isNew ? ["--session-id", session] : fork ? ["--resume", session, "--fork-session"] : ["--resume", session]),
   ],
   parse(stdout) {
     const line = stdout.trim().split(/\r?\n/).reverse().find((l) => l.trim().startsWith("{"));
@@ -57,13 +64,33 @@ export const claudeAdapter = {
 // --image so Codex sees them; other files and shared folders it reads by their location. Its read-only sandbox can't
 // change anything, but unlike Claude's restricted mode it can read any file on the PC (tested 2026-12-13): Codex has
 // no setting to limit what it reads, so the window says so next to Codex.
+// What Crosstalk switches off in Codex for its own runs (the user's Codex app keeps its settings): controlling the
+// browser or the computer and app connectors aren't for an AI in a chat. Codex also loads the plugins and helper
+// servers (MCP servers) from its config.toml in every run; the Codex desktop app adds browser, Chrome and
+// computer-use plugins and a JavaScript helper that crashed in the read-only sandbox ("the file reader failed to
+// start"). So each one listed there is switched off too, as Claude's --strict-mcp-config does for Claude.
+export const CODEX_OFF = ["browser_use", "browser_use_external", "in_app_browser", "computer_use", "apps"];
+export function codexExtrasOff(home = process.env.CODEX_HOME || path.join(os.homedir(), ".codex")) {
+  let config = "";
+  try {
+    config = fs.readFileSync(path.join(home, "config.toml"), "utf8");
+  } catch {
+    return [];
+  }
+  const off = [];
+  for (const [, quote, name] of config.matchAll(/^\[mcp_servers\.("?)([\w@-]+)\1\]\s*$/gm)) off.push(`mcp_servers.${name}.enabled=false`);
+  for (const [, quote, name] of config.matchAll(/^\[plugins\.("?)([\w@-]+)\1\]\s*$/gm)) off.push(`plugins.${name}.enabled=false`);
+  return off.flatMap((setting) => ["-c", setting]);
+}
+
 export const codexAdapter = {
   newSession: null, // Codex makes its own id; Crosstalk reads it from the first answer
   args: ({ session, outFile, pictures = [] }) => {
     const images = pictures.flatMap((p) => ["--image", p]);
+    const off = [...CODEX_OFF.flatMap((name) => ["--disable", name]), ...codexExtrasOff()];
     return session
-      ? ["exec", "--json", "--sandbox", "read-only", "-o", outFile, "resume", ...images, "--skip-git-repo-check", session, "-"]
-      : ["exec", ...images, "--json", "--sandbox", "read-only", "--skip-git-repo-check", "-o", outFile, "-"];
+      ? ["exec", ...off, "--json", "--sandbox", "read-only", "-o", outFile, "resume", ...images, "--skip-git-repo-check", session, "-"]
+      : ["exec", ...off, ...images, "--json", "--sandbox", "read-only", "--skip-git-repo-check", "-o", outFile, "-"];
   },
   parse(stdout, outText, session) {
     let thread = session ?? null;
@@ -172,7 +199,7 @@ export function cleanEnv() {
 // ever passes its own fixed flags, session ids and a temp file path there, so each is checked and quoted; a message
 // never goes on that line.
 function cmdQuote(a) {
-  if (!/^[\w\-.:\\/ @]*$/.test(a)) throw new Error(`Crosstalk won't pass "${a}" to cmd.exe.`);
+  if (!/^[\w\-.:\\/ @=]*$/.test(a)) throw new Error(`Crosstalk won't pass "${a}" to cmd.exe.`);
   return `"${a}"`;
 }
 
@@ -232,11 +259,11 @@ export async function isSignedIn(agent) {
 }
 
 // Wake one AI: send it the prompt, wait for its answer. Resolves to { text, session }.
-export function runAgent(agent, prompt, { cwd, session, timeoutMs = 5 * 60_000, onKill, pictures = [], readable = [] } = {}) {
+export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs = 5 * 60_000, onKill, pictures = [], readable = [] } = {}) {
   const isNew = !session;
   if (isNew && agent.adapter.newSession) session = agent.adapter.newSession();
   const outFile = path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}.txt`);
-  const args = agent.adapter.args({ session, isNew, outFile, pictures, readable });
+  const args = agent.adapter.args({ session, isNew, fork, outFile, pictures, readable });
 
   return new Promise((resolve, reject) => {
     let child;

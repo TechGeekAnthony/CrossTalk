@@ -7,6 +7,12 @@ const log = $("log");
 const text = $("text");
 let state = null;
 let shown = ""; // the last message drawn, to know when to scroll
+// The room on screen (remembered between visits), and the last message seen in each room (for the "new" dot).
+let current = localStorage.getItem("crosstalk-room") || "general";
+const seen = JSON.parse(localStorage.getItem("crosstalk-seen") || "{}");
+// (a room that was just made can be picked before the window hears about it, and one deleted elsewhere falls back
+// to General: so requests always name room().id, the room actually on screen)
+const room = () => state.rooms.find((r) => r.id === current) ?? state.rooms[0];
 
 function el(tag, cls, content) {
   const e = document.createElement(tag);
@@ -89,15 +95,16 @@ function attachmentsView(list) {
 
 function drawMessages() {
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  const messages = room().messages;
   log.replaceChildren();
-  if (!state.messages.length) {
+  if (!messages.length) {
     const empty = el("div", "empty");
     empty.append(el("h2", null, "Start the conversation"));
     empty.append(el("p", null, "Say something to everyone, or @mention an AI (like @Claude or @Codex) to bring it in. AIs can @mention each other too."));
     log.append(empty);
     return;
   }
-  for (const m of state.messages) {
+  for (const m of messages) {
     if (m.from === "system") {
       log.append(el("div", "msg system", m.text));
       continue;
@@ -115,9 +122,13 @@ function drawMessages() {
     row.append(avatar(a.name, a.color), body);
     log.append(row);
   }
-  const last = state.messages.at(-1).id;
+  const last = messages.at(-1).id;
   if (atBottom || last !== shown) log.scrollTop = log.scrollHeight;
   shown = last;
+  if (seen[room().id] !== last) {
+    seen[room().id] = last;
+    localStorage.setItem("crosstalk-seen", JSON.stringify(seen));
+  }
 }
 
 const STATUS = {
@@ -135,15 +146,47 @@ const BUSY = new Set(["installing", "checking", "signing-in"]);
 const NEEDS_CONNECT = new Set(["missing", "signin"]);
 const usable = (a) => !NEEDS_CONNECT.has(a.status) && !BUSY.has(a.status) && a.status !== "soon";
 
+// An AI's state in the room on screen: thinking or had a problem here, else its own state (ready, needs sign-in…).
+const statusHere = (a) => (a.status === "ready" ? room().activity[a.id] ?? "ready" : a.status);
+
+function drawRooms() {
+  const list = $("rooms");
+  list.replaceChildren();
+  for (const r of state.rooms) {
+    const li = el("li", `room${r.id === room().id ? " on" : ""}`);
+    li.append(el("span", "room-icon", r.folder ? "📁" : "#"), el("span", "room-label", r.name));
+    const busy = Object.values(r.activity).includes("thinking");
+    const fresh = r.id !== room().id && r.messages.length && seen[r.id] !== r.messages.at(-1).id;
+    if (busy) li.append(el("span", "dot thinking"));
+    else if (fresh) li.append(el("span", "new-dot"));
+    li.title = r.folder ?? r.name;
+    li.onclick = () => openRoom(r.id);
+    list.append(li);
+  }
+  const r = room();
+  $("room-name").textContent = r.name;
+  $("room-info").textContent = [r.folder, r.claudeFrom && `Claude carried on "${r.claudeFrom}"`].filter(Boolean).join(" · ");
+  $("delete-room").hidden = r.id === "general";
+}
+
+function openRoom(id) {
+  current = id;
+  localStorage.setItem("crosstalk-room", id);
+  shown = "";
+  draw();
+  text.focus();
+}
+
 function drawAgents() {
   const list = $("agents");
   list.replaceChildren();
   for (const a of state.agents) {
     const li = el("li", `agent${usable(a) ? "" : " dim"}`);
     const who = el("div", "who");
-    who.append(el("span", null, a.name), el("span", "state", `${a.maker} · ${STATUS[a.status] ?? a.status}`));
+    const here = statusHere(a);
+    who.append(el("span", null, a.name), el("span", "state", `${a.maker} · ${STATUS[here] ?? here}`));
     if (usable(a) && a.reads) who.append(el("span", "reads", a.reads));
-    li.append(avatar(a.name, a.color, BUSY.has(a.status) ? "thinking" : a.status), who);
+    li.append(avatar(a.name, a.color, BUSY.has(here) ? "thinking" : here), who);
     if (a.status === "soon") li.title = `${a.name} can join in a later version of Crosstalk`;
     else if (NEEDS_CONNECT.has(a.status) || a.error) {
       const b = el("button", "connect", a.error ? "Try again" : "Connect");
@@ -178,21 +221,22 @@ function drawAgents() {
     c.onclick = () => mention(a.name);
     chips.append(c);
   }
-  const thinking = state.agents.filter((a) => a.status === "thinking").map((a) => a.name);
+  const thinking = state.agents.filter((a) => statusHere(a) === "thinking").map((a) => a.name);
   $("typing").textContent = thinking.length ? `${thinking.join(" and ")} ${thinking.length > 1 ? "are" : "is"} thinking…` : "";
   const sharedList = $("shared");
   sharedList.replaceChildren();
-  for (const f of state.shared) {
+  const shared = room().shared;
+  for (const f of shared) {
     const li = el("li", null, `📁 ${f.name}`);
     li.title = f.path;
     const x = el("button", "unshare", "×");
     x.type = "button";
     x.title = `Stop sharing ${f.path}`;
-    x.onclick = () => call("/api/unshare", { path: f.path }).catch((err) => alert(err.message));
+    x.onclick = () => call("/api/unshare", { room: room().id, path: f.path }).catch((err) => alert(err.message));
     li.append(x);
     sharedList.append(li);
   }
-  $("shared-box").hidden = !state.shared.length;
+  $("shared-box").hidden = !shared.length;
   const pause = $("pause");
   pause.textContent = state.paused ? "Paused: click to resume" : "Pause all AIs";
   pause.classList.toggle("on", state.paused);
@@ -207,14 +251,19 @@ function mention(name) {
 
 // ---------- live updates and sending ----------
 
+function draw() {
+  drawRooms();
+  drawAgents();
+  drawMessages();
+  drawVoice();
+}
+
 function connect() {
   const events = new EventSource("/api/events");
   events.addEventListener("state", (e) => {
     state = JSON.parse(e.data);
     $("banner").hidden = true;
-    drawAgents();
-    drawMessages();
-    drawVoice();
+    draw();
   });
   events.onerror = () => {
     $("banner").textContent = "Lost touch with Crosstalk. Is it still running? Trying again…";
@@ -354,7 +403,7 @@ $("composer").addEventListener("submit", async (e) => {
   $("send").disabled = true;
   $("error").hidden = true;
   try {
-    await call("/api/send", { text: value, attachments: pending.map((p) => (p.kind === "folder" ? { kind: "folder", path: p.path } : { id: p.id })) });
+    await call("/api/send", { room: room().id, text: value, attachments: pending.map((p) => (p.kind === "folder" ? { kind: "folder", path: p.path } : { id: p.id })) });
     text.value = "";
     for (const p of pending) if (p.preview) URL.revokeObjectURL(p.preview);
     pending = [];
@@ -504,6 +553,87 @@ document.addEventListener("keydown", (e) => {
     stopRecording(true);
   }
 }, true);
+
+// ---------- rooms: making and deleting ----------
+
+const dialog = $("room-dialog");
+let newRoom = { folder: null, session: null };
+
+function drawDialog(conversations = null) {
+  $("room-folder").textContent = newRoom.folder ?? "None (a plain chat)";
+  $("room-folder").title = newRoom.folder ?? "";
+  $("room-unpick").hidden = !newRoom.folder;
+  $("room-pick").textContent = newRoom.folder ? "Change…" : "Choose…";
+  $("room-warning").hidden = !newRoom.folder;
+  if (conversations === null) return;
+  const list = $("history");
+  list.replaceChildren();
+  $("history-box").hidden = !conversations.length;
+  const option = (id, title, detail) => {
+    const li = el("li");
+    const label = el("label");
+    const radio = el("input");
+    radio.type = "radio";
+    radio.name = "history";
+    radio.checked = newRoom.session === id;
+    radio.onchange = () => (newRoom.session = id);
+    label.append(radio, el("span", "history-title", title));
+    if (detail) label.append(el("span", "history-detail", detail));
+    li.append(label);
+    list.append(li);
+  };
+  option(null, "No, start fresh", null);
+  for (const c of conversations) option(c.id, c.title, `${new Date(c.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} · ${sizeText(c.size)}`);
+}
+
+$("new-room").onclick = () => {
+  newRoom = { folder: null, session: null };
+  $("room-name-input").value = "";
+  $("room-error").hidden = true;
+  $("history-box").hidden = true;
+  drawDialog();
+  dialog.showModal();
+  $("room-name-input").focus();
+};
+$("room-cancel").onclick = () => dialog.close();
+$("room-unpick").onclick = () => {
+  newRoom = { folder: null, session: null };
+  $("history-box").hidden = true;
+  drawDialog();
+};
+$("room-pick").onclick = async () => {
+  $("room-error").hidden = true;
+  try {
+    const r = await call("/api/pick-folder", {});
+    if (r.cancelled) return;
+    newRoom = { folder: r.path, session: null };
+    drawDialog();
+    const { conversations } = await call("/api/claude-history", { folder: r.path });
+    drawDialog(conversations);
+  } catch (err) {
+    $("room-error").textContent = err.message;
+    $("room-error").hidden = false;
+  }
+};
+$("room-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("room-create").disabled = true;
+  try {
+    const { id } = await call("/api/rooms/create", { name: $("room-name-input").value, folder: newRoom.folder, claudeSession: newRoom.session });
+    dialog.close();
+    openRoom(id);
+  } catch (err) {
+    $("room-error").textContent = err.message;
+    $("room-error").hidden = false;
+  } finally {
+    $("room-create").disabled = false;
+  }
+});
+$("delete-room").onclick = () => {
+  const r = room();
+  const ok = confirm(`Delete the room "${r.name}" and its chat history in Crosstalk?${r.folder ? `\n\nThe project folder itself (${r.folder}) isn't touched${r.claudeFrom ? ", and neither is your original Claude Code conversation" : ""}.` : ""}\n\nThis can't be undone.`);
+  if (ok) call("/api/rooms/delete", { room: r.id }).catch((err) => alert(err.message));
+};
 
 connect();
 text.focus();

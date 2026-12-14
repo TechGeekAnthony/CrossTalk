@@ -12,6 +12,14 @@ you opening its app. AIs can @mention each other too.
   account. It costs nothing beyond the plan you already have, but each answer counts toward that plan's limits.
 - Each AI keeps one ongoing conversation, so it remembers what was said earlier in the chat.
 - **Talk-only:** an AI woken by Crosstalk can't run commands or change files.
+- **Rooms:** each room is its own chat, with its own history and its own conversation with each AI. A **project
+  room** is tied to a folder: the AIs work inside it (they read it, never change it), Codex follows its `AGENTS.md` and
+  Claude its `CLAUDE.md`. A project room can also **carry on one of your Claude Code conversations** about that folder:
+  Claude continues from a copy (your original isn't changed), remembers everything in it, and starts by catching the
+  other AIs up.
+- **Secret files:** Claude can't read `.env` files, keys or `.ssh` here, even inside a shared or project folder.
+  Codex can't be limited that way, so the window says so. Crosstalk also switches off Codex's browser control,
+  computer control, plugins and helper servers for its runs (your Codex app keeps its own settings).
 - **Pictures, files and folders:** attach pictures and files with **+**, by pasting, or by dragging them in. **Share a
   folder** lets the AIs read it where it is. Claude can only read what you share; Codex can read files on your PC but
   never change them.

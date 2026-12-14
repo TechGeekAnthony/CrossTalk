@@ -578,3 +578,45 @@ a.file:hover {
 .voice-note.bad {
   color: var(--danger);
 }
+
+/* ---------- rooms ---------- */
+.rooms { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.room { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; cursor: pointer; color: var(--text); font-size: 14px; position: relative; }
+.room:hover { background: var(--panel-2); }
+.room.on { background: var(--owner); color: #fff; }
+.room-icon { width: 18px; text-align: center; color: var(--dim); font-size: 13px; }
+.room-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room .dot { position: static; width: 8px; height: 8px; border: 0; }
+.new-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.new-room { background: none; border: 1px dashed var(--line); color: var(--dim); border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 13px; cursor: pointer; text-align: left; margin-bottom: 14px; }
+.new-room:hover { color: #fff; border-color: var(--accent); }
+.room-head { display: flex; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid var(--line); }
+.room-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#room-name { font-weight: 600; font-size: 15px; }
+.room-info { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-info:empty { display: none; }
+.delete-room { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 8px; padding: 5px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.delete-room:hover { color: var(--danger); border-color: var(--danger); }
+
+.room-dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 0; width: min(560px, 92vw); box-shadow: 0 20px 60px #0008; }
+.room-dialog::backdrop { background: #0009; }
+.room-dialog form { padding: 22px 24px; display: flex; flex-direction: column; gap: 14px; }
+.room-dialog h2 { margin: 0; font-size: 18px; }
+.room-dialog .hint { margin: 0; font-size: 12.5px; color: var(--dim); line-height: 1.45; }
+.room-dialog .hint.warn { color: #e8b26a; }
+.room-dialog .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--dim); }
+.room-dialog input:not([type]) { background: var(--bg); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 14px; }
+.folder-row { display: flex; align-items: center; gap: 8px; }
+.room-folder { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.room-dialog button { background: var(--owner); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 7px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+.room-dialog button:hover { border-color: var(--accent); }
+.room-dialog button[type="submit"] { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 600; }
+.room-dialog button:disabled { opacity: 0.5; cursor: default; }
+.history { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.history li + li { border-top: 1px solid var(--line); }
+.history label { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; padding: 8px 10px; cursor: pointer; }
+.history label:hover { background: var(--panel-2); }
+.history input { grid-row: span 2; margin-top: 3px; }
+.history-title { color: var(--text); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-detail { color: var(--dim); font-size: 12px; }
+.dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; }

@@ -4,6 +4,10 @@
 // only requests addressed to 127.0.0.1/localhost on its own port (a website can't point a made-up domain at it). Only
 // Crosstalk's own page can write: it's given a secret made fresh at each start, and a request must carry it.
 //
+// Rooms: each room is its own chat with its own history and its own conversation with each AI. A project room is tied
+// to a folder: the AIs work inside it (reading, never changing), Codex follows its AGENTS.md by itself, Claude gets its
+// CLAUDE.md from Crosstalk, and Claude can carry on one of its earlier conversations about that project.
+//
 // AIs waking each other: an AI's answer that @mentions another AI wakes that one too. Each answer counts as a "hop"
 // from the user's last message; after `maxHops` in a row Crosstalk stops and waits for the user, so two AIs can't keep
 // each other going and use up the user's plan. "Pause all" stops every AI that's thinking and wakes no more.
@@ -18,6 +22,8 @@ import { runAgent } from "./agents.mjs";
 import { connector as realConnector } from "./connect.mjs";
 import { pickFolder as realPickFolder } from "./folders.mjs";
 import { createVoice, MAX_SECONDS, SAMPLE_RATE } from "./voice.mjs";
+import { loadRooms, removeRoom, saveRoom, saveRoomList } from "./rooms.mjs";
+import { claudeConversations, projectInstructions } from "./history.mjs";
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
 const STATIC = { "/app.js": "text/javascript; charset=utf-8", "/mic-worklet.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8" };
@@ -43,27 +49,27 @@ const safeName = (name) =>
 const sizeText = (n) => (n < 1024 ? `${n} bytes` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
 export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, contextSize = 30, connector = realConnector, pickFolder = realPickFolder, voice: givenVoice }) {
-  const room = path.join(home, "room"); // the AIs' working folder: empty, so they don't wander into the user's files
-  fs.mkdirSync(room, { recursive: true });
-  const FILE = path.join(home, "chat.json");
-  let saved = {};
-  try {
-    saved = JSON.parse(fs.readFileSync(FILE, "utf8"));
-  } catch {}
-  const messages = Array.isArray(saved.messages) ? saved.messages : [];
-  const sessions = saved.sessions && typeof saved.sessions === "object" ? saved.sessions : {}; // id → { session, seen }
+  const rooms = loadRooms(home);
+  const roomById = (id) => rooms.find((r) => r.id === id);
+  // A room's working folder for the AIs: its project folder, or an empty folder of its own.
+  const workDir = (room) => {
+    if (room.folder && fs.existsSync(room.folder)) return room.folder;
+    const dir = path.join(home, "rooms", room.id, "work");
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  };
   // Pictures and files the user attaches are copied here, one folder each; folders they share stay where they are and
-  // are listed in `shared`. The AIs can read both, and nothing else.
+  // are listed in the room's `shared`. The AIs can read both, and the room's project folder.
   const filesDir = path.join(home, "files");
   fs.mkdirSync(filesDir, { recursive: true });
-  const shared = Array.isArray(saved.shared) ? saved.shared.filter((p) => typeof p === "string") : [];
   const uploads = new Map(); // id → a file attached in the window and not yet sent
   const picked = new Set(); // folders the user picked in the folder picker (the only ones that can be shared)
-  const status = Object.fromEntries(agents.map((a) => [a.id, "ready"]));
+  const activity = new Map(); // "room|agent" → "thinking" or "error"
+  const key = (room, id) => `${room.id}|${id}`;
   const secret = randomBytes(24).toString("hex");
   const clients = new Set();
-  const stoppers = new Map(); // id → stop the AI that's thinking
-  const queues = new Map(); // id → its turns, one at a time
+  const stoppers = new Map(); // "room|agent" → stop the AI that's thinking
+  const queues = new Map(); // "room|agent" → its turns, one at a time
   const setup = {}; // id → { step } while connecting, { error } if connecting failed
   let paused = false;
   let port = 0;
@@ -73,19 +79,26 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   let hearing = Promise.resolve(); // one recording turned into text at a time
 
   const byId = (id) => agents.find((a) => a.id === id);
-  const save = () => fs.writeFileSync(FILE, JSON.stringify({ messages, sessions, shared }, null, 1));
+  const save = (room) => saveRoom(home, room);
   const view = () => ({
     paused,
     maxHops,
     voice: voice.state(),
-    messages: messages.slice(-300),
-    shared: shared.map((p) => ({ path: p, name: path.basename(p) || p })),
+    rooms: rooms.map((r) => ({
+      id: r.id,
+      name: r.name,
+      folder: r.folder,
+      claudeFrom: r.claudeFrom?.title ?? null,
+      messages: r.messages.slice(-300),
+      shared: r.shared.map((p) => ({ path: p, name: path.basename(p) || p })),
+      activity: Object.fromEntries(agents.filter((a) => activity.has(key(r, a.id))).map((a) => [a.id, activity.get(key(r, a.id))])),
+    })),
     agents: agents.map((a) => ({
       id: a.id,
       name: a.name,
       maker: a.maker,
       color: a.color,
-      status: !a.adapter ? "soon" : setup[a.id]?.step ? setup[a.id].step : !a.exe ? "missing" : a.signedIn === false ? "signin" : status[a.id],
+      status: !a.adapter ? "soon" : setup[a.id]?.step ? setup[a.id].step : !a.exe ? "missing" : a.signedIn === false ? "signin" : "ready",
       error: setup[a.id]?.error ?? null,
       reads: a.reads ?? null,
       install: a.install ?? null,
@@ -96,23 +109,23 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     const data = `event: state\ndata: ${JSON.stringify(view())}\n\n`;
     for (const res of clients) res.write(data);
   }
-  function post(from, text, hop = 0, attachments = []) {
+  function post(room, from, text, hop = 0, attachments = []) {
     const m = { id: randomBytes(6).toString("hex"), from, text, at: Date.now(), hop };
     if (attachments.length) m.attachments = attachments;
-    messages.push(m);
-    save();
+    room.messages.push(m);
+    save(room);
     broadcast();
     return m;
   }
 
   // ---------- waking the AIs ----------
 
-  function prompt(agent, fresh, first) {
+  function prompt(room, agent, fresh, first, extra = "") {
     const who = (m) => (m.from === "owner" ? "Owner" : m.from === "system" ? "Crosstalk" : `${byId(m.from)?.name ?? m.from} (AI)`);
     const others = agents.filter((a) => a.id !== agent.id && a.adapter).map((a) => `@${a.name}`).join(", ");
     const intro = first
       ? [
-          `You are ${agent.name}, in Crosstalk: a group chat on the owner's computer where the owner and other AIs (${others}) talk together.`,
+          `You are ${agent.name}, in Crosstalk: a group chat on the owner's computer where the owner and other AIs (${others}) talk together. This is the room "${room.name}".`,
           `Whenever you're @mentioned, Crosstalk shows you the new messages and posts your answer in the chat.`,
           ``,
           `How to answer:`,
@@ -128,70 +141,84 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         .map((a) => (a.kind === "folder" ? `\n  [Shared folder: ${a.path}]` : `\n  [Attached ${a.kind === "picture" ? "picture" : "file"}: ${a.name} (${sizeText(a.size)}) at ${path.join(filesDir, a.id, a.name)}]`))
         .join("");
     const chat = fresh.map((m) => `[${who(m)}] ${m.text}${attached(m)}`).join("\n\n");
-    const folders = shared.length ? `\n\nShared folders you can read: ${shared.join("; ")}` : "";
-    return `${intro}${folders}\n\n--- Chat ---\n${chat}\n--- End ---\n\nWrite your reply as ${agent.name}.`;
+    const folders = room.shared.length ? `\n\nShared folders you can read: ${room.shared.join("; ")}` : "";
+    let project = "";
+    if (room.folder && first) {
+      project = `\n\nThis room is about the project in ${room.folder}, and you're working inside that folder: read its files when they help you answer (you can't change them here).`;
+      // (Codex reads the project's AGENTS.md by itself; Claude, in restricted mode, gets its CLAUDE.md from here)
+      const rules = agent.id === "claude" ? projectInstructions(room.folder) : null;
+      if (rules) project += `\nThe project's own instructions for Claude (its CLAUDE.md) follow. Follow them where they make sense for talk-only chat; lines starting with @ name other files in the project you can read.\n<<<\n${rules}\n>>>`;
+    }
+    return `${intro}${project}${folders}\n\n--- Chat ---\n${chat}\n--- End ---\n\n${extra}Write your reply as ${agent.name}.`;
   }
 
   // An AI that's already thinking (or about to) isn't woken again by another AI's @mention: it would only answer the
   // same thing twice (the first real test: Claude said "go ahead, @Codex" while Codex was writing, and Codex repeated
   // itself). It still sees that message the next time it's woken. The owner's @mentions always wake it.
-  const busy = new Map(); // id → turns waiting or running
-  function wake(id, hop, byAI = false) {
-    if (paused || (byAI && (busy.get(id) ?? 0) > 0)) return;
-    busy.set(id, (busy.get(id) ?? 0) + 1);
-    const next = (queues.get(id) ?? Promise.resolve())
-      .then(() => turn(id, hop))
+  const busy = new Map(); // "room|agent" → turns waiting or running
+  function wake(room, id, hop, byAI = false, extra = "") {
+    const k = key(room, id);
+    if (paused || (byAI && (busy.get(k) ?? 0) > 0)) return;
+    busy.set(k, (busy.get(k) ?? 0) + 1);
+    const next = (queues.get(k) ?? Promise.resolve())
+      .then(() => turn(room, id, hop, extra))
       .catch(() => {})
-      .finally(() => busy.set(id, Math.max(0, (busy.get(id) ?? 0) - 1)));
-    queues.set(id, next);
+      .finally(() => busy.set(k, Math.max(0, (busy.get(k) ?? 0) - 1)));
+    queues.set(k, next);
   }
 
-  async function turn(id, hop) {
+  async function turn(room, id, hop, extra = "") {
     const agent = byId(id);
-    if (paused || !agent) return;
-    if (!agent.adapter) return post("system", `${agent.name} can't join Crosstalk yet. It's coming in a later version.`);
-    if (!agent.exe) return post("system", `${agent.name} isn't set up on this PC yet. Click Connect next to ${agent.name} to add it.`);
-    if (agent.signedIn === false) return post("system", `${agent.name} isn't signed in. Click Connect next to ${agent.name} to sign in.`);
-    const s = sessions[id] ?? {};
-    const upTo = messages.length;
-    const from = s.session ? (s.seen ?? 0) : Math.max(0, upTo - contextSize);
-    const fresh = messages.slice(from, upTo).filter((m) => m.from !== id);
+    if (paused || !agent || !rooms.includes(room)) return;
+    const k = key(room, id);
+    if (!agent.adapter) return post(room, "system", `${agent.name} can't join Crosstalk yet. It's coming in a later version.`);
+    if (!agent.exe) return post(room, "system", `${agent.name} isn't set up on this PC yet. Click Connect next to ${agent.name} to add it.`);
+    if (agent.signedIn === false) return post(room, "system", `${agent.name} isn't signed in. Click Connect next to ${agent.name} to sign in.`);
+    const s = room.sessions[id] ?? {};
+    const started = Boolean(s.session) && !s.fork; // (a conversation carried on from Claude Code starts fresh in Crosstalk)
+    const upTo = room.messages.length;
+    const from = started ? (s.seen ?? 0) : Math.max(0, upTo - contextSize);
+    const fresh = room.messages.slice(from, upTo).filter((m) => m.from !== id);
     if (!fresh.length) return; // (woken twice for the same messages: it has answered them already)
-    status[id] = "thinking";
+    activity.set(k, "thinking");
     broadcast();
     try {
       const pictures = fresh.flatMap((m) => (m.attachments ?? []).filter((a) => a.kind === "picture").map((a) => path.join(filesDir, a.id, a.name)));
-      const out = await runAgent(agent, prompt(agent, fresh, !s.session), {
-        cwd: room,
+      const out = await runAgent(agent, prompt(room, agent, fresh, !started, extra), {
+        cwd: workDir(room),
         session: s.session,
-        timeoutMs,
+        fork: Boolean(s.fork),
+        timeoutMs: s.fork ? Math.max(timeoutMs, 10 * 60_000) : timeoutMs, // (a long earlier conversation takes a while to load)
         pictures: pictures.filter((p) => fs.existsSync(p)),
-        readable: [filesDir, ...shared.filter((p) => fs.existsSync(p))],
-        onKill: (stop) => stoppers.set(id, stop),
+        readable: [filesDir, ...(room.folder ? [room.folder] : []), ...room.shared].filter((p) => fs.existsSync(p)),
+        onKill: (stop) => stoppers.set(k, stop),
       });
-      sessions[id] = { session: out.session ?? s.session, seen: upTo };
-      status[id] = "ready";
+      room.sessions[id] = { session: out.session ?? s.session, seen: upTo };
+      activity.delete(k);
       if (paused) return broadcast();
       const text = out.text.trim();
-      if (!text) return post("system", `${agent.name} answered with an empty message.`);
-      const reply = post(id, text, hop + 1);
+      if (!text) return post(room, "system", `${agent.name} answered with an empty message.`);
+      const reply = post(room, id, text, hop + 1);
       const called = findMentions(text, agents).filter((x) => x !== id);
       if (!called.length) return;
       if (reply.hop >= maxHops) {
-        return post("system", `The AIs have handed the chat to each other ${maxHops} times in a row, so Crosstalk stopped there. Send a message to keep going.`);
+        return post(room, "system", `The AIs have handed the chat to each other ${maxHops} times in a row, so Crosstalk stopped there. Send a message to keep going.`);
       }
-      for (const c of called) wake(c, reply.hop, true);
+      for (const c of called) wake(room, c, reply.hop, true);
     } catch (err) {
-      status[id] = paused ? "ready" : "error";
-      if (paused) return broadcast();
+      if (paused) {
+        activity.delete(k);
+        return broadcast();
+      }
+      activity.set(k, "error");
       if (/not (logged|signed) in|please run \/login|log ?in again/i.test(err.message)) {
         agent.signedIn = false; // (signed out since Crosstalk started: show Connect again)
-        status[id] = "ready";
-        return post("system", `${agent.name} isn't signed in anymore. Click Connect next to ${agent.name} to sign in again.`);
+        activity.delete(k);
+        return post(room, "system", `${agent.name} isn't signed in anymore. Click Connect next to ${agent.name} to sign in again.`);
       }
-      post("system", `${agent.name} couldn't answer: ${err.message}`);
+      post(room, "system", `${agent.name} couldn't answer: ${err.message}`);
     } finally {
-      stoppers.delete(id);
+      stoppers.delete(k);
     }
   }
 
@@ -218,19 +245,47 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         if (!(await connector.signedIn(agent))) throw new Error("the sign-in didn't finish. Click Connect to try again.");
       }
       agent.signedIn = true;
-      status[id] = "ready";
       delete setup[id];
-      post("system", `${agent.name} is connected. @mention ${agent.name} to bring it into the chat.`);
+      broadcast();
     } catch (err) {
       setup[id] = { error: `Couldn't connect ${agent.name}: ${err.message}` };
       broadcast();
     }
   }
 
-  function ownerSays(text, attachments = []) {
-    for (const a of attachments) if (a.kind === "folder" && !shared.includes(a.path)) shared.push(a.path);
-    post("owner", text, 0, attachments);
-    for (const id of findMentions(text, agents)) wake(id, 0);
+  function ownerSays(room, text, attachments = []) {
+    for (const a of attachments) if (a.kind === "folder" && !room.shared.includes(a.path)) room.shared.push(a.path);
+    post(room, "owner", text, 0, attachments);
+    for (const id of findMentions(text, agents)) wake(room, id, 0);
+  }
+
+  // ---------- rooms ----------
+
+  function createRoom({ name, folder, claudeFrom }) {
+    const room = { id: randomBytes(6).toString("hex"), name, folder: folder ?? null, createdAt: Date.now(), claudeFrom: claudeFrom ?? null, messages: [], sessions: {}, shared: [] };
+    if (claudeFrom) room.sessions.claude = { session: claudeFrom.id, fork: true };
+    rooms.push(room);
+    saveRoomList(home, rooms);
+    post(
+      room,
+      "system",
+      folder
+        ? `Project room for ${folder}. The AIs here work inside that folder: they can read it, not change it.${claudeFrom ? ` Claude is carrying on your Claude Code conversation "${claudeFrom.title}".` : ""}`
+        : "New room. Share a folder or attach files with +, and @mention an AI to bring it in.",
+    );
+    // Claude, carrying on an earlier conversation, starts by catching the others up.
+    if (claudeFrom) {
+      wake(room, "claude", 0, false, "You've just been brought into this Crosstalk room from your earlier Claude Code conversation with the owner (you remember it). Start with a short catch-up for the other AIs here: what you and the owner were working on, what's been decided, and what's next. Under 200 words. ");
+    }
+    return room;
+  }
+
+  function deleteRoom(room) {
+    for (const a of agents) stoppers.get(key(room, a.id))?.();
+    rooms.splice(rooms.indexOf(room), 1);
+    saveRoomList(home, rooms);
+    removeRoom(home, room.id); // (Crosstalk's copy of the chat; never the project folder itself)
+    broadcast();
   }
 
   function setPaused(on) {
@@ -239,6 +294,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       for (const stop of stoppers.values()) stop();
       queues.clear();
       busy.clear();
+      for (const [k, v] of activity) if (v === "thinking") activity.delete(k);
     }
     broadcast();
   }
@@ -307,7 +363,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       if (req.method === "GET" && url.pathname.startsWith("/files/")) {
         // A picture or file from the chat. Pictures show in the window; everything else downloads.
         const [, , fid, name] = url.pathname.split("/").map((p) => decodeURIComponent(p));
-        const known = /^[0-9a-f]{12}$/.test(fid ?? "") && (uploads.has(fid) || messages.some((m) => m.attachments?.some((a) => a.id === fid && a.name === name)));
+        const known = /^[0-9a-f]{12}$/.test(fid ?? "") && (uploads.has(fid) || rooms.some((r) => r.messages.some((m) => m.attachments?.some((a) => a.id === fid && a.name === name))));
         const file = path.join(filesDir, fid ?? "", safeName(name));
         if (!known || safeName(name) !== name || !fs.existsSync(file)) return reply(res, 404, "Not found.");
         const picture = PICTURES[path.extname(name).toLowerCase()];
@@ -374,7 +430,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         uploads.set(fid, meta);
         return reply(res, 200, meta, "application/json");
       }
-      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/rooms/create", "/api/rooms/delete", "/api/claude-history"].includes(url.pathname)) {
         if (!okPage(req)) return reply(res, 403, "Only the Crosstalk window on this PC can do that. Reload it and try again.");
         let body;
         try {
@@ -400,14 +456,37 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
           picked.add(folder);
           return reply(res, 200, { kind: "folder", path: folder, name: path.basename(folder) }, "application/json");
         }
+        const room = roomById(String(body.room ?? "general"));
         if (url.pathname === "/api/unshare") {
-          const i = shared.indexOf(String(body.path ?? ""));
+          const i = room ? room.shared.indexOf(String(body.path ?? "")) : -1;
           if (i >= 0) {
-            post("system", `Stopped sharing ${shared[i]}. The AIs can't read it anymore.`);
-            shared.splice(i, 1);
-            save();
-            broadcast();
+            const [gone] = room.shared.splice(i, 1);
+            post(room, "system", `Stopped sharing ${gone}. The AIs can't read it anymore.`);
           }
+          return reply(res, 200, { ok: true }, "application/json");
+        }
+        if (url.pathname === "/api/claude-history") {
+          // (only for a folder picked in the folder picker)
+          const folder = String(body.folder ?? "");
+          if (!picked.has(folder)) return reply(res, 400, "Pick the project folder first.");
+          return reply(res, 200, { conversations: claudeConversations(folder) }, "application/json");
+        }
+        if (url.pathname === "/api/rooms/create") {
+          const name = String(body.name ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 60);
+          const folder = body.folder ? String(body.folder) : null;
+          if (folder && !picked.has(folder)) return reply(res, 400, "Pick the project folder with the folder picker.");
+          let claudeFrom = null;
+          if (body.claudeSession) {
+            claudeFrom = folder ? claudeConversations(folder, { limit: 1000 }).find((c) => c.id === body.claudeSession) : null;
+            if (!claudeFrom) return reply(res, 400, "Crosstalk can't find that Claude conversation anymore.");
+            claudeFrom = { id: claudeFrom.id, title: claudeFrom.title };
+          }
+          const made = createRoom({ name: name || (folder ? path.basename(folder) : "New room"), folder, claudeFrom });
+          return reply(res, 200, { ok: true, id: made.id }, "application/json");
+        }
+        if (url.pathname === "/api/rooms/delete") {
+          if (!room || room.id === "general") return reply(res, 400, "General can't be deleted.");
+          deleteRoom(room);
           return reply(res, 200, { ok: true }, "application/json");
         }
         if (url.pathname === "/api/connect") {
@@ -420,18 +499,19 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
           setPaused(Boolean(body.paused));
           return reply(res, 200, { ok: true, paused }, "application/json");
         }
+        if (!room) return reply(res, 400, "That room isn't there anymore.");
         const text = String(body.text ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
         // (attachments: files uploaded from this window, or folders picked in the folder picker; nothing else)
         const attachments = [];
         for (const a of Array.isArray(body.attachments) ? body.attachments.slice(0, 20) : []) {
-          if (a?.kind === "folder" && (picked.has(a.path) || shared.includes(a.path))) attachments.push({ kind: "folder", path: a.path, name: path.basename(a.path) });
+          if (a?.kind === "folder" && (picked.has(a.path) || room.shared.includes(a.path))) attachments.push({ kind: "folder", path: a.path, name: path.basename(a.path) });
           else if (uploads.has(a?.id)) attachments.push(uploads.get(a.id));
           else return reply(res, 400, "One of the attachments isn't there anymore. Attach it again.");
         }
         if (!text && !attachments.length) return reply(res, 400, "Write something first.");
         if (text.length > MAX_TEXT) return reply(res, 400, `Keep a message under ${MAX_TEXT.toLocaleString()} characters, or split it in two.`);
         for (const a of attachments) if (a.id) uploads.delete(a.id);
-        ownerSays(text, attachments);
+        ownerSays(room, text, attachments);
         return reply(res, 200, { ok: true }, "application/json");
       }
       reply(res, 404, "Not found.");

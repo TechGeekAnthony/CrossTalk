@@ -1,0 +1,50 @@
+// Rooms: separate chats, each with its own history, its own AI conversations and (if it's a project room) its own
+// project folder. They're saved in ~/.crosstalk: the list in rooms.json, each room's chat in rooms/<id>/chat.json.
+// "General" always exists; the single chat from before rooms existed becomes General.
+
+import fs from "node:fs";
+import path from "node:path";
+
+const readJson = (file, fallback) => {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return fallback;
+  }
+};
+
+// (written to a temporary file first, then swapped in, so a crash mid-write can't leave half a chat behind)
+function writeJson(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 1));
+  fs.renameSync(tmp, file);
+}
+
+const META = ["id", "name", "folder", "createdAt", "claudeFrom"];
+
+export function loadRooms(home) {
+  const dir = path.join(home, "rooms");
+  fs.mkdirSync(dir, { recursive: true });
+  const before = path.join(home, "chat.json"); // (the chat from before rooms)
+  const general = path.join(dir, "general", "chat.json");
+  if (fs.existsSync(before) && !fs.existsSync(general)) {
+    fs.mkdirSync(path.dirname(general), { recursive: true });
+    fs.renameSync(before, general);
+  }
+  const list = readJson(path.join(home, "rooms.json"), []).filter((r) => r && typeof r.id === "string" && /^[\w-]+$/.test(r.id));
+  if (!list.some((r) => r.id === "general")) list.unshift({ id: "general", name: "General", folder: null, createdAt: Date.now() });
+  return list.map((meta) => {
+    const data = readJson(path.join(dir, meta.id, "chat.json"), {});
+    return {
+      ...Object.fromEntries(META.map((k) => [k, meta[k] ?? null])),
+      messages: Array.isArray(data.messages) ? data.messages : [],
+      sessions: data.sessions && typeof data.sessions === "object" ? data.sessions : {}, // agent id → { session, seen, fork }
+      shared: Array.isArray(data.shared) ? data.shared.filter((p) => typeof p === "string") : [],
+    };
+  });
+}
+
+export const saveRoom = (home, room) => writeJson(path.join(home, "rooms", room.id, "chat.json"), { messages: room.messages, sessions: room.sessions, shared: room.shared });
+export const saveRoomList = (home, rooms) => writeJson(path.join(home, "rooms.json"), rooms.map((r) => Object.fromEntries(META.map((k) => [k, r[k] ?? null]))));
+export const removeRoom = (home, id) => fs.rmSync(path.join(home, "rooms", id), { recursive: true, force: true });

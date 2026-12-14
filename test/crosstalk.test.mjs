@@ -51,14 +51,14 @@ function fakeAgents(mode) {
       ? {
           ...a,
           exe: process.execPath,
-          adapter: { ...claudeAdapter, args: ({ session, isNew }) => [FAKE, a.name, typeof mode === "object" ? mode[a.id] : mode, isNew ? "new" : "resume", session] },
+          adapter: { ...claudeAdapter, args: ({ session, isNew, fork }) => [FAKE, a.name, typeof mode === "object" ? mode[a.id] : mode, isNew ? "new" : fork ? "fork" : "resume", session] },
         }
       : { ...a, exe: null },
   );
 }
 
 async function start(mode, options = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
+  const home = options.home ?? fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
   const agents = options.agents ?? fakeAgents(mode);
   const app = createApp({ home, ...options, agents });
   const port = await app.listen(0);
@@ -70,11 +70,16 @@ async function start(mode, options = {}) {
       headers: { "Content-Type": "application/json", "X-Crosstalk-Secret": secret, ...extra },
       body: JSON.stringify({ text }),
     });
-  const state = async () => (await fetch(`http://127.0.0.1:${port}/api/state`)).json();
-  const until = async (check, ms = 8000) => {
+  // (the tests talk in the General room unless they say otherwise; state() shows that room's messages and folders)
+  const state = async (room = "general") => {
+    const s = await (await fetch(`http://127.0.0.1:${port}/api/state`)).json();
+    const r = s.rooms.find((x) => x.id === room);
+    return { ...s, messages: r?.messages ?? [], shared: r?.shared ?? [], activity: r?.activity ?? {} };
+  };
+  const until = async (check, ms = 8000, room = "general") => {
     const end = Date.now() + ms;
     for (;;) {
-      const s = await state();
+      const s = await state(room);
       if (check(s)) return s;
       if (Date.now() > end) throw new Error(`timed out; messages: ${JSON.stringify(s.messages.map((m) => [m.from, m.text]))}`);
       await new Promise((r) => setTimeout(r, 50));
@@ -104,7 +109,7 @@ test("an @mentioned AI answers in the chat, and carries on the same session next
     await t.send("and @Claude again");
     s = await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 2);
     assert.equal(s.messages.at(-1).text, "Claude heard: [Owner] and @Claude again");
-    const saved = JSON.parse(fs.readFileSync(path.join(t.home, "chat.json"), "utf8"));
+    const saved = JSON.parse(fs.readFileSync(path.join(t.home, "rooms", "general", "chat.json"), "utf8"));
     assert.match(saved.sessions.claude.session, /^[0-9a-f-]{36}$/);
   } finally {
     await t.stop();
@@ -153,7 +158,7 @@ test("an AI that fails shows why, and one that isn't supported yet says so", asy
     const notes = s.messages.filter((m) => m.from === "system").map((m) => m.text).join("\n");
     assert.match(notes, /Claude couldn't answer: The network went away/);
     assert.match(notes, /Grok can't join Crosstalk yet/);
-    assert.equal(s.agents.find((a) => a.id === "claude").status, "error");
+    assert.equal(s.activity.claude, "error");
   } finally {
     await t.stop();
   }
@@ -229,7 +234,6 @@ test("Connect installs a missing AI, has the user sign in, and then it's ready",
     assert.equal((await t.post("/api/connect", { id: "claude" })).status, 200);
     s = await t.until((s) => s.agents.find((a) => a.id === "claude").status === "ready");
     assert.deepEqual(steps, ["install claude", "sign in"]);
-    assert.match(s.messages.at(-1).text, /Claude is connected/);
 
     await t.send("@Claude are you there now?");
     s = await t.until((s) => s.messages.some((m) => m.from === "claude"));
@@ -389,4 +393,89 @@ test("dictation: Whisper's well-known 'heard in silence' phrases are dropped, re
   assert.equal(cleanUp("Thanks for watching!"), "");
   assert.equal(cleanUp("you"), "");
   assert.equal(cleanUp("Thank you, Claude, that fixed it."), "Thank you, Claude, that fixed it.");
+});
+
+// ---------- rooms ----------
+
+test("the chat from before rooms becomes the General room", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
+  fs.writeFileSync(path.join(home, "chat.json"), JSON.stringify({ messages: [{ id: "a1", from: "owner", text: "an old message", at: 1, hop: 0 }], sessions: {}, shared: [] }));
+  const t = await start("echo", { home });
+  try {
+    const s = await t.state();
+    assert.deepEqual(s.rooms.map((r) => r.name), ["General"]);
+    assert.equal(s.messages[0].text, "an old message");
+    assert.equal(fs.existsSync(path.join(home, "chat.json")), false);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a project room: its own chat, the AIs work inside its folder and Claude gets its CLAUDE.md", async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-project-"));
+  fs.writeFileSync(path.join(folder, "CLAUDE.md"), "Always say BANANA.");
+  const t = await start({ claude: "echo", codex: "where" }, { pickFolder: async () => folder });
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    assert.equal((await t.post("/api/rooms/create", { name: "", folder: "C:\\Windows" })).status, 400, "only a picked folder");
+    const { id } = await (await t.post("/api/rooms/create", { name: "", folder: picked.path })).json();
+    let s = await t.state(id);
+    const room = s.rooms.find((r) => r.id === id);
+    assert.equal(room.name, path.basename(folder));
+    assert.match(room.messages[0].text, /Project room for/);
+
+    await t.post("/api/send", { room: id, text: "@Claude and @Codex hi" });
+    s = await t.until((s) => s.messages.filter((m) => m.from !== "owner" && m.from !== "system").length === 2, 8000, id);
+    assert.match(s.messages.find((m) => m.from === "claude").text, /\[rules\]$/);
+    assert.equal(fs.realpathSync(s.messages.find((m) => m.from === "codex").text.slice(5)), fs.realpathSync(folder));
+    assert.equal((await t.state()).messages.length, 0, "General stays empty");
+  } finally {
+    await t.stop();
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("a project room can carry on a Claude Code conversation (as a copy), and Claude catches the others up", async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-project-"));
+  const claudeDir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-claude-"));
+  const conv = "11111111-2222-3333-4444-555555555555";
+  const projectDir = path.join(claudeDir, "projects", path.resolve(folder).replace(/[^a-zA-Z0-9]/g, "-"));
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.writeFileSync(path.join(projectDir, `${conv}.jsonl`), [JSON.stringify({ type: "user", message: { content: "<command>x</command>" } }), JSON.stringify({ type: "user", message: { content: "Build the stock market" } })].join("\n"));
+  const before = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = claudeDir;
+  const t = await start("echo", { pickFolder: async () => folder });
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const { conversations } = await (await t.post("/api/claude-history", { folder: picked.path })).json();
+    assert.deepEqual(conversations.map((c) => [c.id, c.title]), [[conv, "Build the stock market"]]);
+
+    const { id } = await (await t.post("/api/rooms/create", { name: "Town", folder: picked.path, claudeSession: conv })).json();
+    const s = await t.until((s) => s.messages.some((m) => m.from === "claude"), 8000, id);
+    assert.match(s.rooms.find((r) => r.id === id).claudeFrom, /Build the stock market/);
+    assert.match(s.messages.find((m) => m.from === "claude").text, /\[catch-up\]/);
+    const saved = JSON.parse(fs.readFileSync(path.join(t.home, "rooms", id, "chat.json"), "utf8"));
+    assert.equal(saved.sessions.claude.session, `${conv}-copy`, "the room carries on with the copy, never the original");
+  } finally {
+    await t.stop();
+    if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = before;
+    fs.rmSync(folder, { recursive: true, force: true });
+    fs.rmSync(claudeDir, { recursive: true, force: true });
+  }
+});
+
+test("a room can be deleted (only Crosstalk's copy of its chat), but General can't", async () => {
+  const t = await start("echo");
+  try {
+    const { id } = await (await t.post("/api/rooms/create", { name: "Scratch" })).json();
+    assert.equal(fs.existsSync(path.join(t.home, "rooms", id, "chat.json")), true);
+    assert.equal((await t.post("/api/rooms/delete", { room: "general" })).status, 400);
+    assert.equal((await t.post("/api/rooms/delete", { room: id })).status, 200);
+    const s = await t.state();
+    assert.deepEqual(s.rooms.map((r) => r.id), ["general"]);
+    assert.equal(fs.existsSync(path.join(t.home, "rooms", id)), false);
+  } finally {
+    await t.stop();
+  }
 });

@@ -13,17 +13,27 @@
         <span class="logo" aria-hidden="true"></span>
         <span>Crosstalk</span>
       </div>
-      <div class="label">In this chat</div>
+      <div class="label">Rooms</div>
+      <ul id="rooms" class="rooms"></ul>
+      <button id="new-room" class="new-room" type="button">+ New room</button>
+      <div class="label">In this room</div>
       <ul id="agents" class="agents"></ul>
       <div id="shared-box" hidden>
         <div class="label">Shared folders</div>
         <ul id="shared" class="shared"></ul>
       </div>
       <button id="pause" class="pause" type="button">Pause all AIs</button>
-      <p class="note">AIs here can read what you share, but can't run commands or change files.</p>
+      <p class="note">AIs here can read what you share (and a project room's folder), but can't run commands or change files.</p>
     </aside>
     <main class="main">
       <div id="banner" class="banner" hidden></div>
+      <header class="room-head">
+        <div class="room-title">
+          <span id="room-name"></span>
+          <span id="room-info" class="room-info"></span>
+        </div>
+        <button id="delete-room" class="delete-room" type="button" hidden>Delete room</button>
+      </header>
       <div id="log" class="log" aria-live="polite"></div>
       <div id="typing" class="typing"></div>
       <form id="composer" class="composer">
@@ -48,6 +58,32 @@
         <div id="error" class="error" hidden></div>
       </form>
     </main>
+    <dialog id="room-dialog" class="room-dialog">
+      <form id="room-form" method="dialog">
+        <h2>New room</h2>
+        <p class="hint">Each room is its own chat. Tie it to a project folder and the AIs work inside that folder, following its CLAUDE.md and AGENTS.md.</p>
+        <label class="field">Name <input id="room-name-input" maxlength="60" placeholder="Optional: the folder's name if you leave it empty" autocomplete="off" /></label>
+        <div class="field">
+          Project folder
+          <div class="folder-row">
+            <span id="room-folder" class="room-folder">None (a plain chat)</span>
+            <button id="room-pick" type="button">Choose…</button>
+            <button id="room-unpick" type="button" hidden>Clear</button>
+          </div>
+        </div>
+        <div id="history-box" class="field" hidden>
+          Carry on a Claude Code conversation from this folder
+          <ul id="history" class="history"></ul>
+          <p class="hint">Claude continues from a copy of it and remembers everything in it; your original conversation isn't changed. It starts by catching the other AIs up. Loading a long conversation can take a minute or two, and it uses your Claude plan like any long chat.</p>
+        </div>
+        <p id="room-warning" class="hint warn" hidden>The AIs can read this whole folder (never change it). Claude is blocked from secret files like .env and keys; Codex can't be blocked, so it could read them.</p>
+        <div id="room-error" class="error" hidden></div>
+        <div class="dialog-buttons">
+          <button id="room-cancel" type="button" class="plain">Cancel</button>
+          <button id="room-create" type="submit">Create room</button>
+        </div>
+      </form>
+    </dialog>
     <div id="drop" class="drop" hidden>Drop pictures or files to attach them</div>
     <script src="/app.js"></script>
   </body>
