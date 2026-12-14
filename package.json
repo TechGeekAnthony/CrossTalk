@@ -10,5 +10,8 @@
   "scripts": {
     "start": "node src/main.mjs --open",
     "test": "node --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^4.3.2"
   }
 }

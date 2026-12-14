@@ -17,9 +17,10 @@ import { findMentions } from "./mentions.mjs";
 import { runAgent } from "./agents.mjs";
 import { connector as realConnector } from "./connect.mjs";
 import { pickFolder as realPickFolder } from "./folders.mjs";
+import { createVoice, MAX_SECONDS, SAMPLE_RATE } from "./voice.mjs";
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
-const STATIC = { "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8" };
+const STATIC = { "/app.js": "text/javascript; charset=utf-8", "/mic-worklet.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8" };
 const PAGE_HEADERS = {
   "Cache-Control": "no-store",
   "X-Content-Type-Options": "nosniff",
@@ -41,7 +42,7 @@ const safeName = (name) =>
     .slice(-120) || "file";
 const sizeText = (n) => (n < 1024 ? `${n} bytes` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
-export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, contextSize = 30, connector = realConnector, pickFolder = realPickFolder }) {
+export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, contextSize = 30, connector = realConnector, pickFolder = realPickFolder, voice: givenVoice }) {
   const room = path.join(home, "room"); // the AIs' working folder: empty, so they don't wander into the user's files
   fs.mkdirSync(room, { recursive: true });
   const FILE = path.join(home, "chat.json");
@@ -67,11 +68,16 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   let paused = false;
   let port = 0;
 
+  // Dictation (Whisper on this PC): its state goes to the window with everything else.
+  const voice = givenVoice ?? createVoice({ home, onChange: () => broadcast() });
+  let hearing = Promise.resolve(); // one recording turned into text at a time
+
   const byId = (id) => agents.find((a) => a.id === id);
   const save = () => fs.writeFileSync(FILE, JSON.stringify({ messages, sessions, shared }, null, 1));
   const view = () => ({
     paused,
     maxHops,
+    voice: voice.state(),
     messages: messages.slice(-300),
     shared: shared.map((p) => ({ path: p, name: path.basename(p) || p })),
     agents: agents.map((a) => ({
@@ -314,6 +320,28 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         });
         return fs.createReadStream(file).pipe(res);
       }
+      if (req.method === "POST" && url.pathname === "/api/transcribe") {
+        // A recording from the mic button (16 kHz, one channel, 32-bit float samples) → the words in it.
+        if (!okPage(req)) return reply(res, 403, "Only the Crosstalk window on this PC can do that. Reload it and try again.");
+        const limit = MAX_SECONDS * SAMPLE_RATE * 4;
+        const parts = [];
+        let size = 0;
+        for await (const c of req) {
+          size += c.length;
+          if (size > limit) return reply(res, 413, `Recordings can be up to ${MAX_SECONDS / 60} minutes. Try a shorter one.`);
+          parts.push(c);
+        }
+        const bytes = Buffer.concat(parts);
+        const samples = new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + (bytes.length - (bytes.length % 4))));
+        const language = String(url.searchParams.get("lang") ?? "").toLowerCase(); // (the window's language, so Whisper doesn't assume English)
+        const job = hearing.then(() => voice.transcribe(samples, language));
+        hearing = job.catch(() => {});
+        try {
+          return reply(res, 200, { text: await job }, "application/json");
+        } catch (err) {
+          return reply(res, 500, `Couldn't turn that into text: ${String(err.message).split("\n")[0]}`);
+        }
+      }
       if (req.method === "POST" && url.pathname === "/api/upload") {
         // A picture or file attached in the window: kept in Crosstalk's own folder, sent with the next message.
         if (!okPage(req)) return reply(res, 403, "Only the Crosstalk window on this PC can do that. Reload it and try again.");
@@ -346,13 +374,17 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         uploads.set(fid, meta);
         return reply(res, 200, meta, "application/json");
       }
-      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup"].includes(url.pathname)) {
         if (!okPage(req)) return reply(res, 403, "Only the Crosstalk window on this PC can do that. Reload it and try again.");
         let body;
         try {
           body = await readJson(req);
         } catch (err) {
           return reply(res, 400, err.message);
+        }
+        if (url.pathname === "/api/voice-setup") {
+          voice.load().catch(() => {}); // (downloads Whisper the first time; the window follows the progress)
+          return reply(res, 200, { ok: true }, "application/json");
         }
         if (url.pathname === "/api/pick-folder") {
           let folder;

@@ -214,6 +214,7 @@ function connect() {
     $("banner").hidden = true;
     drawAgents();
     drawMessages();
+    drawVoice();
   });
   events.onerror = () => {
     $("banner").textContent = "Lost touch with Crosstalk. Is it still running? Trying again…";
@@ -376,6 +377,133 @@ text.addEventListener("keydown", (e) => {
 });
 text.addEventListener("input", grow);
 $("pause").addEventListener("click", () => call("/api/pause", { paused: !state?.paused }).catch((err) => alert(err.message)));
+
+// ---------- dictation (Whisper, running on this PC) ----------
+//
+// Click the mic, talk, click again (or press Enter): the words appear in the message box to check before sending.
+// Escape throws the recording away. The first time, Whisper is downloaded once (about 1 GB).
+
+const mic = $("mic");
+const note = $("voice-note");
+let rec = null; // { stream, context, chunks, timer, started }
+let hearingNow = false;
+let wantToRecord = false; // (clicked while Whisper was still downloading: start once it's ready)
+
+function drawVoice() {
+  const v = state.voice ?? { status: "not-downloaded" };
+  mic.classList.toggle("recording", Boolean(rec));
+  mic.classList.toggle("busy", hearingNow || v.status === "downloading" || v.status === "loading");
+  let message = "";
+  if (rec) message = `Listening… ${clock((Date.now() - rec.started) / 1000)}. Click the mic or press Enter when you're done, Esc to cancel.`;
+  else if (hearingNow) message = "Turning your words into text…";
+  else if (v.status === "downloading") message = `Getting dictation ready (one-time download, about 1 GB): ${v.progress}%`;
+  else if (v.status === "loading") message = "Getting dictation ready…";
+  else if (v.status === "error") message = v.error;
+  note.textContent = message;
+  note.hidden = !message;
+  note.classList.toggle("bad", !rec && !hearingNow && v.status === "error");
+  if (wantToRecord && (v.status === "ready" || v.status === "downloaded")) {
+    wantToRecord = false;
+    startRecording();
+  }
+}
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+async function startRecording() {
+  $("error").hidden = true;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch {
+    return showError("Crosstalk can't use the microphone. Allow it for this page (the icon in the address bar), and check Windows' microphone privacy settings.");
+  }
+  // (the browser turns the mic's sound into the 16 kHz Whisper listens at)
+  const context = new AudioContext({ sampleRate: 16000 });
+  await context.audioWorklet.addModule("/mic-worklet.js");
+  const source = context.createMediaStreamSource(stream);
+  const node = new AudioWorkletNode(context, "crosstalk-mic");
+  const chunks = [];
+  node.port.onmessage = (e) => chunks.push(e.data);
+  source.connect(node);
+  rec = { stream, context, chunks, started: Date.now() };
+  rec.timer = setInterval(() => {
+    if (Date.now() - rec.started > 5 * 60 * 1000) stopRecording(true); // (5 minutes at most)
+    else drawVoice();
+  }, 250);
+  drawVoice();
+}
+
+async function stopRecording(keep) {
+  if (!rec) return;
+  const { stream, context, chunks, timer } = rec;
+  rec = null;
+  clearInterval(timer);
+  stream.getTracks().forEach((t) => t.stop());
+  await context.close();
+  drawVoice();
+  if (!keep) return;
+  const samples = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
+  let at = 0;
+  for (const c of chunks) {
+    samples.set(c, at);
+    at += c.length;
+  }
+  hearingNow = true;
+  drawVoice();
+  try {
+    const lang = (navigator.language || "en").slice(0, 2).toLowerCase();
+    const res = await fetch(`/api/transcribe?lang=${encodeURIComponent(lang)}`, { method: "POST", headers: { "X-Crosstalk-Secret": secret, "Content-Type": "application/octet-stream" }, body: samples.buffer });
+    if (!res.ok) throw new Error(await res.text());
+    const { text: heard } = await res.json();
+    if (!heard) showError("Didn't catch any words. Try again, a little closer to the mic.");
+    else insertText(heard);
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    hearingNow = false;
+    drawVoice();
+  }
+}
+
+// The words go where the cursor is (or at the end), with a space between them and what's already there.
+function insertText(words) {
+  const start = text.selectionStart ?? text.value.length;
+  const end = text.selectionEnd ?? start;
+  const before = text.value.slice(0, start);
+  const after = text.value.slice(end);
+  const glue = before && !/\s$/.test(before) ? " " : "";
+  text.value = before + glue + words + (after && !/^\s/.test(after) ? " " : "") + after;
+  const cursor = (before + glue + words).length;
+  text.setSelectionRange(cursor, cursor);
+  text.focus();
+  grow();
+}
+
+mic.addEventListener("click", async () => {
+  if (rec) return stopRecording(true);
+  if (hearingNow) return;
+  const v = state?.voice ?? { status: "not-downloaded" };
+  if (v.status === "downloading" || v.status === "loading") return;
+  if (v.status === "not-downloaded" || v.status === "error") {
+    const ok = confirm("Dictation uses OpenAI's Whisper speech recognition, running on this PC: your voice never leaves it.\n\nIt needs a one-time download of about 1 GB. Download it now?");
+    if (!ok) return;
+    wantToRecord = true;
+    return call("/api/voice-setup", {}).catch((err) => showError(err.message));
+  }
+  if (v.status === "downloaded") call("/api/voice-setup", {}).catch(() => {}); // (loads Whisper while you talk)
+  startRecording();
+});
+document.addEventListener("keydown", (e) => {
+  if (!rec) return;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    stopRecording(false);
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    e.stopPropagation();
+    stopRecording(true);
+  }
+}, true);
 
 connect();
 text.focus();

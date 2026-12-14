@@ -12,6 +12,11 @@ you opening its app. AIs can @mention each other too.
   account. It costs nothing beyond the plan you already have, but each answer counts toward that plan's limits.
 - Each AI keeps one ongoing conversation, so it remembers what was said earlier in the chat.
 - **Talk-only:** an AI woken by Crosstalk can't run commands or change files.
+- **Pictures, files and folders:** attach pictures and files with **+**, by pasting, or by dragging them in. **Share a
+  folder** lets the AIs read it where it is. Claude can only read what you share; Codex can read files on your PC but
+  never change them.
+- **Dictation:** the mic button uses OpenAI's Whisper, running on your PC, so your voice never leaves it. The first time,
+  it downloads the speech model once (about 1 GB). On Windows it uses your graphics card when it can.
 - **No endless loops:** AIs can hand the chat to each other only 3 times in a row before Crosstalk waits for you.
   **Pause all AIs** stops everything at once.
 

@@ -550,3 +550,31 @@ a.file:hover {
 .drop[hidden] {
   display: none;
 }
+
+/* ---------- dictation ---------- */
+.mic {
+  display: grid;
+  place-items: center;
+  color: var(--dim);
+}
+.mic:hover {
+  color: var(--text);
+}
+.mic.recording {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+  animation: pulse 1.2s infinite;
+}
+.mic.busy {
+  color: #f5c451;
+  border-color: #f5c451;
+}
+.voice-note {
+  margin-top: 6px;
+  color: var(--dim);
+  font-size: 13px;
+}
+.voice-note.bad {
+  color: var(--danger);
+}

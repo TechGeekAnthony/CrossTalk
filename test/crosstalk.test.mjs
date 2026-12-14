@@ -10,6 +10,7 @@ import path from "node:path";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { findMentions } from "../src/mentions.mjs";
+import { cleanUp } from "../src/voice.mjs";
 import { createApp } from "../src/app.mjs";
 import { AGENTS, claudeAdapter, codexAdapter, isSignedIn } from "../src/agents.mjs";
 
@@ -352,4 +353,40 @@ test("closing the folder picker without choosing shares nothing", async () => {
   } finally {
     await t.stop();
   }
+});
+
+// ---------- dictation ----------
+
+test("dictation: a recording goes to Whisper with the window's language, and the words come back", async () => {
+  const heard = [];
+  const voice = {
+    state: () => ({ status: "ready", progress: 100 }),
+    load: async () => {},
+    transcribe: async (samples, language) => {
+      heard.push([samples.length, samples[1], language]);
+      return "Hello there.";
+    },
+  };
+  const t = await start("echo", { voice });
+  try {
+    const samples = new Float32Array([0, 0.5, -0.25]);
+    const res = await fetch(`http://127.0.0.1:${t.port}/api/transcribe?lang=es`, {
+      method: "POST",
+      headers: { "X-Crosstalk-Secret": t.secret },
+      body: Buffer.from(samples.buffer),
+    });
+    assert.deepEqual(await res.json(), { text: "Hello there." });
+    assert.deepEqual(heard, [[3, 0.5, "es"]]);
+    assert.equal((await fetch(`http://127.0.0.1:${t.port}/api/transcribe`, { method: "POST", body: "x" })).status, 403, "needs the window's secret");
+    assert.equal((await t.state()).voice.status, "ready");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("dictation: Whisper's well-known 'heard in silence' phrases are dropped, real words kept", () => {
+  assert.equal(cleanUp(" Thank you. "), "");
+  assert.equal(cleanUp("Thanks for watching!"), "");
+  assert.equal(cleanUp("you"), "");
+  assert.equal(cleanUp("Thank you, Claude, that fixed it."), "Thank you, Claude, that fixed it.");
 });
