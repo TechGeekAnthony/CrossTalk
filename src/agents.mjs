@@ -75,6 +75,14 @@ export const AGENTS = [
     adapter: claudeAdapter,
     install: "irm https://claude.ai/install.ps1 | iex",
     login: 'claude auth login   (if "claude" isn\'t found: & "$env:USERPROFILE\\.local\\bin\\claude.exe" auth login)',
+    // (its own installer puts it here, and Crosstalk looks here before the PATH change reaches it)
+    knownPaths: () => [path.join(os.homedir(), ".local", "bin", isWindows ? "claude.exe" : "claude")],
+    statusArgs: ["auth", "status"],
+    signInArgs: ["auth", "login"],
+    installers: () =>
+      isWindows
+        ? [{ exe: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex"] }]
+        : [{ exe: "bash", args: ["-c", "curl -fsSL https://claude.ai/install.sh | bash"] }],
   },
   {
     id: "codex",
@@ -86,23 +94,34 @@ export const AGENTS = [
     adapter: codexAdapter,
     install: "npm.cmd install -g @openai/codex",
     login: "codex.cmd login",
+    knownPaths: () =>
+      isWindows
+        ? [path.join(process.env.APPDATA ?? "", "npm", "codex.cmd"), path.join(process.env.LOCALAPPDATA ?? "", "Microsoft", "WinGet", "Links", "codex.exe")]
+        : ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"],
+    statusArgs: ["login", "status"],
+    signInArgs: ["login"],
+    // npm if Node.js is installed (the newest version), otherwise Windows' own installer (winget) or Homebrew
+    installers: () => [
+      { needs: "npm", args: ["install", "-g", "@openai/codex"] },
+      ...(isWindows
+        ? [{ needs: "winget", args: ["install", "--id", "OpenAI.Codex", "--exact", "--silent", "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity"] }]
+        : [{ needs: "brew", args: ["install", "codex"] }]),
+    ],
   },
   { id: "gemini", name: "Gemini", maker: "Google", color: "#4f8cf7", handles: ["gemini"], command: "gemini", adapter: null },
   { id: "grok", name: "Grok", maker: "xAI", color: "#b4b4b4", handles: ["grok"], command: "grok", adapter: null },
 ];
 
-// Where a command is installed, or null. On Windows a real .exe wins over an npm .cmd shim.
-export async function findCommand(name) {
+// Where a command is installed, or null: on the PATH first, then the places its installers put it (a tool installed
+// while Crosstalk is running isn't on Crosstalk's PATH yet). On Windows a real .exe wins over an npm .cmd shim.
+export async function findCommand(name, knownPaths = []) {
   try {
     const { stdout } = await run(isWindows ? "where.exe" : "which", [name], { windowsHide: true, timeout: 10000 });
     const found = stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    if (!isWindows) return found[0] ?? null;
-    return found.find((f) => /\.exe$/i.test(f)) ?? found.find((f) => /\.(cmd|bat)$/i.test(f)) ?? null;
-  } catch {
-    // (Claude Code's own installer puts it here; this catches it before the PATH change reaches Crosstalk)
-    const local = path.join(os.homedir(), ".local", "bin", isWindows ? "claude.exe" : "claude");
-    return name === "claude" && fs.existsSync(local) ? local : null;
-  }
+    const best = isWindows ? (found.find((f) => /\.exe$/i.test(f)) ?? found.find((f) => /\.(cmd|bat)$/i.test(f))) : found[0];
+    if (best) return best;
+  } catch {}
+  return knownPaths.find((p) => p && fs.existsSync(p)) ?? null;
 }
 
 // The AIs, each with `exe` set to where its tool is (null when it isn't installed). CROSSTALK_<ID>_PATH points one at
@@ -112,7 +131,8 @@ export async function detectAgents(list = AGENTS) {
     list.map(async (a) => {
       if (!a.adapter) return { ...a, exe: null };
       const override = process.env[`CROSSTALK_${a.id.toUpperCase()}_PATH`];
-      return { ...a, exe: override && fs.existsSync(override) ? override : await findCommand(a.command) };
+      const exe = override && fs.existsSync(override) ? override : await findCommand(a.command, a.knownPaths?.() ?? []);
+      return { ...a, exe, signedIn: exe && a.statusArgs ? await isSignedIn({ ...a, exe }) : undefined };
     }),
   );
 }
@@ -120,7 +140,7 @@ export async function detectAgents(list = AGENTS) {
 // The environment an AI starts with: Crosstalk's own, minus what would change how the tool behaves. Claude Code
 // refuses to start inside another Claude Code session, and an ANTHROPIC_API_KEY would make it bill that key instead of
 // the user's plan.
-function cleanEnv() {
+export function cleanEnv() {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (k === "CLAUDECODE" || k.startsWith("CLAUDE_CODE_") || k === "ANTHROPIC_API_KEY") delete env[k];
   return env;
@@ -130,17 +150,63 @@ function cleanEnv() {
 // ever passes its own fixed flags, session ids and a temp file path there, so each is checked and quoted; a message
 // never goes on that line.
 function cmdQuote(a) {
-  if (!/^[\w\-.:\\/ ]*$/.test(a)) throw new Error(`Crosstalk won't pass "${a}" to cmd.exe.`);
+  if (!/^[\w\-.:\\/ @]*$/.test(a)) throw new Error(`Crosstalk won't pass "${a}" to cmd.exe.`);
   return `"${a}"`;
 }
 
-function killTree(child) {
+export function killTree(child) {
   if (child.exitCode !== null || !child.pid) return;
   if (isWindows) execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
   else child.kill("SIGTERM");
 }
 
-const lastLines = (s, n = 4) => s.trim().split(/\r?\n/).filter((l) => l.trim()).slice(-n).join(" ").slice(0, 600);
+export const lastLines = (s, n = 4) => s.trim().split(/\r?\n/).filter((l) => l.trim()).slice(-n).join(" ").slice(0, 600);
+
+// Start one of the AIs' tools (or an installer). An .exe starts directly; an npm .cmd shim goes through cmd.exe.
+export function startTool(exe, args, options = {}) {
+  const viaCmd = isWindows && /\.(cmd|bat)$/i.test(exe);
+  const opts = { env: cleanEnv(), windowsHide: true, ...options };
+  return viaCmd ? spawn(`"${exe}"`, args.map(cmdQuote), { ...opts, shell: true }) : spawn(exe, args, opts);
+}
+
+// Run a tool to the end: { code, out } (its output and errors together), stopping it after timeoutMs.
+export function runTool(exe, args, { timeoutMs = 60_000, ...options } = {}) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = startTool(exe, args, options);
+    } catch (err) {
+      return reject(err);
+    }
+    let out = "";
+    const take = (d) => {
+      if (out.length < 200_000) out += d;
+    };
+    child.stdout?.on("data", take);
+    child.stderr?.on("data", take);
+    const timer = setTimeout(() => killTree(child), timeoutMs);
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code, out });
+    });
+  });
+}
+
+// Is the user signed in to this AI's tool? (Both tools answer with exit code 0 when they are.)
+export async function isSignedIn(agent) {
+  try {
+    const { code, out } = await runTool(agent.exe, agent.statusArgs, { timeoutMs: 30_000, stdio: ["ignore", "pipe", "pipe"] });
+    if (code !== 0) return false;
+    const json = out.trim().startsWith("{") ? JSON.parse(out) : null;
+    return json ? json.loggedIn === true : !/not logged in/i.test(out);
+  } catch {
+    return false;
+  }
+}
 
 // Wake one AI: send it the prompt, wait for its answer. Resolves to { text, session }.
 export function runAgent(agent, prompt, { cwd, session, timeoutMs = 5 * 60_000, onKill } = {}) {
@@ -148,13 +214,11 @@ export function runAgent(agent, prompt, { cwd, session, timeoutMs = 5 * 60_000, 
   if (isNew && agent.adapter.newSession) session = agent.adapter.newSession();
   const outFile = path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}.txt`);
   const args = agent.adapter.args({ session, isNew, outFile });
-  const viaCmd = isWindows && /\.(cmd|bat)$/i.test(agent.exe);
-  const options = { cwd, env: cleanEnv(), windowsHide: true };
 
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = viaCmd ? spawn(`"${agent.exe}"`, args.map(cmdQuote), { ...options, shell: true }) : spawn(agent.exe, args, options);
+      child = startTool(agent.exe, args, { cwd });
     } catch (err) {
       return reject(err);
     }

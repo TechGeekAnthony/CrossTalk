@@ -131,15 +131,41 @@ body {
     opacity: 0.35;
   }
 }
-.setup {
-  background: var(--panel-2);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 10px 12px;
-  font-size: 13px;
+.agent .who {
+  flex: 1;
+  min-width: 0;
+}
+.connect {
+  flex: none;
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--accent);
+  border-radius: 8px;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.connect:hover {
+  background: var(--accent);
+  color: #0f1115;
+}
+.connect-error,
+.connect-note {
+  margin: -2px 8px 6px 50px;
+  font-size: 12.5px;
+  color: var(--danger);
+}
+.connect-note {
   color: var(--dim);
 }
-.setup code {
+.connect-error summary {
+  color: var(--dim);
+  cursor: pointer;
+  margin-top: 4px;
+}
+.connect-error code {
   display: block;
   margin: 4px 0 8px;
   padding: 6px 8px;

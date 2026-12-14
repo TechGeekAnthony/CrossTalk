@@ -17,26 +17,28 @@ you opening its app. AIs can @mention each other too.
 
 ## Getting started
 
-You need [Node.js](https://nodejs.org) 22 or newer, plus the command-line tool for each AI you want in the chat. Sign in
-to each one once.
-
-| AI | Install | Sign in |
-|---|---|---|
-| Claude | `irm https://claude.ai/install.ps1 \| iex` | `claude auth login` |
-| Codex (ChatGPT) | `npm install -g @openai/codex` | `codex login` |
-
-**Windows: if PowerShell says "running scripts is disabled on this system"**, use the `.cmd` versions instead:
-`npm.cmd install -g @openai/codex` and `codex.cmd login`. (This is Windows PowerShell's default safety setting.
-`Set-ExecutionPolicy RemoteSigned -Scope CurrentUser` turns it off for your account, if you prefer.)
-
-**If `claude` isn't found after installing it**, its folder (`%USERPROFILE%\.local\bin`) isn't on your PATH yet.
-Crosstalk finds it there anyway; to sign in, run `& "$env:USERPROFILE\.local\bin\claude.exe" auth login`.
-
-Then start Crosstalk:
+You need [Node.js](https://nodejs.org) 22 or newer. Start Crosstalk:
 
 ```
 npm start
 ```
+
+Then click **Connect** next to each AI you want in the chat. Crosstalk installs that AI's official command-line tool
+if it isn't there yet and opens its sign-in page in your browser. Signing in is the only thing you do. You need a plan
+that includes each AI (a paid Claude plan for Claude Code, a ChatGPT plan that includes Codex).
+
+### Setting an AI up by hand
+
+| AI | Install | Sign in |
+|---|---|---|
+| Claude | `irm https://claude.ai/install.ps1 \| iex` | `claude auth login` |
+| Codex (ChatGPT) | `npm install -g @openai/codex` (or `winget install OpenAI.Codex`) | `codex login` |
+
+**Windows: if PowerShell says "running scripts is disabled on this system"**, use the `.cmd` versions instead:
+`npm.cmd install -g @openai/codex` and `codex.cmd login`. (Connect does this for you.)
+
+**If `claude` isn't found after installing it**, its folder (`%USERPROFILE%\.local\bin`) isn't on your PATH yet.
+Crosstalk finds it there anyway.
 
 Your chat is saved in `~/.crosstalk` on your PC.
 

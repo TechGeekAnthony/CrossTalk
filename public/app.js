@@ -85,26 +85,58 @@ function drawMessages() {
   shown = last;
 }
 
-const STATUS = { ready: "Ready", thinking: "Thinking…", error: "Had a problem", missing: "Not set up yet", soon: "Coming later" };
+const STATUS = {
+  ready: "Ready",
+  thinking: "Thinking…",
+  error: "Had a problem",
+  missing: "Not connected",
+  signin: "Needs sign-in",
+  installing: "Installing…",
+  checking: "Checking…",
+  "signing-in": "Sign in in your browser…",
+  soon: "Coming later",
+};
+const BUSY = new Set(["installing", "checking", "signing-in"]);
+const NEEDS_CONNECT = new Set(["missing", "signin"]);
+const usable = (a) => !NEEDS_CONNECT.has(a.status) && !BUSY.has(a.status) && a.status !== "soon";
 
 function drawAgents() {
   const list = $("agents");
   list.replaceChildren();
   for (const a of state.agents) {
-    const li = el("li", `agent${a.status === "missing" || a.status === "soon" ? " dim" : ""}`);
+    const li = el("li", `agent${usable(a) ? "" : " dim"}`);
     const who = el("div", "who");
     who.append(el("span", null, a.name), el("span", "state", `${a.maker} · ${STATUS[a.status] ?? a.status}`));
-    li.append(avatar(a.name, a.color, a.status), who);
+    li.append(avatar(a.name, a.color, BUSY.has(a.status) ? "thinking" : a.status), who);
     if (a.status === "soon") li.title = `${a.name} can join in a later version of Crosstalk`;
-    else {
-      li.title = a.status === "missing" ? "Click to see how to set it up" : `Click to @mention ${a.name}`;
-      li.onclick = () => (a.status === "missing" ? showSetup(a) : mention(a.name));
+    else if (NEEDS_CONNECT.has(a.status) || a.error) {
+      const b = el("button", "connect", a.error ? "Try again" : "Connect");
+      b.type = "button";
+      b.title = a.status === "missing" ? `Installs ${a.name}'s official app, then opens its sign-in page` : `Opens ${a.name}'s sign-in page`;
+      b.onclick = (e) => {
+        e.stopPropagation();
+        call("/api/connect", { id: a.id }).catch((err) => alert(err.message));
+      };
+      li.append(b);
+    } else if (usable(a)) {
+      li.title = `Click to @mention ${a.name}`;
+      li.onclick = () => mention(a.name);
     }
     list.append(li);
+    if (a.error) {
+      const help = el("li", "connect-error", a.error);
+      if (a.install) {
+        const how = el("details");
+        how.append(el("summary", null, "Set it up by hand instead"), el("code", null, a.install), el("code", null, a.login));
+        help.append(how);
+      }
+      list.append(help);
+    }
+    if (a.status === "signing-in") list.append(el("li", "connect-note", `A sign-in page for ${a.maker} opened in your browser. Sign in there, then come back.`));
   }
   const chips = $("chips");
   chips.replaceChildren();
-  for (const a of state.agents.filter((x) => x.status !== "soon")) {
+  for (const a of state.agents.filter(usable)) {
     const c = el("button", "chip", `@${a.name}`);
     c.type = "button";
     c.onclick = () => mention(a.name);
@@ -115,12 +147,6 @@ function drawAgents() {
   const pause = $("pause");
   pause.textContent = state.paused ? "Paused: click to resume" : "Pause all AIs";
   pause.classList.toggle("on", state.paused);
-}
-
-function showSetup(a) {
-  const box = $("setup");
-  box.replaceChildren(el("div", null, `To add ${a.name}, run these in PowerShell, then restart Crosstalk:`), el("code", null, a.install), el("code", null, a.login));
-  box.hidden = false;
 }
 
 function mention(name) {

@@ -11,7 +11,7 @@ import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { findMentions } from "../src/mentions.mjs";
 import { createApp } from "../src/app.mjs";
-import { AGENTS, claudeAdapter, codexAdapter } from "../src/agents.mjs";
+import { AGENTS, claudeAdapter, codexAdapter, isSignedIn } from "../src/agents.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-agent.mjs");
 
@@ -56,7 +56,8 @@ function fakeAgents(mode) {
 
 async function start(mode, options = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
-  const app = createApp({ home, agents: fakeAgents(mode), ...options });
+  const agents = options.agents ?? fakeAgents(mode);
+  const app = createApp({ home, ...options, agents });
   const port = await app.listen(0);
   const page = await (await fetch(`http://127.0.0.1:${port}/`)).text();
   const secret = page.match(/name="crosstalk-secret" content="([0-9a-f]+)"/)[1];
@@ -80,7 +81,13 @@ async function start(mode, options = {}) {
     await app.close();
     fs.rmSync(home, { recursive: true, force: true });
   };
-  return { port, secret, send, state, until, stop, home };
+  const post = (route, body) =>
+    fetch(`http://127.0.0.1:${port}${route}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Crosstalk-Secret": secret },
+      body: JSON.stringify(body),
+    });
+  return { port, secret, send, post, state, until, stop, home };
 }
 
 test("an @mentioned AI answers in the chat, and carries on the same session next time", async () => {
@@ -141,7 +148,7 @@ test("an AI that fails shows why, and one that isn't supported yet says so", asy
     await t.send("@Claude and @Grok, hi");
     const s = await t.until((s) => s.messages.filter((m) => m.from === "system").length === 2);
     const notes = s.messages.filter((m) => m.from === "system").map((m) => m.text).join("\n");
-    assert.match(notes, /Claude couldn't answer: Not signed in/);
+    assert.match(notes, /Claude couldn't answer: The network went away/);
     assert.match(notes, /Grok can't join Crosstalk yet/);
     assert.equal(s.agents.find((a) => a.id === "claude").status, "error");
   } finally {
@@ -180,6 +187,88 @@ test("only Crosstalk's own window can write: no secret, another website, or anot
     assert.equal(viaOtherName, 403);
     assert.equal((await t.state()).messages.length, 0);
     assert.equal((await t.send("x".repeat(9000))).status, 400);
+  } finally {
+    await t.stop();
+  }
+});
+
+// ---------- Connect ----------
+
+test("a sign-in check reads the tool's answer (signed in, or not)", async () => {
+  assert.equal(await isSignedIn({ exe: process.execPath, statusArgs: [FAKE, "Claude", "status-in"] }), true);
+  assert.equal(await isSignedIn({ exe: process.execPath, statusArgs: [FAKE, "Claude", "status-out"] }), false);
+  assert.equal(await isSignedIn({ exe: path.join(os.tmpdir(), "no-such-tool.exe"), statusArgs: [] }), false);
+});
+
+test("Connect installs a missing AI, has the user sign in, and then it's ready", async () => {
+  const agents = fakeAgents("echo");
+  const claude = agents.find((a) => a.id === "claude");
+  const realExe = claude.exe;
+  claude.exe = null; // (not installed yet)
+  let signedIn = false;
+  const steps = [];
+  const connector = {
+    install: async (a) => steps.push(`install ${a.id}`),
+    locate: async () => realExe,
+    signedIn: async () => signedIn,
+    signIn: async () => {
+      steps.push("sign in");
+      signedIn = true;
+    },
+  };
+  const t = await start(null, { agents, connector });
+  try {
+    assert.equal((await t.state()).agents.find((a) => a.id === "claude").status, "missing");
+    await t.send("@Claude hi");
+    let s = await t.until((s) => s.messages.some((m) => m.from === "system"));
+    assert.match(s.messages.at(-1).text, /Click Connect next to Claude/);
+
+    assert.equal((await t.post("/api/connect", { id: "claude" })).status, 200);
+    s = await t.until((s) => s.agents.find((a) => a.id === "claude").status === "ready");
+    assert.deepEqual(steps, ["install claude", "sign in"]);
+    assert.match(s.messages.at(-1).text, /Claude is connected/);
+
+    await t.send("@Claude are you there now?");
+    s = await t.until((s) => s.messages.some((m) => m.from === "claude"));
+    assert.match(s.messages.at(-1).text, /Claude heard/);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("when connecting fails, the window shows why (and a Try again)", async () => {
+  const agents = fakeAgents("echo");
+  agents.find((a) => a.id === "codex").exe = null;
+  const connector = {
+    install: async () => {
+      throw new Error("there's no way to install it on this PC yet");
+    },
+    locate: async () => null,
+    signedIn: async () => false,
+    signIn: async () => {},
+  };
+  const t = await start(null, { agents, connector });
+  try {
+    await t.post("/api/connect", { id: "codex" });
+    const s = await t.until((s) => s.agents.find((a) => a.id === "codex").error);
+    const codex = s.agents.find((a) => a.id === "codex");
+    assert.match(codex.error, /Couldn't connect Codex: there's no way to install it/);
+    assert.equal(codex.status, "missing");
+    assert.equal((await t.post("/api/connect", { id: "grok" })).status, 400, "Grok can't be connected yet");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("an AI that's signed out asks for Connect instead of failing", async () => {
+  const agents = fakeAgents("echo");
+  agents.find((a) => a.id === "claude").signedIn = false;
+  const t = await start(null, { agents });
+  try {
+    assert.equal((await t.state()).agents.find((a) => a.id === "claude").status, "signin");
+    await t.send("@Claude hello");
+    const s = await t.until((s) => s.messages.some((m) => m.from === "system"));
+    assert.match(s.messages.at(-1).text, /Claude isn't signed in/);
   } finally {
     await t.stop();
   }

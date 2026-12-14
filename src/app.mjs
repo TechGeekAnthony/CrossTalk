@@ -15,6 +15,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { findMentions } from "./mentions.mjs";
 import { runAgent } from "./agents.mjs";
+import { connector as realConnector } from "./connect.mjs";
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
 const STATIC = { "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8" };
@@ -27,7 +28,7 @@ const PAGE_HEADERS = {
 };
 const MAX_TEXT = 8000;
 
-export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, contextSize = 30 }) {
+export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, contextSize = 30, connector = realConnector }) {
   const room = path.join(home, "room"); // the AIs' working folder: empty, so they don't wander into the user's files
   fs.mkdirSync(room, { recursive: true });
   const FILE = path.join(home, "chat.json");
@@ -42,6 +43,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   const clients = new Set();
   const stoppers = new Map(); // id → stop the AI that's thinking
   const queues = new Map(); // id → its turns, one at a time
+  const setup = {}; // id → { step } while connecting, { error } if connecting failed
   let paused = false;
   let port = 0;
 
@@ -56,7 +58,8 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       name: a.name,
       maker: a.maker,
       color: a.color,
-      status: !a.adapter ? "soon" : !a.exe ? "missing" : status[a.id],
+      status: !a.adapter ? "soon" : setup[a.id]?.step ? setup[a.id].step : !a.exe ? "missing" : a.signedIn === false ? "signin" : status[a.id],
+      error: setup[a.id]?.error ?? null,
       install: a.install ?? null,
       login: a.login ?? null,
     })),
@@ -112,7 +115,8 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     const agent = byId(id);
     if (paused || !agent) return;
     if (!agent.adapter) return post("system", `${agent.name} can't join Crosstalk yet. It's coming in a later version.`);
-    if (!agent.exe) return post("system", `${agent.name} isn't set up on this PC yet. Install its command-line tool, sign in once, then restart Crosstalk:\n${agent.install}\n${agent.login}`);
+    if (!agent.exe) return post("system", `${agent.name} isn't set up on this PC yet. Click Connect next to ${agent.name} to add it.`);
+    if (agent.signedIn === false) return post("system", `${agent.name} isn't signed in. Click Connect next to ${agent.name} to sign in.`);
     const s = sessions[id] ?? {};
     const upTo = messages.length;
     const from = s.session ? (s.seen ?? 0) : Math.max(0, upTo - contextSize);
@@ -137,9 +141,46 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     } catch (err) {
       status[id] = paused ? "ready" : "error";
       if (paused) return broadcast();
+      if (/not (logged|signed) in|please run \/login|log ?in again/i.test(err.message)) {
+        agent.signedIn = false; // (signed out since Crosstalk started: show Connect again)
+        status[id] = "ready";
+        return post("system", `${agent.name} isn't signed in anymore. Click Connect next to ${agent.name} to sign in again.`);
+      }
       post("system", `${agent.name} couldn't answer: ${err.message}`);
     } finally {
       stoppers.delete(id);
+    }
+  }
+
+  // ---------- Connect: install the AI's tool if needed, then sign in ----------
+
+  async function connect(id) {
+    const agent = byId(id);
+    if (!agent?.adapter || setup[id]?.step) return;
+    const step = (name) => {
+      setup[id] = { step: name };
+      broadcast();
+    };
+    try {
+      if (!agent.exe) {
+        step("installing");
+        await connector.install(agent);
+        agent.exe = await connector.locate(agent);
+        if (!agent.exe) throw new Error(`the installer finished, but Crosstalk can't find ${agent.name}'s tool. Restart Crosstalk and try again.`);
+      }
+      step("checking");
+      if (!(await connector.signedIn(agent))) {
+        step("signing-in");
+        await connector.signIn(agent);
+        if (!(await connector.signedIn(agent))) throw new Error("the sign-in didn't finish. Click Connect to try again.");
+      }
+      agent.signedIn = true;
+      status[id] = "ready";
+      delete setup[id];
+      post("system", `${agent.name} is connected. @mention ${agent.name} to bring it into the chat.`);
+    } catch (err) {
+      setup[id] = { error: `Couldn't connect ${agent.name}: ${err.message}` };
+      broadcast();
     }
   }
 
@@ -219,13 +260,19 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         return;
       }
       if (req.method === "GET" && url.pathname === "/api/state") return reply(res, 200, view(), "application/json; charset=utf-8");
-      if (req.method === "POST" && (url.pathname === "/api/send" || url.pathname === "/api/pause")) {
+      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect"].includes(url.pathname)) {
         if (!okPage(req)) return reply(res, 403, "Only the Crosstalk window on this PC can do that. Reload it and try again.");
         let body;
         try {
           body = await readJson(req);
         } catch (err) {
           return reply(res, 400, err.message);
+        }
+        if (url.pathname === "/api/connect") {
+          const agent = byId(String(body.id ?? ""));
+          if (!agent?.adapter) return reply(res, 400, "Crosstalk can't connect that AI yet.");
+          connect(agent.id); // (runs on; the window follows along through the live updates)
+          return reply(res, 200, { ok: true }, "application/json");
         }
         if (url.pathname === "/api/pause") {
           setPaused(Boolean(body.paused));
