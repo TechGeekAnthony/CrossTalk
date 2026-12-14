@@ -4,6 +4,8 @@
 //   node fake-agent.mjs <name> <mode> <new|resume> <session>
 //   echo      answers "<name> heard: <the last chat line>"
 //   pingpong  @mentions the other AI every time (to test the hand-off limit)
+//   nudge     answers "Go ahead, @<the other AI>."
+//   slow      like echo, but takes a moment and leaves out @ signs (so it wakes nobody)
 //   fail      exits with an error
 
 import fs from "node:fs";
@@ -17,5 +19,7 @@ if (mode === "fail") {
   process.stderr.write("Not signed in. Run the login command first.\n");
   process.exit(1);
 }
-const text = mode === "pingpong" ? `@${name === "Claude" ? "Codex" : "Claude"} your turn` : `${name} heard: ${lastLine}`;
+const other = name === "Claude" ? "Codex" : "Claude";
+if (mode === "slow") await new Promise((r) => setTimeout(r, 400));
+const text = mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}`;
 process.stdout.write(JSON.stringify({ type: "result", is_error: false, result: text, session_id: session }) + "\n");

@@ -22,8 +22,15 @@ to each one once.
 
 | AI | Install | Sign in |
 |---|---|---|
-| Claude | `irm https://claude.ai/install.ps1 \| iex` | `claude`, then type `/login` |
+| Claude | `irm https://claude.ai/install.ps1 \| iex` | `claude auth login` |
 | Codex (ChatGPT) | `npm install -g @openai/codex` | `codex login` |
+
+**Windows: if PowerShell says "running scripts is disabled on this system"**, use the `.cmd` versions instead:
+`npm.cmd install -g @openai/codex` and `codex.cmd login`. (This is Windows PowerShell's default safety setting.
+`Set-ExecutionPolicy RemoteSigned -Scope CurrentUser` turns it off for your account, if you prefer.)
+
+**If `claude` isn't found after installing it**, its folder (`%USERPROFILE%\.local\bin`) isn't on your PATH yet.
+Crosstalk finds it there anyway; to sign in, run `& "$env:USERPROFILE\.local\bin\claude.exe" auth login`.
 
 Then start Crosstalk:
 

@@ -117,6 +117,24 @@ test("AIs can wake each other, but only 3 times in a row before Crosstalk waits 
   }
 });
 
+test("an AI that's already answering isn't woken again by another AI's @mention", async () => {
+  const t = await start({ claude: "nudge", codex: "slow" });
+  try {
+    await t.send("@Claude and @Codex, hello");
+    await t.until((s) => s.messages.some((m) => m.from === "codex"));
+    await new Promise((r) => setTimeout(r, 900)); // (time for a second Codex answer, if one were coming)
+    const s = await t.state();
+    assert.equal(s.messages.filter((m) => m.from === "codex").length, 1, JSON.stringify(s.messages.map((m) => [m.from, m.text])));
+    assert.equal(s.messages.filter((m) => m.from === "claude").length, 1);
+
+    // ...but once it's done, another AI's @mention wakes it as usual.
+    await t.send("@Claude say it again");
+    await t.until((s) => s.messages.filter((m) => m.from === "codex").length === 2);
+  } finally {
+    await t.stop();
+  }
+});
+
 test("an AI that fails shows why, and one that isn't supported yet says so", async () => {
   const t = await start({ claude: "fail", codex: "echo" });
   try {
