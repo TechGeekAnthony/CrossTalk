@@ -6,8 +6,8 @@
 // and the answer comes back as JSON. Crosstalk keeps each AI's session id, so the next time it's mentioned it carries on
 // the same conversation instead of starting over.
 //
-// Talk-only: every AI is started with its tools switched off or read-only. An AI that another AI woke can't run
-// commands or edit files on this PC.
+// Talk-only: no AI Crosstalk wakes can run commands or edit files on this PC. Each can read the pictures and files the
+// user attached and the folders they shared, so it can look at them.
 
 import { execFile, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -23,10 +23,25 @@ const isWindows = process.platform === "win32";
 const toolError = (message) => Object.assign(new Error(message), { fromTool: true });
 
 // Claude Code: `claude -p`, JSON out. Crosstalk picks the session id itself the first time (--session-id), then carries
-// on with --resume. --tools "" switches every built-in tool off; --strict-mcp-config skips the user's MCP servers.
+// on with --resume. Its only tools are the three that read files (Read, Glob, Grep). --restricted keeps them inside
+// Crosstalk's own folders and the shared folders (--add-dir) and ignores the user's own Claude Code settings;
+// --permission-mode dontAsk turns down anything else without asking; --strict-mcp-config skips the user's MCP servers.
 export const claudeAdapter = {
   newSession: () => randomUUID(),
-  args: ({ session, isNew }) => ["-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", isNew ? "--session-id" : "--resume", session],
+  args: ({ session, isNew, readable = [] }) => [
+    "-p",
+    "--output-format",
+    "json",
+    "--restricted",
+    "--tools",
+    "Read,Glob,Grep",
+    "--permission-mode",
+    "dontAsk",
+    "--strict-mcp-config",
+    ...(readable.length ? ["--add-dir", ...readable] : []),
+    isNew ? "--session-id" : "--resume",
+    session,
+  ],
   parse(stdout) {
     const line = stdout.trim().split(/\r?\n/).reverse().find((l) => l.trim().startsWith("{"));
     if (!line) throw new Error("Claude didn't send an answer Crosstalk could read.");
@@ -38,12 +53,17 @@ export const claudeAdapter = {
 
 // Codex: `codex exec`, read-only sandbox, events as JSON lines (the session id is in "thread.started") and the final
 // answer written to a file (-o). It runs in Crosstalk's own empty folder, which isn't a git project, hence
-// --skip-git-repo-check. The trailing "-" means "read the message from the input".
+// --skip-git-repo-check. The trailing "-" means "read the message from the input". New pictures go along with
+// --image so Codex sees them; other files and shared folders it reads by their location. Its read-only sandbox can't
+// change anything, but unlike Claude's restricted mode it can read any file on the PC (tested 2026-12-13): Codex has
+// no setting to limit what it reads, so the window says so next to Codex.
 export const codexAdapter = {
   newSession: null, // Codex makes its own id; Crosstalk reads it from the first answer
-  args: ({ session, outFile }) => {
-    const common = ["--json", "--sandbox", "read-only", "--skip-git-repo-check", "-o", outFile];
-    return session ? ["exec", ...common, "resume", session, "-"] : ["exec", ...common, "-"];
+  args: ({ session, outFile, pictures = [] }) => {
+    const images = pictures.flatMap((p) => ["--image", p]);
+    return session
+      ? ["exec", "--json", "--sandbox", "read-only", "-o", outFile, "resume", ...images, "--skip-git-repo-check", session, "-"]
+      : ["exec", ...images, "--json", "--sandbox", "read-only", "--skip-git-repo-check", "-o", outFile, "-"];
   },
   parse(stdout, outText, session) {
     let thread = session ?? null;
@@ -73,6 +93,7 @@ export const AGENTS = [
     handles: ["claude code", "claude"],
     command: "claude",
     adapter: claudeAdapter,
+    reads: "Can only read what you share",
     install: "irm https://claude.ai/install.ps1 | iex",
     login: 'claude auth login   (if "claude" isn\'t found: & "$env:USERPROFILE\\.local\\bin\\claude.exe" auth login)',
     // (its own installer puts it here, and Crosstalk looks here before the PATH change reaches it)
@@ -92,6 +113,7 @@ export const AGENTS = [
     handles: ["codex", "chatgpt", "gpt"],
     command: "codex",
     adapter: codexAdapter,
+    reads: "Can read files on this PC (never change them)",
     install: "npm.cmd install -g @openai/codex",
     login: "codex.cmd login",
     knownPaths: () =>
@@ -166,7 +188,8 @@ export const lastLines = (s, n = 4) => s.trim().split(/\r?\n/).filter((l) => l.t
 export function startTool(exe, args, options = {}) {
   const viaCmd = isWindows && /\.(cmd|bat)$/i.test(exe);
   const opts = { env: cleanEnv(), windowsHide: true, ...options };
-  return viaCmd ? spawn(`"${exe}"`, args.map(cmdQuote), { ...opts, shell: true }) : spawn(exe, args, opts);
+  // (the whole line is built here, each part checked and quoted, rather than handing Node arguments to join unquoted)
+  return viaCmd ? spawn([`"${exe}"`, ...args.map(cmdQuote)].join(" "), { ...opts, shell: true }) : spawn(exe, args, opts);
 }
 
 // Run a tool to the end: { code, out } (its output and errors together), stopping it after timeoutMs.
@@ -209,11 +232,11 @@ export async function isSignedIn(agent) {
 }
 
 // Wake one AI: send it the prompt, wait for its answer. Resolves to { text, session }.
-export function runAgent(agent, prompt, { cwd, session, timeoutMs = 5 * 60_000, onKill } = {}) {
+export function runAgent(agent, prompt, { cwd, session, timeoutMs = 5 * 60_000, onKill, pictures = [], readable = [] } = {}) {
   const isNew = !session;
   if (isNew && agent.adapter.newSession) session = agent.adapter.newSession();
   const outFile = path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}.txt`);
-  const args = agent.adapter.args({ session, isNew, outFile });
+  const args = agent.adapter.args({ session, isNew, outFile, pictures, readable });
 
   return new Promise((resolve, reject) => {
     let child;

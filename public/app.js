@@ -54,6 +54,39 @@ function avatar(name, color, status) {
   return a;
 }
 
+// Pictures show as thumbnails (click for full size); files are links that download; folders show where they are.
+const fileUrl = (a) => `/files/${a.id}/${encodeURIComponent(a.name)}`;
+const sizeText = (n) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
+function attachmentsView(list) {
+  const box = el("div", "attachments");
+  for (const a of list) {
+    if (a.kind === "picture") {
+      const link = el("a", "thumb");
+      link.href = fileUrl(a);
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.title = a.name;
+      const img = el("img");
+      img.src = fileUrl(a);
+      img.alt = a.name;
+      img.loading = "lazy";
+      link.append(img);
+      box.append(link);
+    } else if (a.kind === "folder") {
+      const chip = el("span", "file folder", `📁 ${a.name}`);
+      chip.title = `Shared folder: ${a.path}`;
+      box.append(chip);
+    } else {
+      const link = el("a", "file", `📄 ${a.name}`);
+      link.href = fileUrl(a);
+      link.title = `${a.name} (${sizeText(a.size)}), click to download`;
+      link.append(el("span", "size", sizeText(a.size)));
+      box.append(link);
+    }
+  }
+  return box;
+}
+
 function drawMessages() {
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   log.replaceChildren();
@@ -76,7 +109,9 @@ function drawMessages() {
     const name = el("span", "name", a.name);
     if (m.from !== "owner") name.style.color = a.color;
     meta.append(name, el("span", "time", time(m.at)));
-    body.append(meta, richText(m.text));
+    body.append(meta);
+    if (m.text) body.append(richText(m.text));
+    if (m.attachments?.length) body.append(attachmentsView(m.attachments));
     row.append(avatar(a.name, a.color), body);
     log.append(row);
   }
@@ -107,6 +142,7 @@ function drawAgents() {
     const li = el("li", `agent${usable(a) ? "" : " dim"}`);
     const who = el("div", "who");
     who.append(el("span", null, a.name), el("span", "state", `${a.maker} · ${STATUS[a.status] ?? a.status}`));
+    if (usable(a) && a.reads) who.append(el("span", "reads", a.reads));
     li.append(avatar(a.name, a.color, BUSY.has(a.status) ? "thinking" : a.status), who);
     if (a.status === "soon") li.title = `${a.name} can join in a later version of Crosstalk`;
     else if (NEEDS_CONNECT.has(a.status) || a.error) {
@@ -144,6 +180,19 @@ function drawAgents() {
   }
   const thinking = state.agents.filter((a) => a.status === "thinking").map((a) => a.name);
   $("typing").textContent = thinking.length ? `${thinking.join(" and ")} ${thinking.length > 1 ? "are" : "is"} thinking…` : "";
+  const sharedList = $("shared");
+  sharedList.replaceChildren();
+  for (const f of state.shared) {
+    const li = el("li", null, `📁 ${f.name}`);
+    li.title = f.path;
+    const x = el("button", "unshare", "×");
+    x.type = "button";
+    x.title = `Stop sharing ${f.path}`;
+    x.onclick = () => call("/api/unshare", { path: f.path }).catch((err) => alert(err.message));
+    li.append(x);
+    sharedList.append(li);
+  }
+  $("shared-box").hidden = !state.shared.length;
   const pause = $("pause");
   pause.textContent = state.paused ? "Paused: click to resume" : "Pause all AIs";
   pause.classList.toggle("on", state.paused);
@@ -177,15 +226,139 @@ function grow() {
   text.style.height = `${Math.min(text.scrollHeight, 220)}px`;
 }
 
+// ---------- attaching pictures, files and folders ----------
+
+let pending = []; // what goes with the next message: { key, kind, name, id?, path?, size?, uploading?, preview? }
+const tray = $("tray");
+
+function drawTray() {
+  tray.replaceChildren();
+  tray.hidden = !pending.length;
+  for (const p of pending) {
+    const chip = el("div", `pending${p.uploading ? " uploading" : ""}`);
+    if (p.preview) {
+      const img = el("img");
+      img.src = p.preview;
+      img.alt = "";
+      chip.append(img);
+    } else chip.append(el("span", "icon-text", p.kind === "folder" ? "📁" : "📄"));
+    chip.append(el("span", "pending-name", p.uploading ? `${p.name} (adding…)` : p.name));
+    chip.title = p.path ?? p.name;
+    const x = el("button", "unshare", "×");
+    x.type = "button";
+    x.title = "Remove";
+    x.onclick = () => {
+      if (p.preview) URL.revokeObjectURL(p.preview);
+      pending = pending.filter((q) => q !== p);
+      drawTray();
+    };
+    chip.append(x);
+    tray.append(chip);
+  }
+}
+
+function showError(message) {
+  $("error").textContent = message;
+  $("error").hidden = false;
+}
+
+async function attachFiles(files) {
+  $("error").hidden = true;
+  for (const file of files) {
+    const p = { key: Math.random(), kind: "file", name: file.name || "pasted-picture.png", uploading: true };
+    if (/^image\/(png|jpeg|gif|webp)$/.test(file.type)) p.preview = URL.createObjectURL(file);
+    pending.push(p);
+    drawTray();
+    try {
+      const res = await fetch("/api/upload", {
+        method: "POST",
+        headers: { "X-Crosstalk-Secret": secret, "X-File-Name": encodeURIComponent(p.name), "Content-Type": "application/octet-stream" },
+        body: file,
+      });
+      if (!res.ok) throw new Error(await res.text());
+      Object.assign(p, await res.json(), { uploading: false });
+    } catch (err) {
+      pending = pending.filter((q) => q !== p);
+      showError(err.message);
+    }
+    drawTray();
+  }
+}
+
+async function shareFolder() {
+  $("error").hidden = true;
+  try {
+    const r = await call("/api/pick-folder", {});
+    if (r.cancelled) return;
+    if (!pending.some((p) => p.path === r.path)) pending.push({ key: Math.random(), ...r });
+    drawTray();
+    if (!text.value.trim()) text.placeholder = "Say what you'd like the AIs to do with this folder…";
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+const menu = $("attach-menu");
+$("attach").onclick = (e) => {
+  e.stopPropagation();
+  menu.hidden = !menu.hidden;
+};
+document.addEventListener("click", () => (menu.hidden = true));
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") menu.hidden = true;
+});
+$("pick-files").onclick = () => $("files").click();
+$("pick-folder").onclick = shareFolder;
+$("files").onchange = (e) => {
+  attachFiles([...e.target.files]);
+  e.target.value = "";
+};
+text.addEventListener("paste", (e) => {
+  const files = [...(e.clipboardData?.files ?? [])];
+  if (files.length) {
+    e.preventDefault();
+    attachFiles(files);
+  }
+});
+// Dropping files anywhere on the window attaches them. (A dropped folder can't be shared this way: the browser
+// doesn't tell Crosstalk where it is, so "Share a folder…" opens the PC's own folder picker instead.)
+let dragDepth = 0;
+window.addEventListener("dragenter", (e) => {
+  if (![...(e.dataTransfer?.types ?? [])].includes("Files")) return;
+  dragDepth++;
+  $("drop").hidden = false;
+});
+window.addEventListener("dragleave", () => {
+  if (--dragDepth <= 0) {
+    dragDepth = 0;
+    $("drop").hidden = true;
+  }
+});
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  $("drop").hidden = true;
+  const items = [...(e.dataTransfer?.items ?? [])];
+  if (items.some((i) => i.webkitGetAsEntry?.()?.isDirectory)) showError('To share a folder, use + then "Share a folder…".');
+  const files = items.filter((i) => i.kind === "file" && !i.webkitGetAsEntry?.()?.isDirectory).map((i) => i.getAsFile()).filter(Boolean);
+  if (files.length) attachFiles(files);
+});
+
 $("composer").addEventListener("submit", async (e) => {
   e.preventDefault();
   const value = text.value.trim();
-  if (!value) return;
+  if (pending.some((p) => p.uploading)) return showError("Wait a moment: an attachment is still being added.");
+  if (!value && !pending.length) return;
   $("send").disabled = true;
   $("error").hidden = true;
   try {
-    await call("/api/send", { text: value });
+    await call("/api/send", { text: value, attachments: pending.map((p) => (p.kind === "folder" ? { kind: "folder", path: p.path } : { id: p.id })) });
     text.value = "";
+    for (const p of pending) if (p.preview) URL.revokeObjectURL(p.preview);
+    pending = [];
+    drawTray();
+    text.placeholder = "Message the chat. @mention an AI to bring it in.";
     grow();
   } catch (err) {
     $("error").textContent = err.message;

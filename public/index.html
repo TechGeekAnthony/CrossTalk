@@ -15,8 +15,12 @@
       </div>
       <div class="label">In this chat</div>
       <ul id="agents" class="agents"></ul>
+      <div id="shared-box" hidden>
+        <div class="label">Shared folders</div>
+        <ul id="shared" class="shared"></ul>
+      </div>
       <button id="pause" class="pause" type="button">Pause all AIs</button>
-      <p class="note">AIs here are in talk-only mode: they can't run commands or change files.</p>
+      <p class="note">AIs here can read what you share, but can't run commands or change files.</p>
     </aside>
     <main class="main">
       <div id="banner" class="banner" hidden></div>
@@ -24,13 +28,23 @@
       <div id="typing" class="typing"></div>
       <form id="composer" class="composer">
         <div id="chips" class="chips"></div>
+        <div id="tray" class="tray" hidden></div>
         <div class="row">
+          <div class="attach">
+            <button id="attach" class="icon" type="button" title="Add pictures, files or a folder" aria-haspopup="menu">+</button>
+            <div id="attach-menu" class="menu" role="menu" hidden>
+              <button id="pick-files" type="button" role="menuitem">Pictures or files…</button>
+              <button id="pick-folder" type="button" role="menuitem">Share a folder…</button>
+            </div>
+            <input id="files" type="file" multiple hidden />
+          </div>
           <textarea id="text" rows="1" placeholder="Message the chat. @mention an AI to bring it in." autocomplete="off"></textarea>
           <button id="send" type="submit">Send</button>
         </div>
         <div id="error" class="error" hidden></div>
       </form>
     </main>
+    <div id="drop" class="drop" hidden>Drop pictures or files to attach them</div>
     <script src="/app.js"></script>
   </body>
 </html>

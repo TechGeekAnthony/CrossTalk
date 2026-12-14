@@ -32,7 +32,9 @@ test("Codex's answer: session id from its events, text from its answer file", ()
   ].join("\n");
   assert.deepEqual(codexAdapter.parse(events, "from file\n", null), { text: "from file\n", session: "abc-123" });
   assert.equal(codexAdapter.parse(events, null, null).text, "from events");
-  assert.deepEqual(codexAdapter.args({ session: "abc-123", outFile: "x.txt" }).slice(-3), ["resume", "abc-123", "-"]);
+  const resume = codexAdapter.args({ session: "abc-123", outFile: "x.txt", pictures: ["a.png"] });
+  assert.deepEqual([resume.indexOf("resume") > 0, resume.slice(-2)], [true, ["abc-123", "-"]]);
+  assert.deepEqual(resume.slice(resume.indexOf("resume") + 1, resume.indexOf("resume") + 3), ["--image", "a.png"]);
 });
 
 test("Claude's answer: an error it reports is shown as it is", () => {
@@ -269,6 +271,84 @@ test("an AI that's signed out asks for Connect instead of failing", async () => 
     await t.send("@Claude hello");
     const s = await t.until((s) => s.messages.some((m) => m.from === "system"));
     assert.match(s.messages.at(-1).text, /Claude isn't signed in/);
+  } finally {
+    await t.stop();
+  }
+});
+
+// ---------- pictures, files and folders ----------
+
+test("a picture attached in the window is sent with the message, shown, and handed to the AI", async () => {
+  const t = await start("echo");
+  try {
+    const png = Buffer.from("89504e470d0a1a0a", "hex");
+    const up = await fetch(`http://127.0.0.1:${t.port}/api/upload`, {
+      method: "POST",
+      headers: { "X-Crosstalk-Secret": t.secret, "X-File-Name": encodeURIComponent("my cat?.png") },
+      body: png,
+    });
+    assert.equal(up.status, 200);
+    const meta = await up.json();
+    assert.deepEqual([meta.kind, meta.name, meta.size], ["picture", "my cat_.png", 8]);
+
+    assert.equal((await t.post("/api/send", { text: "@Claude look", attachments: [{ id: meta.id }] })).status, 200);
+    const s = await t.until((s) => s.messages.some((m) => m.from === "claude"));
+    assert.equal(s.messages[0].attachments[0].id, meta.id);
+    assert.match(s.messages.at(-1).text, /Attached picture: my cat_\.png \(8 bytes\) at .*my cat_\.png\]$/);
+
+    const file = await fetch(`http://127.0.0.1:${t.port}/files/${meta.id}/${encodeURIComponent(meta.name)}`);
+    assert.equal(file.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await file.arrayBuffer()), png);
+    assert.equal((await fetch(`http://127.0.0.1:${t.port}/files/${meta.id}/other.png`)).status, 404);
+    assert.equal((await t.post("/api/send", { text: "again", attachments: [{ id: meta.id }] })).status, 400, "an attachment is sent once");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("files that aren't pictures only download (an SVG or web page can't run in the window)", async () => {
+  const t = await start("echo");
+  try {
+    const up = await (
+      await fetch(`http://127.0.0.1:${t.port}/api/upload`, { method: "POST", headers: { "X-Crosstalk-Secret": t.secret, "X-File-Name": "x.svg" }, body: "<svg onload=alert(1)>" })
+    ).json();
+    assert.equal(up.kind, "file");
+    const res = await fetch(`http://127.0.0.1:${t.port}/files/${up.id}/x.svg`);
+    assert.equal(res.headers.get("content-type"), "application/octet-stream");
+    assert.match(res.headers.get("content-disposition"), /^attachment/);
+    assert.equal((await fetch(`http://127.0.0.1:${t.port}/api/upload`, { method: "POST", headers: { "X-File-Name": "a.txt" }, body: "hi" })).status, 403, "needs the window's secret");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a folder picked in the folder picker is shared until the owner stops sharing it", async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-shared-"));
+  const t = await start("echo", { pickFolder: async () => folder });
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    assert.equal(picked.path, path.resolve(folder));
+    assert.equal((await t.post("/api/send", { text: "", attachments: [{ kind: "folder", path: "C:\\Windows" }] })).status, 400, "only a picked folder can be shared");
+
+    await t.post("/api/send", { text: "@Claude see this folder", attachments: [{ kind: "folder", path: picked.path }] });
+    let s = await t.until((s) => s.messages.some((m) => m.from === "claude"));
+    assert.deepEqual(s.shared.map((f) => f.path), [picked.path]);
+    assert.match(s.messages.at(-1).text, /Shared folder: /);
+
+    await t.post("/api/unshare", { path: picked.path });
+    s = await t.state();
+    assert.deepEqual(s.shared, []);
+    assert.match(s.messages.at(-1).text, /Stopped sharing/);
+  } finally {
+    await t.stop();
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("closing the folder picker without choosing shares nothing", async () => {
+  const t = await start("echo", { pickFolder: async () => null });
+  try {
+    assert.deepEqual(await (await t.post("/api/pick-folder", {})).json(), { cancelled: true });
   } finally {
     await t.stop();
   }
