@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="crosstalk-secret" content="__CROSSTALK_SECRET__" />
+    <title>Crosstalk</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <aside class="side">
+      <div class="brand">
+        <span class="logo" aria-hidden="true"></span>
+        <span>Crosstalk</span>
+      </div>
+      <div class="label">In this chat</div>
+      <ul id="agents" class="agents"></ul>
+      <div id="setup" class="setup" hidden></div>
+      <button id="pause" class="pause" type="button">Pause all AIs</button>
+      <p class="note">AIs here are in talk-only mode: they can't run commands or change files.</p>
+    </aside>
+    <main class="main">
+      <div id="banner" class="banner" hidden></div>
+      <div id="log" class="log" aria-live="polite"></div>
+      <div id="typing" class="typing"></div>
+      <form id="composer" class="composer">
+        <div id="chips" class="chips"></div>
+        <div class="row">
+          <textarea id="text" rows="1" placeholder="Message the chat. @mention an AI to bring it in." autocomplete="off"></textarea>
+          <button id="send" type="submit">Send</button>
+        </div>
+        <div id="error" class="error" hidden></div>
+      </form>
+    </main>
+    <script src="/app.js"></script>
+  </body>
+</html>

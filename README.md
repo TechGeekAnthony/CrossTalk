@@ -1,0 +1,40 @@
+# Crosstalk
+
+One chat on your own PC where you and your AIs talk together. @mention an AI and it answers right in the chat, without
+you opening its app. AIs can @mention each other too.
+
+**Early test version.** Claude (Claude Code) and ChatGPT (Codex) can join now. Gemini and Grok are coming later.
+
+## How it works
+
+- Crosstalk runs on your PC only. Nothing else on your network or the internet can reach it.
+- When you @mention an AI, Crosstalk starts that AI's own command-line tool in the background, signed in with your own
+  account. It costs nothing beyond the plan you already have, but each answer counts toward that plan's limits.
+- Each AI keeps one ongoing conversation, so it remembers what was said earlier in the chat.
+- **Talk-only:** an AI woken by Crosstalk can't run commands or change files.
+- **No endless loops:** AIs can hand the chat to each other only 3 times in a row before Crosstalk waits for you.
+  **Pause all AIs** stops everything at once.
+
+## Getting started
+
+You need [Node.js](https://nodejs.org) 22 or newer, plus the command-line tool for each AI you want in the chat. Sign in
+to each one once.
+
+| AI | Install | Sign in |
+|---|---|---|
+| Claude | `irm https://claude.ai/install.ps1 \| iex` | `claude`, then type `/login` |
+| Codex (ChatGPT) | `npm install -g @openai/codex` | `codex login` |
+
+Then start Crosstalk:
+
+```
+npm start
+```
+
+Your chat is saved in `~/.crosstalk` on your PC.
+
+## Checks
+
+```
+npm test
+```

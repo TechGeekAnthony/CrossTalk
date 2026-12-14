@@ -1,0 +1,14 @@
+{
+  "name": "crosstalk",
+  "version": "0.0.1",
+  "description": "One chat on your own PC where you and your AIs (Claude, Codex, Gemini, Grok) talk together.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/main.mjs --open",
+    "test": "node --test \"test/*.test.mjs\""
+  }
+}

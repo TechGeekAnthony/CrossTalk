@@ -1,0 +1,199 @@
+// The AIs Crosstalk can wake, and how it wakes each one.
+//
+// When an AI is @mentioned, Crosstalk starts that AI's own command-line tool in its "headless" mode (it answers once
+// and exits, no window), signed in with the user's own account, so it costs nothing beyond the plan they already have.
+// The message goes in on the tool's input (never on the command line, so nothing in a message can turn into a command)
+// and the answer comes back as JSON. Crosstalk keeps each AI's session id, so the next time it's mentioned it carries on
+// the same conversation instead of starting over.
+//
+// Talk-only: every AI is started with its tools switched off or read-only. An AI that another AI woke can't run
+// commands or edit files on this PC.
+
+import { execFile, spawn } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const isWindows = process.platform === "win32";
+
+// An error the AI's own tool reported (its words are worth showing as they are).
+const toolError = (message) => Object.assign(new Error(message), { fromTool: true });
+
+// Claude Code: `claude -p`, JSON out. Crosstalk picks the session id itself the first time (--session-id), then carries
+// on with --resume. --tools "" switches every built-in tool off; --strict-mcp-config skips the user's MCP servers.
+export const claudeAdapter = {
+  newSession: () => randomUUID(),
+  args: ({ session, isNew }) => ["-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", isNew ? "--session-id" : "--resume", session],
+  parse(stdout) {
+    const line = stdout.trim().split(/\r?\n/).reverse().find((l) => l.trim().startsWith("{"));
+    if (!line) throw new Error("Claude didn't send an answer Crosstalk could read.");
+    const j = JSON.parse(line);
+    if (j.is_error) throw toolError(String(j.result || j.subtype || "Claude reported an error."));
+    return { text: String(j.result ?? ""), session: j.session_id };
+  },
+};
+
+// Codex: `codex exec`, read-only sandbox, events as JSON lines (the session id is in "thread.started") and the final
+// answer written to a file (-o). It runs in Crosstalk's own empty folder, which isn't a git project, hence
+// --skip-git-repo-check. The trailing "-" means "read the message from the input".
+export const codexAdapter = {
+  newSession: null, // Codex makes its own id; Crosstalk reads it from the first answer
+  args: ({ session, outFile }) => {
+    const common = ["--json", "--sandbox", "read-only", "--skip-git-repo-check", "-o", outFile];
+    return session ? ["exec", ...common, "resume", session, "-"] : ["exec", ...common, "-"];
+  },
+  parse(stdout, outText, session) {
+    let thread = session ?? null;
+    let last = null;
+    for (const line of stdout.split(/\r?\n/)) {
+      if (!line.trim().startsWith("{")) continue;
+      let e;
+      try {
+        e = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (e.type === "thread.started" && e.thread_id) thread = e.thread_id;
+      if (e.type === "item.completed" && e.item?.type === "agent_message" && e.item.text) last = e.item.text;
+      if (e.type === "error" || e.type === "turn.failed") throw toolError(String(e.message ?? e.error?.message ?? "Codex reported an error."));
+    }
+    return { text: String(outText ?? last ?? ""), session: thread };
+  },
+};
+
+export const AGENTS = [
+  {
+    id: "claude",
+    name: "Claude",
+    maker: "Anthropic",
+    color: "#d97757",
+    handles: ["claude code", "claude"],
+    command: "claude",
+    adapter: claudeAdapter,
+    install: "irm https://claude.ai/install.ps1 | iex",
+    login: "claude   (then type /login and sign in)",
+  },
+  {
+    id: "codex",
+    name: "Codex",
+    maker: "OpenAI",
+    color: "#10a37f",
+    handles: ["codex", "chatgpt", "gpt"],
+    command: "codex",
+    adapter: codexAdapter,
+    install: "npm install -g @openai/codex",
+    login: "codex login",
+  },
+  { id: "gemini", name: "Gemini", maker: "Google", color: "#4f8cf7", handles: ["gemini"], command: "gemini", adapter: null },
+  { id: "grok", name: "Grok", maker: "xAI", color: "#b4b4b4", handles: ["grok"], command: "grok", adapter: null },
+];
+
+// Where a command is installed, or null. On Windows a real .exe wins over an npm .cmd shim.
+export async function findCommand(name) {
+  try {
+    const { stdout } = await run(isWindows ? "where.exe" : "which", [name], { windowsHide: true, timeout: 10000 });
+    const found = stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    if (!isWindows) return found[0] ?? null;
+    return found.find((f) => /\.exe$/i.test(f)) ?? found.find((f) => /\.(cmd|bat)$/i.test(f)) ?? null;
+  } catch {
+    // (Claude Code's own installer puts it here; this catches it before the PATH change reaches Crosstalk)
+    const local = path.join(os.homedir(), ".local", "bin", isWindows ? "claude.exe" : "claude");
+    return name === "claude" && fs.existsSync(local) ? local : null;
+  }
+}
+
+// The AIs, each with `exe` set to where its tool is (null when it isn't installed). CROSSTALK_<ID>_PATH points one at
+// a tool somewhere else (CROSSTALK_CLAUDE_PATH=C:\...\claude.exe).
+export async function detectAgents(list = AGENTS) {
+  return Promise.all(
+    list.map(async (a) => {
+      if (!a.adapter) return { ...a, exe: null };
+      const override = process.env[`CROSSTALK_${a.id.toUpperCase()}_PATH`];
+      return { ...a, exe: override && fs.existsSync(override) ? override : await findCommand(a.command) };
+    }),
+  );
+}
+
+// The environment an AI starts with: Crosstalk's own, minus what would change how the tool behaves. Claude Code
+// refuses to start inside another Claude Code session, and an ANTHROPIC_API_KEY would make it bill that key instead of
+// the user's plan.
+function cleanEnv() {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k === "CLAUDECODE" || k.startsWith("CLAUDE_CODE_") || k === "ANTHROPIC_API_KEY") delete env[k];
+  return env;
+}
+
+// An npm .cmd shim on Windows can only start through cmd.exe, which joins the arguments into one line. Crosstalk only
+// ever passes its own fixed flags, session ids and a temp file path there, so each is checked and quoted; a message
+// never goes on that line.
+function cmdQuote(a) {
+  if (!/^[\w\-.:\\/ ]*$/.test(a)) throw new Error(`Crosstalk won't pass "${a}" to cmd.exe.`);
+  return `"${a}"`;
+}
+
+function killTree(child) {
+  if (child.exitCode !== null || !child.pid) return;
+  if (isWindows) execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
+  else child.kill("SIGTERM");
+}
+
+const lastLines = (s, n = 4) => s.trim().split(/\r?\n/).filter((l) => l.trim()).slice(-n).join(" ").slice(0, 600);
+
+// Wake one AI: send it the prompt, wait for its answer. Resolves to { text, session }.
+export function runAgent(agent, prompt, { cwd, session, timeoutMs = 5 * 60_000, onKill } = {}) {
+  const isNew = !session;
+  if (isNew && agent.adapter.newSession) session = agent.adapter.newSession();
+  const outFile = path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}.txt`);
+  const args = agent.adapter.args({ session, isNew, outFile });
+  const viaCmd = isWindows && /\.(cmd|bat)$/i.test(agent.exe);
+  const options = { cwd, env: cleanEnv(), windowsHide: true };
+
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = viaCmd ? spawn(`"${agent.exe}"`, args.map(cmdQuote), { ...options, shell: true }) : spawn(agent.exe, args, options);
+    } catch (err) {
+      return reject(err);
+    }
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d) => {
+      if (out.length < 4_000_000) out += d;
+    });
+    child.stderr.on("data", (d) => {
+      if (err.length < 100_000) err += d;
+    });
+    onKill?.(() => killTree(child));
+    const timer = setTimeout(() => {
+      killTree(child);
+      reject(new Error(`no answer after ${Math.round(timeoutMs / 60000)} minutes, so Crosstalk stopped it.`));
+    }, timeoutMs);
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e.code === "ENOENT" ? new Error(`Crosstalk couldn't find ${agent.name}'s tool at ${agent.exe}.`) : e);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      let outText = null;
+      try {
+        outText = fs.readFileSync(outFile, "utf8");
+        fs.rmSync(outFile, { force: true });
+      } catch {}
+      let parsed;
+      let parseErr;
+      try {
+        parsed = agent.adapter.parse(out, outText, session);
+      } catch (e) {
+        parseErr = e;
+      }
+      if (code === 0 && parsed) return resolve(parsed);
+      if (parseErr?.fromTool) return reject(parseErr);
+      reject(new Error(lastLines(err) || parseErr?.message || `it stopped unexpectedly (exit code ${code}).`));
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(prompt);
+  });
+}
