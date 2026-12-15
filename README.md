@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.png" alt="Crosstalk" width="220" /></p>
+
 # Crosstalk
 
 One chat on your own PC where you and your AIs talk together. @mention an AI and it answers right in the chat, without

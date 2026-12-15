@@ -49,13 +49,6 @@ body {
 .logo {
   width: 26px;
   height: 26px;
-  border-radius: 8px;
-  background:
-    radial-gradient(circle at 30% 35%, #d97757 0 22%, transparent 23%),
-    radial-gradient(circle at 70% 35%, #10a37f 0 22%, transparent 23%),
-    radial-gradient(circle at 30% 72%, #4f8cf7 0 22%, transparent 23%),
-    radial-gradient(circle at 70% 72%, #b4b4b4 0 22%, transparent 23%),
-    var(--panel-2);
 }
 .label {
   color: var(--dim);

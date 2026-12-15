@@ -26,7 +26,7 @@ import { loadRooms, removeRoom, saveRoom, saveRoomList } from "./rooms.mjs";
 import { claudeConversations, projectInstructions } from "./history.mjs";
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
-const STATIC = { "/app.js": "text/javascript; charset=utf-8", "/mic-worklet.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8" };
+const STATIC = { "/icon.png": "image/png", "/app.js": "text/javascript; charset=utf-8", "/mic-worklet.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8" };
 const PAGE_HEADERS = {
   "Cache-Control": "no-store",
   "X-Content-Type-Options": "nosniff",

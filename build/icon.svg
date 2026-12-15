@@ -1,7 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect x="16" y="16" width="480" height="480" rx="112" fill="#1d222b"/>
-  <circle cx="172" cy="172" r="74" fill="#d97757"/>
-  <circle cx="340" cy="172" r="74" fill="#10a37f"/>
-  <circle cx="172" cy="340" r="74" fill="#4f8cf7"/>
-  <circle cx="340" cy="340" r="74" fill="#b4b4b4"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#151a26"/><stop offset="1" stop-color="#0e121c"/></linearGradient></defs>
+<rect x="32" y="32" width="960" height="960" rx="196" fill="url(#bg)"/>
+<circle cx="360" cy="360" r="132" fill="#fcc02c"/>
+<circle cx="664" cy="360" r="132" fill="#0dd1a6"/>
+<circle cx="360" cy="664" r="132" fill="#2889fc"/>
+<circle cx="664" cy="664" r="132" fill="#f96f5c"/>
 </svg>

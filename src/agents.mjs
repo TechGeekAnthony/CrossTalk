@@ -158,7 +158,7 @@ export const AGENTS = [
     ],
   },
   { id: "gemini", name: "Gemini", maker: "Google", color: "#4f8cf7", handles: ["gemini"], command: "gemini", adapter: null },
-  { id: "grok", name: "Grok", maker: "xAI", color: "#b4b4b4", handles: ["grok"], command: "grok", adapter: null },
+  { id: "grok", name: "Grok", maker: "xAI", color: "#fcc02c", handles: ["grok"], command: "grok", adapter: null },
 ];
 
 // Where a command is installed, or null: on the PATH first, then the places its installers put it (a tool installed
