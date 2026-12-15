@@ -34,10 +34,12 @@ export const SECRET_FILES = ["Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)
 // the original conversation in Claude Code is never changed. Claude answers with the copy's new id.
 export const claudeAdapter = {
   newSession: () => randomUUID(),
-  args: ({ session, isNew, fork, readable = [] }) => [
+  args: ({ session, isNew, fork, readable = [], model, effort }) => [
     "-p",
     "--output-format",
     "json",
+    ...(model ? ["--model", model] : []),
+    ...(effort ? ["--effort", effort] : []),
     "--restricted",
     "--tools",
     "Read,Glob,Grep",
@@ -85,9 +87,14 @@ export function codexExtrasOff(home = process.env.CODEX_HOME || path.join(os.hom
 
 export const codexAdapter = {
   newSession: null, // Codex makes its own id; CrossTalk reads it from the first answer
-  args: ({ session, outFile, pictures = [] }) => {
+  args: ({ session, outFile, pictures = [], model, effort }) => {
     const images = pictures.flatMap((p) => ["--image", p]);
-    const off = [...CODEX_OFF.flatMap((name) => ["--disable", name]), ...codexExtrasOff()];
+    const off = [
+      ...CODEX_OFF.flatMap((name) => ["--disable", name]),
+      ...codexExtrasOff(),
+      ...(model ? ["-m", model] : []),
+      ...(effort ? ["-c", `model_reasoning_effort=${effort}`] : []),
+    ];
     return session
       ? ["exec", ...off, "--json", "--sandbox", "read-only", "-o", outFile, "resume", ...images, "--skip-git-repo-check", session, "-"]
       : ["exec", ...off, ...images, "--json", "--sandbox", "read-only", "--skip-git-repo-check", "-o", outFile, "-"];
@@ -133,9 +140,11 @@ export const grokAdapter = {
   promptFile: true,
   // (no --add-dir: Grok 1.0 lists it but refuses to start with it, "a session works only in its cwd"; it reads
   // shared folders and attachments by their location instead, as Codex does)
-  args: ({ session, isNew, fork, promptFile }) => [
+  args: ({ session, isNew, fork, promptFile, model, effort }) => [
     "--prompt-file",
     promptFile,
+    ...(model ? ["-m", model] : []),
+    ...(effort ? ["--reasoning-effort", effort] : []),
     "--output-format",
     "json",
     "--tools",
@@ -181,11 +190,12 @@ export const grokAdapter = {
 // writing files, running commands and helper servers, given for this run only (--settings: the user's own Antigravity
 // settings aren't changed); no slash commands or skills. Shared folders go in with --add-dir. Antigravity makes its own
 // conversation id; CrossTalk reads it from the first answer and carries on with --conversation.
-export const AGY_DENY = ["write_file(*)", "command(*)", "mcp(*)"];
+export const AGY_DENY = ["write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"];
 export const agyAdapter = {
   newSession: null,
   input: (prompt) => JSON.stringify({ event: "user", message: { content: prompt } }) + "\n",
-  args: ({ session, readable = [] }) => [
+  args: ({ session, readable = [], model }) => [
+    ...(model ? ["--model", model] : []),
     "--input-format",
     "stream-json",
     "--output-format",
@@ -410,14 +420,14 @@ export async function isSignedIn(agent) {
 }
 
 // Wake one AI: send it the prompt, wait for its answer. Resolves to { text, session }.
-export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs = 5 * 60_000, onKill, pictures = [], readable = [] } = {}) {
+export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs = 5 * 60_000, onKill, pictures = [], readable = [], model = null, effort = null } = {}) {
   const isNew = !session;
   if (isNew && agent.adapter.newSession) session = agent.adapter.newSession();
   const outFile = path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}.txt`);
   // (a tool that takes its message from a file gets one only it and CrossTalk use, removed when it's done)
   const promptFile = agent.adapter.promptFile ? path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}-message.txt`) : null;
   if (promptFile) fs.writeFileSync(promptFile, prompt, { mode: 0o600 });
-  const args = agent.adapter.args({ session, isNew, fork, outFile, promptFile, pictures, readable });
+  const args = agent.adapter.args({ session, isNew, fork, outFile, promptFile, pictures, readable, model, effort });
 
   return new Promise((resolve, reject) => {
     let child;

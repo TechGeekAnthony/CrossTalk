@@ -669,3 +669,9 @@ a.file:hover {
 .file-actions button:hover { color: var(--text); border-color: var(--accent); }
 .msg.flash { animation: flash 1.8s ease; }
 @keyframes flash { 0%, 40% { background: #7c8cff33; } 100% { background: transparent; } }
+
+/* ---------- each AI's model and effort ---------- */
+.agent .choice { color: var(--accent); font-size: 11.5px; }
+.room-dialog select { background: var(--bg); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 14px; }
+.room-dialog select:disabled { opacity: 0.5; }
+.dialog-buttons .spacer { flex: 1; }

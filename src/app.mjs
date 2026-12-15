@@ -30,6 +30,7 @@ import { loadRooms, removeRoom, saveRoom, saveRoomList } from "./rooms.mjs";
 import { claudeConversations, projectInstructions } from "./history.mjs";
 import { exportFileName, toHtml, toJson, toMarkdown } from "./export.mjs";
 import { extractFiles, MODELS, saveOutputs } from "./outputs.mjs";
+import { effortName, listModels, loadChoices, runChoice, saveChoices, validChoice } from "./models.mjs";
 
 // What an AI is told when the owner's message is for the whole room.
 const OPEN = [
@@ -96,6 +97,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   // Pictures and files the user attaches are copied here, one folder each; folders they share stay where they are and
   // are listed in the room's `shared`. The AIs can read both, and the room's project folder.
   const filesDir = path.join(home, "files");
+  const choices = loadChoices(home); // (each AI's model and effort, as the owner picked them)
   fs.mkdirSync(filesDir, { recursive: true });
   const uploads = new Map(); // id → a file attached in the window and not yet sent
   const picked = new Set(); // folders the user picked in the folder picker (the only ones that can be shared)
@@ -139,6 +141,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       status: !a.adapter ? "soon" : setup[a.id]?.step ? setup[a.id].step : !a.exe ? "missing" : a.signedIn === false ? "signin" : "ready",
       error: setup[a.id]?.error ?? null,
       reads: a.reads ?? null,
+      choice: choices[a.id]?.label ?? null,
       install: a.install ?? null,
       login: a.login ?? null,
     })),
@@ -225,7 +228,9 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     broadcast();
     try {
       const pictures = fresh.flatMap((m) => (m.attachments ?? []).filter((a) => a.kind === "picture").map((a) => path.join(filesDir, a.id, a.name)));
+      const pick = await runChoice(agent, choices[id]);
       const out = await runAgent(agent, prompt(room, agent, fresh, !started, extra), {
+        ...pick,
         cwd: workDir(room),
         session: s.session,
         fork: Boolean(s.fork),
@@ -494,7 +499,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         uploads.set(fid, meta);
         return reply(res, 200, meta, "application/json");
       }
-      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/rooms/create", "/api/rooms/delete", "/api/claude-history", "/api/updates", "/api/export"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/rooms/create", "/api/rooms/delete", "/api/claude-history", "/api/updates", "/api/export", "/api/models", "/api/agent-choice"].includes(url.pathname)) {
         if (!okPage(req)) return reply(res, 403, "Only the CrossTalk window on this PC can do that. Reload it and try again.");
         let body;
         try {
@@ -551,6 +556,27 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
             "X-Content-Type-Options": "nosniff",
           });
           return res.end(kind[1](room, agents, { version, filesDir }));
+        }
+        if (url.pathname === "/api/models" || url.pathname === "/api/agent-choice") {
+          // (an AI's models and effort levels, and saving the owner's pick: see models.mjs)
+          const agent = byId(String(body.id ?? ""));
+          if (!agent?.adapter || !agent.exe) return reply(res, 400, "That AI isn't set up yet.");
+          let models;
+          try {
+            models = (await listModels(agent)).models;
+          } catch (err) {
+            return reply(res, 500, err.message);
+          }
+          if (url.pathname === "/api/models") return reply(res, 200, { models: models.map(({ id, name, efforts, def }) => ({ id, name, efforts, def: def ?? null })), choice: choices[agent.id] ?? {} }, "application/json");
+          const want = { model: body.model ? String(body.model) : null, effort: body.effort ? String(body.effort) : null };
+          if (!validChoice(models, want)) return reply(res, 400, `${agent.name} doesn't offer that.`);
+          const name = want.model ? models.find((m) => m.id === want.model).name : null;
+          const label = [name, want.effort ? effortName(want.effort) : null].filter(Boolean).join(" · ") || null;
+          if (want.model || want.effort) choices[agent.id] = { ...want, label };
+          else delete choices[agent.id];
+          saveChoices(home, choices);
+          broadcast();
+          return reply(res, 200, { ok: true }, "application/json");
         }
         if (url.pathname === "/api/claude-history") {
           // (only for a folder picked in the folder picker)

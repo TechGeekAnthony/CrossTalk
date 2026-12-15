@@ -205,6 +205,7 @@ function drawAgents() {
     const who = el("div", "who");
     const here = statusHere(a);
     who.append(el("span", null, a.name), el("span", "state", `${a.maker} · ${STATUS[here] ?? here}`));
+    if (usable(a) && a.choice) who.append(el("span", "choice", a.choice));
     if (usable(a) && a.reads) who.append(el("span", "reads", a.reads));
     li.append(avatar(a.name, a.color, BUSY.has(here) ? "thinking" : here), who);
     if (a.status === "soon") li.title = `${a.name} can join in a later version of CrossTalk`;
@@ -218,8 +219,8 @@ function drawAgents() {
       };
       li.append(b);
     } else if (usable(a)) {
-      li.title = `Click to @mention ${a.name}`;
-      li.onclick = () => mention(a.name);
+      li.title = `Click to choose ${a.name}'s model and effort`;
+      li.onclick = () => openAgent(a);
     }
     list.append(li);
     if (a.error) {
@@ -428,6 +429,63 @@ function drawUpdates() {
 }
 const updates = (body) => call("/api/updates", body).catch((err) => alert(err.message));
 $("settings").onclick = () => $("settings-dialog").showModal();
+
+// ---------- each AI's model and effort ----------
+
+let agentModels = [];
+let agentOpen = null;
+const option = (value, text) => Object.assign(el("option", null, text), { value });
+const EFFORTS = { none: "None", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra", persistent: "Persistent" };
+
+function drawEfforts(keep) {
+  const m = agentModels.find((x) => x.id === $("agent-model").value);
+  const efforts = m ? m.efforts : [...new Set(agentModels.flatMap((x) => x.efforts))];
+  const box = $("agent-effort");
+  box.replaceChildren(option("", m?.def ? `Default (${EFFORTS[m.def] ?? m.def})` : "Default"), ...efforts.map((e) => option(e, EFFORTS[e] ?? e)));
+  box.value = efforts.includes(keep) ? keep : "";
+  box.disabled = !efforts.length;
+}
+
+async function openAgent(a) {
+  agentOpen = a;
+  $("agent-title").textContent = `${a.name} (${a.maker})`;
+  $("agent-hint").textContent = ["gemini", "grok"].includes(a.id)
+    ? `Only ${a.name}'s own models are offered here, so ${a.name} in CrossTalk is always ${a.name}.`
+    : `Which model ${a.name} answers with in CrossTalk, and how hard it thinks.`;
+  $("agent-status").textContent = "Looking up the models…";
+  $("agent-model").replaceChildren(option("", "Default"));
+  $("agent-effort").replaceChildren(option("", "Default"));
+  $("agent-save").disabled = true;
+  $("agent-dialog").returnValue = ""; // (Esc closes it without saving)
+  $("agent-dialog").showModal();
+  try {
+    const { models, choice } = await call("/api/models", { id: a.id });
+    if (agentOpen !== a) return;
+    agentModels = models;
+    const def = ["gemini", "grok"].includes(a.id) ? `Default (${models[0]?.name ?? a.name})` : "Default";
+    $("agent-model").replaceChildren(option("", def), ...models.map((m) => option(m.id, m.name)));
+    $("agent-model").value = models.some((m) => m.id === choice.model) ? choice.model : "";
+    drawEfforts(choice.effort);
+    $("agent-status").textContent = "It applies from the next message.";
+    $("agent-save").disabled = false;
+  } catch (err) {
+    $("agent-status").textContent = `Couldn't look up ${a.name}'s models: ${err.message}`;
+  }
+}
+$("agent-model").onchange = () => drawEfforts($("agent-effort").value);
+$("agent-mention").onclick = () => {
+  $("agent-dialog").close();
+  if (agentOpen) mention(agentOpen.name);
+};
+$("agent-dialog").addEventListener("close", async () => {
+  const a = agentOpen;
+  if ($("agent-dialog").returnValue !== "save" || !a) return;
+  try {
+    await call("/api/agent-choice", { id: a.id, model: $("agent-model").value || null, effort: $("agent-effort").value || null });
+  } catch (err) {
+    alert(`Couldn't save ${a.name}'s model: ${err.message}`);
+  }
+});
 $("auto-update").onchange = (e) => updates({ action: "auto", on: e.target.checked });
 $("check-now").onclick = () => updates({ action: "check" });
 $("update-restart").onclick = () => updates({ action: "install" });

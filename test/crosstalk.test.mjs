@@ -11,6 +11,7 @@ import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { findMentions } from "../src/mentions.mjs";
 import { cleanUp } from "../src/voice.mjs";
+import { parseAgyModels, parseGrokModels, runChoice, validChoice } from "../src/models.mjs";
 import { createApp } from "../src/app.mjs";
 import { AGENTS, claudeAdapter, codexAdapter, isSignedIn, grokAdapter, agyAdapter, runAgent } from "../src/agents.mjs";
 
@@ -52,7 +53,7 @@ function fakeAgents(mode) {
       ? {
           ...a,
           exe: process.execPath,
-          adapter: { ...claudeAdapter, args: ({ session, isNew, fork }) => [FAKE, a.name, typeof mode === "object" ? mode[a.id] : mode, isNew ? "new" : fork ? "fork" : "resume", session] },
+          adapter: { ...claudeAdapter, args: ({ session, isNew, fork, model, effort }) => [FAKE, a.name, typeof mode === "object" ? mode[a.id] : mode, isNew ? "new" : fork ? "fork" : "resume", session, model ?? "-", effort ?? "-"] },
         }
       : { ...a, exe: null },
   );
@@ -633,7 +634,7 @@ test("Grok gets the message from a file, never on the command line, and only too
 test("Gemini gets the message on its input as JSON, with writing, commands and helper servers denied", () => {
   const args = agyAdapter.args({ readable: ["C:\\proj"] });
   assert.deepEqual(args.slice(0, 4), ["--input-format", "stream-json", "--output-format", "stream-json"]);
-  assert.deepEqual(JSON.parse(args[args.indexOf("--settings") + 1]), { permissions: { deny: ["write_file(*)", "command(*)", "mcp(*)"] } });
+  assert.deepEqual(JSON.parse(args[args.indexOf("--settings") + 1]), { permissions: { deny: ["write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"] } });
   assert.deepEqual(args.slice(-2), ["--add-dir", "C:\\proj"]);
   assert.ok(!args.some((a) => /dangerously|auto/.test(a)));
   assert.deepEqual(agyAdapter.args({ session: "c-9" }).slice(-2), ["--conversation", "c-9"]);
@@ -659,4 +660,54 @@ test("every message tells an AI which AIs are connected right now", async () => 
   } finally {
     await t.stop();
   }
+});
+
+// ---------- each AI's model and effort ----------
+
+test("Gemini and Grok offer only their own models, and always name one", async () => {
+  const agy = parseAgyModels("Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n");
+  assert.deepEqual(agy.map((m) => [m.id, m.name, m.efforts]), [["gemini-4-neon", "Gemini 4 Neon", ["low", "high"]]]);
+  const grok = parseGrokModels("You are logged in with grok.com.\n\nAvailable models:\n  * grok-4.7 (default)\n  - grok-4.6\n  - claude-opus-5-5\n");
+  assert.deepEqual(grok.map((m) => m.id), ["grok-4.7", "grok-4.6"]);
+  // (nothing picked: still a Gemini / Grok model, never the tool's own choice)
+  assert.deepEqual(await runChoice({ id: "gemini" }, {}, agy), { model: "gemini-4-neon-high", effort: null });
+  assert.deepEqual(await runChoice({ id: "gemini" }, { model: "gemini-4-neon", effort: "low" }, agy), { model: "gemini-4-neon-low", effort: null });
+  assert.deepEqual(await runChoice({ id: "grok" }, null, grok), { model: "grok-4.7", effort: null });
+  assert.deepEqual(await runChoice({ id: "grok" }, { model: "grok-4.6", effort: "xhigh" }, grok), { model: "grok-4.6", effort: "xhigh" });
+  assert.deepEqual(await runChoice({ id: "grok" }, { model: "claude-opus-5-5" }, grok), { model: "grok-4.7", effort: null });
+  assert.equal(validChoice(grok, { model: "claude-opus-5-5" }), false);
+  assert.equal(validChoice(grok, { model: "grok-4.6", effort: "ultra" }), false);
+  assert.equal(validChoice(grok, { effort: "high" }), true);
+});
+
+test("a model and effort picked for an AI go to its tool on every run, and are remembered", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
+  const t = await start("model", { home });
+  try {
+    const { models } = await (await t.post("/api/models", { id: "claude" })).json();
+    assert.deepEqual(models.map((m) => m.id), ["opus", "fable", "sonnet", "haiku"]);
+    assert.equal((await t.post("/api/agent-choice", { id: "claude", model: "gpt-6" })).status, 400);
+    assert.equal((await t.post("/api/agent-choice", { id: "claude", model: "sonnet", effort: "turbo" })).status, 400);
+    assert.equal((await t.post("/api/agent-choice", { id: "claude", model: "sonnet", effort: "high" })).status, 200);
+    assert.equal((await t.state()).agents.find((a) => a.id === "claude").choice, "Sonnet · High");
+    await t.send("@Claude which model?");
+    const s = await t.until((s) => s.messages.some((m) => m.from === "claude"));
+    assert.equal(s.messages.find((m) => m.from === "claude").text, "model=sonnet effort=high");
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, "agents.json"), "utf8")).claude, { model: "sonnet", effort: "high", label: "Sonnet · High" });
+    // (back to the defaults)
+    await t.post("/api/agent-choice", { id: "claude" });
+    assert.equal((await t.state()).agents.find((a) => a.id === "claude").choice, null);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("each tool gets its model and effort in its own words", () => {
+  const has = (args, ...want) => assert.ok(args.join(" ").includes(want.join(" ")), `${want.join(" ")} in ${args.join(" ")}`);
+  has(claudeAdapter.args({ session: "s", isNew: true, model: "opus", effort: "max" }), "--model", "opus", "--effort", "max");
+  has(codexAdapter.args({ outFile: "o", model: "gpt-6-sol", effort: "ultra" }), "-m", "gpt-6-sol", "-c", "model_reasoning_effort=ultra");
+  has(codexAdapter.args({ session: "t", outFile: "o", model: "gpt-6-sol" }).slice(0, codexAdapter.args({ session: "t", outFile: "o", model: "gpt-6-sol" }).indexOf("resume")), "-m", "gpt-6-sol");
+  has(grokAdapter.args({ session: "s", isNew: true, promptFile: "f", model: "grok-4.6", effort: "low" }), "-m", "grok-4.6", "--reasoning-effort", "low");
+  has(agyAdapter.args({ model: "gemini-4-neon-low" }), "--model", "gemini-4-neon-low");
+  assert.ok(!claudeAdapter.args({ session: "s", isNew: true }).includes("--model"));
 });

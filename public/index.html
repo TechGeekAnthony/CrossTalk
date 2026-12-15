@@ -142,6 +142,28 @@
         </div>
       </form>
     </dialog>
+    <dialog id="agent-dialog" class="room-dialog">
+      <form method="dialog">
+        <h2 id="agent-title"></h2>
+        <p id="agent-hint" class="hint"></p>
+        <label class="field">
+          Model
+          <select id="agent-model"></select>
+        </label>
+        <label class="field">
+          Effort
+          <select id="agent-effort"></select>
+          <span class="hint">More effort thinks longer and answers more carefully, but takes longer and uses more of your plan.</span>
+        </label>
+        <p id="agent-status" class="hint"></p>
+        <div class="dialog-buttons">
+          <button id="agent-mention" type="button">@mention</button>
+          <span class="spacer"></span>
+          <button type="submit" value="cancel">Cancel</button>
+          <button id="agent-save" type="submit" value="save">Save</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="model-dialog" class="model-dialog">
       <div class="model-head">
         <strong id="model-name"></strong>
