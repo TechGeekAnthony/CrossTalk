@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { findMentions } from "../src/mentions.mjs";
 import { cleanUp } from "../src/voice.mjs";
 import { createApp } from "../src/app.mjs";
-import { AGENTS, claudeAdapter, codexAdapter, isSignedIn } from "../src/agents.mjs";
+import { AGENTS, claudeAdapter, codexAdapter, isSignedIn, grokAdapter, agyAdapter, runAgent } from "../src/agents.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-agent.mjs");
 
@@ -46,8 +46,9 @@ test("Claude's answer: an error it reports is shown as it is", () => {
 // ---------- the whole chat, with stand-in AIs ----------
 
 function fakeAgents(mode) {
+  // (the stand-ins are Claude and Codex; Gemini and Grok aren't set up in these tests)
   return AGENTS.map((a) =>
-    a.adapter
+    a.adapter && ["claude", "codex"].includes(a.id)
       ? {
           ...a,
           exe: process.execPath,
@@ -150,14 +151,14 @@ test("an AI that's already answering isn't woken again by another AI's @mention"
   }
 });
 
-test("an AI that fails shows why, and one that isn't supported yet says so", async () => {
+test("an AI that fails shows why, and one that isn't set up says so", async () => {
   const t = await start({ claude: "fail", codex: "echo" });
   try {
     await t.send("@Claude and @Grok, hi");
     const s = await t.until((s) => s.messages.filter((m) => m.from === "system").length === 2);
     const notes = s.messages.filter((m) => m.from === "system").map((m) => m.text).join("\n");
     assert.match(notes, /Claude couldn't answer: The network went away/);
-    assert.match(notes, /Grok can't join CrossTalk yet/);
+    assert.match(notes, /Grok isn't set up on this PC yet\. Click Connect next to Grok to add it\./);
     assert.equal(s.activity.claude, "error");
   } finally {
     await t.stop();
@@ -261,7 +262,7 @@ test("when connecting fails, the window shows why (and a Try again)", async () =
     const codex = s.agents.find((a) => a.id === "codex");
     assert.match(codex.error, /Couldn't connect Codex: there's no way to install it/);
     assert.equal(codex.status, "missing");
-    assert.equal((await t.post("/api/connect", { id: "grok" })).status, 400, "Grok can't be connected yet");
+    assert.equal((await t.post("/api/connect", { id: "nobody" })).status, 400, "an AI CrossTalk doesn't know can't be connected");
   } finally {
     await t.stop();
   }
@@ -594,6 +595,67 @@ test("an @mention is for that AI only", async () => {
     await t.until((s) => s.messages.some((m) => m.from === "codex"));
     await new Promise((r) => setTimeout(r, 400));
     assert.deepEqual((await t.state()).messages.map((m) => m.from), ["owner", "codex"]);
+  } finally {
+    await t.stop();
+  }
+});
+
+// ---------- Gemini (Antigravity) and Grok ----------
+
+test("Grok gets the message from a file, never on the command line, and only tools that read", async () => {
+  const args = grokAdapter.args({ session: "11111111-2222-3333-4444-555555555555", isNew: true, promptFile: "C:\\tmp\\m.txt" });
+  assert.deepEqual(args.slice(0, 2), ["--prompt-file", "C:\\tmp\\m.txt"]);
+  assert.equal(args[args.indexOf("--tools") + 1], "read_file,grep,list_dir");
+  for (const off of ["write", "search_replace", "run_terminal_command", "web_fetch", "send_feedback"]) assert.ok(args[args.indexOf("--disallowed-tools") + 1].split(",").includes(off));
+  assert.deepEqual(args.filter((x, i) => args[i - 1] === "--deny"), ["Edit", "Write", "Bash", "WebFetch"]);
+  assert.ok(!args.includes("--yolo") && !args.includes("--always-approve"));
+  assert.ok(!grokAdapter.args({ session: "a", isNew: true, promptFile: "f", readable: ["C:\\x"] }).includes("--add-dir"));
+  assert.deepEqual(args.slice(-2), ["--session-id", "11111111-2222-3333-4444-555555555555"]);
+  assert.deepEqual(grokAdapter.args({ session: "abc", isNew: false, promptFile: "f" }).slice(-2), ["--resume", "abc"]);
+  assert.deepEqual(grokAdapter.parse('{"text":"Hi there","stopReason":"end_turn","sessionId":"s-1","requestId":"r"}\n'), { text: "Hi there", session: "s-1" });
+  assert.deepEqual(grokAdapter.parse('{\n  "type": "result",\n  "is_error": false,\n  "result": "Hello",\n  "session_id": "s-3"\n}\n'), { text: "Hello", session: "s-3" });
+  assert.throws(() => grokAdapter.parse('{"type":"error","message":"Couldn\'t start session: not signed in"}'), /not signed in/);
+
+  // (the message file holds the message while Grok runs, and is gone after)
+  const seen = path.join(os.tmpdir(), `crosstalk-test-seen-${Date.now()}.txt`);
+  const reader = path.join(os.tmpdir(), `crosstalk-test-reader-${Date.now()}.mjs`);
+  fs.writeFileSync(reader, `import fs from "node:fs"; const f = process.argv[process.argv.indexOf("--prompt-file") + 1]; fs.writeFileSync(${JSON.stringify(seen)}, f + "\\n" + fs.readFileSync(f, "utf8")); console.log(JSON.stringify({ text: "ok", sessionId: "s-2" }));`);
+  const fake = { name: "Grok", exe: process.execPath, adapter: { ...grokAdapter, args: (o) => [reader, ...grokAdapter.args(o)] } };
+  const out = await runAgent(fake, "hello & goodbye \"quoted\"");
+  const [file, body] = fs.readFileSync(seen, "utf8").split("\n");
+  assert.deepEqual(out, { text: "ok", session: "s-2" });
+  assert.equal(body, 'hello & goodbye "quoted"');
+  assert.ok(!fs.existsSync(file));
+  fs.rmSync(seen, { force: true });
+  fs.rmSync(reader, { force: true });
+});
+
+test("Gemini gets the message on its input as JSON, with writing, commands and helper servers denied", () => {
+  const args = agyAdapter.args({ readable: ["C:\\proj"] });
+  assert.deepEqual(args.slice(0, 4), ["--input-format", "stream-json", "--output-format", "stream-json"]);
+  assert.deepEqual(JSON.parse(args[args.indexOf("--settings") + 1]), { permissions: { deny: ["write_file(*)", "command(*)", "mcp(*)"] } });
+  assert.deepEqual(args.slice(-2), ["--add-dir", "C:\\proj"]);
+  assert.ok(!args.some((a) => /dangerously|auto/.test(a)));
+  assert.deepEqual(agyAdapter.args({ session: "c-9" }).slice(-2), ["--conversation", "c-9"]);
+  assert.deepEqual(JSON.parse(agyAdapter.input("hi")), { event: "user", message: { content: "hi" } });
+  const stream = [
+    '{"event":"init","conversation_id":"c-1"}',
+    '{"event":"step_update","text_delta":"Hel"}',
+    '{"event":"step_update","text_delta":"lo"}',
+    '{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"Hello"}}',
+  ].join("\n");
+  assert.deepEqual(agyAdapter.parse(stream), { text: "Hello", session: "c-1" });
+  assert.throws(() => agyAdapter.parse('{"event":"result","result":{"status":"ERROR","error":"authentication required"}}'), /authentication required/);
+});
+
+test("every message tells an AI which AIs are connected right now", async () => {
+  const t = await start("roster");
+  try {
+    await t.send("@Claude who's here?");
+    const s = await t.until((s) => s.messages.some((m) => m.from === "claude"));
+    const said = s.messages.find((m) => m.from === "claude").text;
+    assert.match(said, /^AIs in this room right now: you \(Claude\), Codex\. Any AI not listed isn't connected yet/);
+    assert.doesNotMatch(said, /Grok|Gemini/);
   } finally {
     await t.stop();
   }

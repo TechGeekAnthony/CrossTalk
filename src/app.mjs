@@ -160,10 +160,12 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
 
   function prompt(room, agent, fresh, first, extra = "") {
     const who = (m) => (m.from === "owner" ? "Owner" : m.from === "system" ? "CrossTalk" : `${byId(m.from)?.name ?? m.from} (AI)`);
-    const others = agents.filter((a) => a.id !== agent.id && a.adapter).map((a) => `@${a.name}`).join(", ");
+    const others = agents.filter((a) => a.id !== agent.id && ready(a)).map((a) => `@${a.name}`).join(", ");
+    // (who's here changes as AIs are connected, so every message says who's here now, not just the first one)
+    const here = `AIs in this room right now: you (@${agent.name})${others ? `, ${others}` : ""}. Any AI not listed isn't connected yet; if the owner talks to one, say so instead of answering for it.`;
     const intro = first
       ? [
-          `You are ${agent.name}, in CrossTalk: a group chat on the owner's computer where the owner and other AIs (${others}) talk together. This is the room "${room.name}".`,
+          `You are ${agent.name}, in CrossTalk: a group chat on the owner's computer where the owner and other AIs talk together. This is the room "${room.name}".`,
           `When the owner @mentions you, the message is for you. When the owner writes without any @mention, it's for the whole room: every AI reads it, and you answer only if you have something to add. Either way, CrossTalk shows you the new messages and posts your answer in the chat.`,
           ``,
           `How to answer:`,
@@ -188,7 +190,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       const rules = agent.id === "claude" ? projectInstructions(room.folder) : null;
       if (rules) project += `\nThe project's own instructions for Claude (its CLAUDE.md) follow. Follow them where they make sense for talk-only chat; lines starting with @ name other files in the project you can read.\n<<<\n${rules}\n>>>`;
     }
-    return `${intro}${project}${folders}\n\n--- Chat ---\n${chat}\n--- End ---\n\n${extra}Write your reply as ${agent.name}.`;
+    return `${intro}${project}${folders}\n\n${here}\n\n--- Chat ---\n${chat}\n--- End ---\n\n${extra}Write your reply as ${agent.name}.`;
   }
 
   // An AI that's already thinking (or about to) isn't woken again by another AI's @mention: it would only answer the

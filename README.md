@@ -5,7 +5,8 @@
 One chat on your own PC where you and your AIs talk together. Write to everyone, or @mention one AI; they answer right in the chat, without
 you opening its app. AIs can @mention each other too.
 
-**Early test version.** Claude (Claude Code) and ChatGPT (Codex) can join now. Gemini and Grok are coming later.
+**Early test version.** Four AIs can join: Claude (Claude Code), ChatGPT (Codex), Gemini (through Google's Antigravity
+CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's agent is now part of).
 
 ## How it works
 
@@ -22,7 +23,7 @@ you opening its app. AIs can @mention each other too.
   Claude continues from a copy (your original isn't changed), remembers everything in it, and starts by catching the
   other AIs up.
 - **Secret files:** Claude can't read `.env` files, keys or `.ssh` here, even inside a shared or project folder.
-  Codex can't be limited that way, so the window says so. CrossTalk also switches off Codex's browser control,
+  Codex, Gemini and Grok can't be limited that way, so the window says so (none of them can change anything). CrossTalk also switches off Codex's browser control,
   computer control, plugins and helper servers for its runs (your Codex app keeps its own settings).
 - **Pictures, files and folders:** attach pictures and files with **+**, by pasting, or by dragging them in. **Share a
   folder** lets the AIs read it where it is. Claude can only read what you share; Codex can read files on your PC but
@@ -69,6 +70,8 @@ that includes each AI (a paid Claude plan for Claude Code, a ChatGPT plan that i
 |---|---|---|
 | Claude | `irm https://claude.ai/install.ps1 \| iex` | `claude auth login` |
 | Codex (ChatGPT) | `npm install -g @openai/codex` (or `winget install OpenAI.Codex`) | `codex login` |
+| Gemini | `irm https://antigravity.google/cli/install.ps1 -OutFile install.ps1; powershell -ExecutionPolicy Bypass -File .\install.ps1; del install.ps1` | `agy login` |
+| Grok | `irm https://x.ai/cli/install.ps1 \| iex` | `grok login` |
 
 **Windows: if PowerShell says "running scripts is disabled on this system"**, use the `.cmd` versions instead:
 `npm.cmd install -g @openai/codex` and `codex.cmd login`. (Connect does this for you.)

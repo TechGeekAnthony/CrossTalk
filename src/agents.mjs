@@ -111,6 +111,114 @@ export const codexAdapter = {
   },
 };
 
+// Grok (xAI's Grok Build, `grok`; since Nov 30, 2026 it's also what Cursor's command-line agent became): `grok` in
+// headless mode, JSON out. Its headless mode doesn't read the message from its input, so CrossTalk writes the message
+// to a file of its own and passes that (--prompt-file): still never on the command line. Talk-only: its only tools are
+// the ones that read (--tools), and editing, commands, web and helper agents are refused outright (--disallowed-tools,
+// --deny), with nothing to approve (--permission-mode dontAsk). CrossTalk picks the session id the first time
+// (--session-id), then carries on with --resume.
+export const GROK_TOOLS = ["read_file", "grep", "list_dir"];
+// (every other tool Grok 1.0 has, by the names it reports, tested 2026-12-15: writing and editing, commands, the web
+// and X, images and video, helper agents, scheduled tasks, other apps' tools, questions it can't ask in a chat, and
+// sending feedback to xAI)
+export const GROK_OFF = [
+  "write", "search_replace", "run_terminal_command", "kill_command_or_subagent", "get_command_or_subagent_output",
+  "web_search", "web_fetch", "open_page", "open_page_with_find", "x_user_search", "x_semantic_search", "x_keyword_search", "x_thread_fetch",
+  "image_gen", "image_edit", "image_to_video", "reference_to_video", "spawn_subagent", "scheduler_create", "scheduler_delete",
+  "scheduler_list", "monitor", "workflow", "search_tool", "use_tool", "todo_write", "ask_user_question", "send_feedback",
+  "enter_plan_mode", "exit_plan_mode",
+];
+export const grokAdapter = {
+  newSession: () => randomUUID(),
+  promptFile: true,
+  // (no --add-dir: Grok 1.0 lists it but refuses to start with it, "a session works only in its cwd"; it reads
+  // shared folders and attachments by their location instead, as Codex does)
+  args: ({ session, isNew, fork, promptFile }) => [
+    "--prompt-file",
+    promptFile,
+    "--output-format",
+    "json",
+    "--tools",
+    GROK_TOOLS.join(","),
+    "--disallowed-tools",
+    GROK_OFF.join(","),
+    ...["Edit", "Write", "Bash", "WebFetch"].flatMap((rule) => ["--deny", rule]),
+    "--permission-mode",
+    "dontAsk",
+    "--disable-web-search",
+    "--no-subagents",
+    "--no-memory",
+    "--no-plan",
+    ...(isNew ? ["--session-id", session] : fork ? ["--resume", session, "--fork-session"] : ["--resume", session]),
+  ],
+  parse(stdout) {
+    // (Grok 1.0 prints its answer as one JSON object over several lines; the docs show one line per object)
+    const whole = stdout.trim().slice(stdout.trim().indexOf("{"));
+    let lines;
+    try {
+      lines = [JSON.stringify(JSON.parse(whole))];
+    } catch {
+      lines = stdout.trim().split(/\r?\n/).filter((l) => l.trim().startsWith("{"));
+    }
+    for (const line of lines.reverse()) {
+      let j;
+      try {
+        j = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (j.type === "error" || j.is_error === true) throw toolError(String(j.message ?? j.result ?? "Grok reported an error."));
+      // (Grok 1.0 answers with result and session_id; its docs show text and sessionId)
+      if (["result", "text", "session_id", "sessionId"].some((k) => k in j)) return { text: String(j.result ?? j.text ?? ""), session: j.session_id ?? j.sessionId };
+    }
+    throw new Error("Grok didn't send an answer CrossTalk could read.");
+  },
+};
+
+// Gemini, through Google's Antigravity CLI (`agy`), which replaced the Gemini CLI for personal Google accounts on
+// June 18, 2026. Its message goes in on the input as one JSON line (--input-format stream-json), never on the command
+// line, and its answer comes back as JSON lines. Talk-only: deny rules (which win over everything, in every mode) for
+// writing files, running commands and helper servers, given for this run only (--settings: the user's own Antigravity
+// settings aren't changed); no slash commands or skills. Shared folders go in with --add-dir. Antigravity makes its own
+// conversation id; CrossTalk reads it from the first answer and carries on with --conversation.
+export const AGY_DENY = ["write_file(*)", "command(*)", "mcp(*)"];
+export const agyAdapter = {
+  newSession: null,
+  input: (prompt) => JSON.stringify({ event: "user", message: { content: prompt } }) + "\n",
+  args: ({ session, readable = [] }) => [
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--settings",
+    JSON.stringify({ permissions: { deny: AGY_DENY } }),
+    "--disable-slash-commands",
+    "--sandbox",
+    ...readable.flatMap((d) => ["--add-dir", d]),
+    ...(session ? ["--conversation", session] : []),
+  ],
+  parse(stdout, _outText, session) {
+    let result = null;
+    let text = "";
+    let id = session ?? null;
+    for (const line of stdout.split(/\r?\n/)) {
+      if (!line.trim().startsWith("{")) continue;
+      let e;
+      try {
+        e = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (e.event === "init" && e.conversation_id) id = e.conversation_id;
+      if (e.event === "step_update" && typeof e.text_delta === "string") text += e.text_delta;
+      if (e.event === "result") result = e.result ?? e;
+    }
+    if (!result) throw new Error("Gemini didn't send an answer CrossTalk could read.");
+    if (result.status && result.status !== "SUCCESS") throw toolError(String(result.error?.message ?? result.error ?? `Gemini stopped (${result.status}).`));
+    return { text: String(result.response ?? text), session: result.conversation_id ?? id };
+  },
+};
+
 export const AGENTS = [
   {
     id: "claude",
@@ -157,8 +265,50 @@ export const AGENTS = [
         : [{ needs: "brew", args: ["install", "codex"] }]),
     ],
   },
-  { id: "gemini", name: "Gemini", maker: "Google", color: "#4f8cf7", handles: ["gemini"], command: "gemini", adapter: null },
-  { id: "grok", name: "Grok", maker: "xAI", color: "#b9bdc6", handles: ["grok"], command: "grok", adapter: null },
+  {
+    id: "gemini",
+    name: "Gemini",
+    maker: "Google",
+    color: "#4f8cf7",
+    handles: ["gemini", "antigravity", "google"],
+    command: "agy",
+    adapter: agyAdapter,
+    reads: "Can read files on this PC (never change them)",
+    install: "irm https://antigravity.google/cli/install.ps1 -OutFile install.ps1; powershell -ExecutionPolicy Bypass -File .\\install.ps1; del install.ps1",
+    login: "agy login",
+    knownPaths: () =>
+      isWindows
+        ? [path.join(process.env.LOCALAPPDATA ?? "", "agy", "bin", "agy.exe"), path.join(process.env.LOCALAPPDATA ?? "", "Programs", "agy", "agy.exe"), path.join(os.homedir(), ".antigravity", "bin", "agy.exe"), path.join(os.homedir(), ".local", "bin", "agy.exe")]
+        : [path.join(os.homedir(), ".local", "bin", "agy"), "/usr/local/bin/agy", "/opt/homebrew/bin/agy"],
+    statusArgs: ["login", "--status"],
+    signInArgs: ["login"],
+    installers: () =>
+      isWindows
+        ? [{ exe: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "$f = Join-Path $env:TEMP 'agy-install.ps1'; irm https://antigravity.google/cli/install.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f; Remove-Item $f"] }]
+        : [{ exe: "bash", args: ["-c", "curl -fsSL https://antigravity.google/cli/install.sh | bash"] }],
+  },
+  {
+    id: "grok",
+    name: "Grok",
+    maker: "xAI",
+    color: "#b9bdc6",
+    handles: ["grok", "grok build", "xai", "cursor"],
+    command: "grok",
+    adapter: grokAdapter,
+    reads: "Can read files on this PC (never change them)",
+    install: "irm https://x.ai/cli/install.ps1 | iex",
+    login: "grok login",
+    knownPaths: () => [path.join(process.env.GROK_HOME || path.join(os.homedir(), ".grok"), "bin", isWindows ? "grok.exe" : "grok")],
+    // (Grok has no command that says whether you're signed in; its sign-in leaves auth.json in its folder)
+    signedInCheck: () => fs.existsSync(path.join(process.env.GROK_HOME || path.join(os.homedir(), ".grok"), "auth.json")),
+    signInArgs: ["login"],
+    installers: () =>
+      isWindows
+        ? [
+            { exe: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://x.ai/cli/install.ps1 | iex"] },
+          ]
+        : [{ exe: "bash", args: ["-c", "curl -fsSL https://x.ai/cli/install.sh | bash"] }],
+  },
 ];
 
 // Where a command is installed, or null: on the PATH first, then the places its installers put it (a tool installed
@@ -181,7 +331,7 @@ export async function detectAgents(list = AGENTS) {
       if (!a.adapter) return { ...a, exe: null };
       const override = process.env[`CROSSTALK_${a.id.toUpperCase()}_PATH`];
       const exe = override && fs.existsSync(override) ? override : await findCommand(a.command, a.knownPaths?.() ?? []);
-      return { ...a, exe, signedIn: exe && a.statusArgs ? await isSignedIn({ ...a, exe }) : undefined };
+      return { ...a, exe, signedIn: exe && (a.statusArgs || a.signedInCheck) ? await isSignedIn({ ...a, exe }) : undefined };
     }),
   );
 }
@@ -248,6 +398,7 @@ export function runTool(exe, args, { timeoutMs = 60_000, ...options } = {}) {
 
 // Is the user signed in to this AI's tool? (Both tools answer with exit code 0 when they are.)
 export async function isSignedIn(agent) {
+  if (agent.signedInCheck) return agent.signedInCheck();
   try {
     const { code, out } = await runTool(agent.exe, agent.statusArgs, { timeoutMs: 30_000, stdio: ["ignore", "pipe", "pipe"] });
     if (code !== 0) return false;
@@ -263,13 +414,17 @@ export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs 
   const isNew = !session;
   if (isNew && agent.adapter.newSession) session = agent.adapter.newSession();
   const outFile = path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}.txt`);
-  const args = agent.adapter.args({ session, isNew, fork, outFile, pictures, readable });
+  // (a tool that takes its message from a file gets one only it and CrossTalk use, removed when it's done)
+  const promptFile = agent.adapter.promptFile ? path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}-message.txt`) : null;
+  if (promptFile) fs.writeFileSync(promptFile, prompt, { mode: 0o600 });
+  const args = agent.adapter.args({ session, isNew, fork, outFile, promptFile, pictures, readable });
 
   return new Promise((resolve, reject) => {
     let child;
     try {
       child = startTool(agent.exe, args, { cwd });
     } catch (err) {
+      if (promptFile) fs.rmSync(promptFile, { force: true });
       return reject(err);
     }
     let out = "";
@@ -287,10 +442,12 @@ export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs 
     }, timeoutMs);
     child.on("error", (e) => {
       clearTimeout(timer);
+      if (promptFile) fs.rmSync(promptFile, { force: true });
       reject(e.code === "ENOENT" ? new Error(`CrossTalk couldn't find ${agent.name}'s tool at ${agent.exe}.`) : e);
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      if (promptFile) fs.rmSync(promptFile, { force: true });
       let outText = null;
       try {
         outText = fs.readFileSync(outFile, "utf8");
@@ -305,9 +462,11 @@ export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs 
       }
       if (code === 0 && parsed) return resolve(parsed);
       if (parseErr?.fromTool) return reject(parseErr);
-      reject(new Error(lastLines(err) || parseErr?.message || `it stopped unexpectedly (exit code ${code}).`));
+      // (a tool's "warning:" lines aren't why it stopped; the line after them is)
+      const why = lastLines(err.split(/\r?\n/).filter((l) => !/^\s*warning:/i.test(l)).join("\n"));
+      reject(new Error(why || parseErr?.message || `it stopped unexpectedly (exit code ${code}).`));
     });
     child.stdin.on("error", () => {});
-    child.stdin.end(prompt);
+    child.stdin.end(promptFile ? "" : agent.adapter.input ? agent.adapter.input(prompt) : prompt);
   });
 }
