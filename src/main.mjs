@@ -33,7 +33,7 @@ try {
 
 console.log(`CrossTalk is running at ${url} (this PC only). Close this window to stop it.`);
 for (const a of agents) {
-  const state = !a.adapter ? "coming later" : a.exe ? `ready (${a.exe})` : "not installed";
+  const state = !a.adapter ? "coming later" : !a.exe ? "not installed" : a.signedIn === false ? `not signed in (${a.exe})` : `ready (${a.exe})`;
   console.log(`  ${a.name.padEnd(7)} ${state}`);
 }
 if (process.argv.includes("--open")) openWindow();
