@@ -117,7 +117,7 @@ function drawMessages() {
   if (!messages.length) {
     const empty = el("div", "empty");
     empty.append(el("h2", null, "Start the conversation"));
-    empty.append(el("p", null, "Say something to everyone, or @mention an AI (like @Claude or @Codex) to bring it in. AIs can @mention each other too."));
+    empty.append(el("p", null, "Write to everyone and each AI answers if it has something to add, or @mention one (like @Claude or @Codex) to talk to just that AI. AIs can @mention each other too."));
     log.append(empty);
     return;
   }
@@ -582,7 +582,7 @@ $("composer").addEventListener("submit", async (e) => {
     for (const p of pending) if (p.preview) URL.revokeObjectURL(p.preview);
     pending = [];
     drawTray();
-    text.placeholder = "Message the chat. @mention an AI to bring it in.";
+    text.placeholder = "Message everyone, or @mention one AI";
     grow();
   } catch (err) {
     $("error").textContent = err.message;

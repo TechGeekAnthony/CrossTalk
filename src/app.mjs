@@ -1,4 +1,8 @@
-// CrossTalk's chat: the messages, waking the AIs that are @mentioned, and the small web server the window talks to.
+// CrossTalk's chat: the messages, waking the AIs, and the small web server the window talks to.
+//
+// Who answers: an @mention ("@Claude") is for that AI only. A message from the owner with no @mention is for the
+// whole room: every AI that's ready reads it, and each answers only if it has something to add (or says PASS, which
+// CrossTalk doesn't show).
 //
 // Who can use it: the server listens on 127.0.0.1 only, so nothing else on the network can reach it, and it answers
 // only requests addressed to 127.0.0.1/localhost on its own port (a website can't point a made-up domain at it). Only
@@ -26,6 +30,16 @@ import { loadRooms, removeRoom, saveRoom, saveRoomList } from "./rooms.mjs";
 import { claudeConversations, projectInstructions } from "./history.mjs";
 import { exportFileName, toHtml, toJson, toMarkdown } from "./export.mjs";
 import { extractFiles, MODELS, saveOutputs } from "./outputs.mjs";
+
+// What an AI is told when the owner's message is for the whole room.
+const OPEN = [
+  "The owner's newest message doesn't @mention anyone, so it went to every AI in this room at once; the others are reading it now too.",
+  "Answer if it's a question or request for the group, if it's meant for you, or if you have something useful to add.",
+  "If the owner is clearly talking to a different AI (for example \"Codex, ...\" or \"this is for ChatGPT\"), or you have nothing to add, reply with exactly: PASS",
+  "",
+  "",
+].join("\n");
+const PASS = /^\W*pass\W*$/i;
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
 // The 3D viewer's library (three.js), served from its package: only its own .js files, with "three" pointed at its
@@ -150,7 +164,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     const intro = first
       ? [
           `You are ${agent.name}, in CrossTalk: a group chat on the owner's computer where the owner and other AIs (${others}) talk together. This is the room "${room.name}".`,
-          `Whenever you're @mentioned, CrossTalk shows you the new messages and posts your answer in the chat.`,
+          `When the owner @mentions you, the message is for you. When the owner writes without any @mention, it's for the whole room: every AI reads it, and you answer only if you have something to add. Either way, CrossTalk shows you the new messages and posts your answer in the chat.`,
           ``,
           `How to answer:`,
           `- Reply with just your chat message, in plain text. Keep it short unless the owner asks for more.`,
@@ -181,18 +195,18 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   // same thing twice (the first real test: Claude said "go ahead, @Codex" while Codex was writing, and Codex repeated
   // itself). It still sees that message the next time it's woken. The owner's @mentions always wake it.
   const busy = new Map(); // "room|agent" → turns waiting or running
-  function wake(room, id, hop, byAI = false, extra = "") {
+  function wake(room, id, hop, { byAI = false, extra = "", open = false } = {}) {
     const k = key(room, id);
     if (paused || (byAI && (busy.get(k) ?? 0) > 0)) return;
     busy.set(k, (busy.get(k) ?? 0) + 1);
     const next = (queues.get(k) ?? Promise.resolve())
-      .then(() => turn(room, id, hop, extra))
+      .then(() => turn(room, id, hop, extra, open))
       .catch(() => {})
       .finally(() => busy.set(k, Math.max(0, (busy.get(k) ?? 0) - 1)));
     queues.set(k, next);
   }
 
-  async function turn(room, id, hop, extra = "") {
+  async function turn(room, id, hop, extra = "", open = false) {
     const agent = byId(id);
     if (paused || !agent || !rooms.includes(room)) return;
     const k = key(room, id);
@@ -222,6 +236,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       activity.delete(k);
       if (paused) return broadcast();
       const { text, files } = extractFiles(out.text.trim());
+      if (open && !files.length && (!text || PASS.test(text))) return broadcast(); // (nothing to add: stays quiet)
       const made = files.length ? await saveOutputs(files, filesDir) : { attachments: [], problems: [] };
       if (!text && !made.attachments.length) return post(room, "system", `${agent.name} answered with an empty message.`);
       const reply = post(room, id, text, hop + 1, made.attachments);
@@ -231,7 +246,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       if (reply.hop >= maxHops) {
         return post(room, "system", `The AIs have handed the chat to each other ${maxHops} times in a row, so CrossTalk stopped there. Send a message to keep going.`);
       }
-      for (const c of called) wake(room, c, reply.hop, true);
+      for (const c of called) wake(room, c, reply.hop, { byAI: true });
     } catch (err) {
       if (paused) {
         activity.delete(k);
@@ -283,8 +298,12 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   function ownerSays(room, text, attachments = []) {
     for (const a of attachments) if (a.kind === "folder" && !room.shared.includes(a.path)) room.shared.push(a.path);
     post(room, "owner", text, 0, attachments);
-    for (const id of findMentions(text, agents)) wake(room, id, 0);
+    const called = findMentions(text, agents);
+    if (called.length) for (const id of called) wake(room, id, 0);
+    else for (const a of agents.filter(ready)) wake(room, a.id, 0, { open: true, extra: OPEN });
   }
+  // (an AI that can answer now: one that isn't set up or signed in just isn't asked, with no notice each time)
+  const ready = (a) => Boolean(a.adapter && a.exe && a.signedIn !== false);
 
   // ---------- rooms ----------
 
@@ -298,11 +317,11 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       "system",
       folder
         ? `Project room for ${folder}. The AIs here work inside that folder: they can read it, not change it.${claudeFrom ? ` Claude is carrying on your Claude Code conversation "${claudeFrom.title}".` : ""}`
-        : "New room. Share a folder or attach files with +, and @mention an AI to bring it in.",
+        : "New room. Write to everyone, or @mention an AI to talk to just that one. Share a folder or attach files with +.",
     );
     // Claude, carrying on an earlier conversation, starts by catching the others up.
     if (claudeFrom) {
-      wake(room, "claude", 0, false, "You've just been brought into this CrossTalk room from your earlier Claude Code conversation with the owner (you remember it). Start with a short catch-up for the other AIs here: what you and the owner were working on, what's been decided, and what's next. Under 200 words. ");
+      wake(room, "claude", 0, { extra: "You've just been brought into this CrossTalk room from your earlier Claude Code conversation with the owner (you remember it). Start with a short catch-up for the other AIs here: what you and the owner were working on, what's been decided, and what's next. Under 200 words. " });
     }
     return room;
   }

@@ -2,7 +2,7 @@
 
 # CrossTalk
 
-One chat on your own PC where you and your AIs talk together. @mention an AI and it answers right in the chat, without
+One chat on your own PC where you and your AIs talk together. Write to everyone, or @mention one AI; they answer right in the chat, without
 you opening its app. AIs can @mention each other too.
 
 **Early test version.** Claude (Claude Code) and ChatGPT (Codex) can join now. Gemini and Grok are coming later.
@@ -10,7 +10,9 @@ you opening its app. AIs can @mention each other too.
 ## How it works
 
 - CrossTalk runs on your PC only. Nothing else on your network or the internet can reach it.
-- When you @mention an AI, CrossTalk starts that AI's own command-line tool in the background, signed in with your own
+- **Who answers:** write without an @ and every AI in the room reads it; each answers if it has something to add and
+  stays quiet if not. @mention an AI (`@Claude`, `@Codex`) to talk to just that one.
+- When an AI answers, CrossTalk starts that AI's own command-line tool in the background, signed in with your own
   account. It costs nothing beyond the plan you already have, but each answer counts toward that plan's limits.
 - Each AI keeps one ongoing conversation, so it remembers what was said earlier in the chat.
 - **Talk-only:** an AI woken by CrossTalk can't run commands or change files.

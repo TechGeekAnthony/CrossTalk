@@ -570,3 +570,31 @@ test("an AI's file blocks become a picture, a 3D model and a file; the Files lis
     await t.stop();
   }
 });
+
+// ---------- messages for the whole room ----------
+
+test("a message with no @mention goes to every AI; one with nothing to add stays quiet", async () => {
+  const t = await start("quiet");
+  try {
+    await t.send("what do you all think?");
+    const s = await t.until((s) => s.messages.some((m) => m.from === "claude") && !Object.keys(s.activity).length);
+    await new Promise((r) => setTimeout(r, 300));
+    const after = await t.state();
+    assert.deepEqual(after.messages.map((m) => m.from), ["owner", "claude"]); // (Codex's PASS isn't shown)
+    assert.match(after.messages[1].text, /Claude heard: \[Owner\] what do you all think\?/);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("an @mention is for that AI only", async () => {
+  const t = await start("echo");
+  try {
+    await t.send("@Codex just you");
+    await t.until((s) => s.messages.some((m) => m.from === "codex"));
+    await new Promise((r) => setTimeout(r, 400));
+    assert.deepEqual((await t.state()).messages.map((m) => m.from), ["owner", "codex"]);
+  } finally {
+    await t.stop();
+  }
+});

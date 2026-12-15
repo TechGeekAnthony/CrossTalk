@@ -10,6 +10,7 @@
 //   where     answers with the folder it was started in
 //   (echo also adds [catch-up] or [rules] when CrossTalk asked for a catch-up or passed on a project's CLAUDE.md, and
 //   a conversation carried on with "fork" answers with a new id, <id>-copy, as Claude does)
+//   quiet     like echo, but Codex says PASS to a message for the whole room (one with no @mention)
 //   status-in / status-out   answers a sign-in check the way Claude Code does (signed in / not)
 
 import fs from "node:fs";
@@ -48,5 +49,6 @@ const DRAWING = [
   "```",
   "That's all.",
 ].join("\n");
-const text = mode === "draw" ? DRAWING : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
+const toAll = prompt.includes("doesn't @mention anyone");
+const text = mode === "quiet" && toAll && name === "Codex" ? "PASS." : mode === "draw" ? DRAWING : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
 process.stdout.write(JSON.stringify({ type: "result", is_error: false, result: text, session_id: how === "fork" ? `${session}-copy` : session }) + "\n");
