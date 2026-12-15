@@ -675,3 +675,5 @@ a.file:hover {
 .room-dialog select { background: var(--bg); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 14px; }
 .room-dialog select:disabled { opacity: 0.5; }
 .dialog-buttons .spacer { flex: 1; }
+.room-dialog .credits { margin-top: 2px; padding: 8px 10px; border: 1px solid #e8b26a66; background: #e8b26a14; color: #e8b26a; border-radius: 8px; font-size: 12.5px; line-height: 1.45; }
+.room-dialog .credits[hidden] { display: none; }

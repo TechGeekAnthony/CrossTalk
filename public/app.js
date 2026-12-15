@@ -437,7 +437,17 @@ let agentOpen = null;
 const option = (value, text) => Object.assign(el("option", null, text), { value });
 const EFFORTS = { none: "None", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra", persistent: "Persistent" };
 
+// (a model paid with usage credits: said in its name in the list, and spelled out under it when it's picked)
+function drawCredits() {
+  const m = agentModels.find((x) => x.id === $("agent-model").value);
+  const box = $("agent-credits");
+  box.hidden = !m?.credits;
+  box.replaceChildren();
+  if (m?.credits) box.append(el("strong", null, "Needs usage credits. "), `${m.credits.when} ${m.credits.buy}`);
+}
+
 function drawEfforts(keep) {
+  drawCredits();
   const m = agentModels.find((x) => x.id === $("agent-model").value);
   const efforts = m ? m.efforts : [...new Set(agentModels.flatMap((x) => x.efforts))];
   const box = $("agent-effort");
@@ -463,7 +473,7 @@ async function openAgent(a) {
     if (agentOpen !== a) return;
     agentModels = models;
     const def = ["gemini", "grok"].includes(a.id) ? `Default (${models[0]?.name ?? a.name})` : "Default";
-    $("agent-model").replaceChildren(option("", def), ...models.map((m) => option(m.id, m.name)));
+    $("agent-model").replaceChildren(option("", def), ...models.map((m) => option(m.id, m.credits ? `${m.name}  ($ needs usage credits)` : m.name)));
     $("agent-model").value = models.some((m) => m.id === choice.model) ? choice.model : "";
     drawEfforts(choice.effort);
     $("agent-status").textContent = "It applies from the next message.";

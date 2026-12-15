@@ -567,7 +567,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
           } catch (err) {
             return reply(res, 500, err.message);
           }
-          if (url.pathname === "/api/models") return reply(res, 200, { models: models.map(({ id, name, efforts, def }) => ({ id, name, efforts, def: def ?? null })), choice: choices[agent.id] ?? {} }, "application/json");
+          if (url.pathname === "/api/models") return reply(res, 200, { models: models.map(({ id, name, efforts, def, credits }) => ({ id, name, efforts, def: def ?? null, credits: credits ?? null })), choice: choices[agent.id] ?? {} }, "application/json");
           const want = { model: body.model ? String(body.model) : null, effort: body.effort ? String(body.effort) : null };
           if (!validChoice(models, want)) return reply(res, 400, `${agent.name} doesn't offer that.`);
           const name = want.model ? models.find((m) => m.id === want.model).name : null;

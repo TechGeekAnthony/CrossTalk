@@ -686,6 +686,9 @@ test("a model and effort picked for an AI go to its tool on every run, and are r
   try {
     const { models } = await (await t.post("/api/models", { id: "claude" })).json();
     assert.deepEqual(models.map((m) => m.id), ["opus", "fable", "sonnet", "haiku"]);
+    // (Fable is paid with usage credits, and says where to buy them; the others don't)
+    assert.match(models.find((m) => m.id === "fable").credits.buy, /Buy usage credits in Claude first.*CrossTalk can't buy them/);
+    assert.deepEqual(models.filter((m) => m.credits).map((m) => m.id), ["fable"]);
     assert.equal((await t.post("/api/agent-choice", { id: "claude", model: "gpt-6" })).status, 400);
     assert.equal((await t.post("/api/agent-choice", { id: "claude", model: "sonnet", effort: "turbo" })).status, 400);
     assert.equal((await t.post("/api/agent-choice", { id: "claude", model: "sonnet", effort: "high" })).status, 200);

@@ -19,6 +19,20 @@ const EFFORT_END = /-(none|low|medium|high|xhigh|max)$/;
 const EFFORT_NAMES = { none: "None", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra", persistent: "Persistent" };
 export const effortName = (e) => EFFORT_NAMES[e] ?? e;
 
+// Models that are paid with usage credits (money on top of the plan), with where to buy them: CrossTalk can't buy
+// credits, and a run on one of these fails if there are none. As of 2026-12-15 only Claude's Fable is known to need
+// them (on Pro, from the first message; on Max and Ultra, after half of the weekly limit). Codex lists none in its
+// model list, Antigravity puts all its Gemini models in the plan's limits, and nothing is confirmed for Grok.
+// Add a model here when that changes: CREDITS[agent id][model id].
+export const CREDITS = {
+  claude: {
+    fable: {
+      when: "On a Pro plan, every Fable message uses usage credits. On Max and Ultra, Fable is included up to half of your weekly limit, then uses usage credits.",
+      buy: "Buy usage credits in Claude first (claude.ai: Settings, then Usage, or /usage-credits in Claude Code). CrossTalk can't buy them, and without credits Claude can't answer with Fable.",
+    },
+  },
+};
+
 const CLAUDE = {
   models: [
     { id: "opus", name: "Opus" },
@@ -75,6 +89,7 @@ export async function listModels(agent) {
     if (code !== 0) throw new Error(`${agent.name} couldn't list its models.`);
     models = agent.id === "gemini" ? parseAgyModels(out) : parseGrokModels(out);
   }
+  models = models.map((m) => (CREDITS[agent.id]?.[m.id] ? { ...m, credits: CREDITS[agent.id][m.id] } : m));
   const result = { models };
   if (models.length) cache.set(agent.id, result);
   return result;
