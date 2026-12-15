@@ -46,6 +46,9 @@ body {
   letter-spacing: 0.2px;
   margin-bottom: 14px;
 }
+.brand .talk {
+  color: #4da3ff; /* (the logo's blue, a touch lighter so it reads well on the dark sidebar) */
+}
 .logo {
   width: 26px;
   height: 26px;
