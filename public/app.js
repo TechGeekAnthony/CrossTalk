@@ -256,7 +256,38 @@ function draw() {
   drawAgents();
   drawMessages();
   drawVoice();
+  drawUpdates();
 }
+
+// ---------- settings and updates ----------
+
+function drawUpdates() {
+  const u = state.updates;
+  $("version").textContent = `version ${state.version}`;
+  const bar = $("update-bar");
+  bar.hidden = u?.status !== "ready";
+  if (u?.status === "ready") $("update-text").textContent = `Crosstalk ${u.newVersion} is ready.`;
+  $("auto-update").disabled = !u?.available;
+  $("auto-update").checked = Boolean(u?.auto);
+  $("check-now").disabled = !u?.available || ["checking", "downloading", "ready"].includes(u?.status);
+  $("update-status").textContent = !u
+    ? "Updates come with the installed Crosstalk app (this copy was started with npm start)."
+    : !u.available
+      ? "This copy of Crosstalk wasn't built with a place to get updates from."
+      : {
+          idle: "",
+          checking: "Checking…",
+          "up-to-date": "You have the latest version.",
+          downloading: `Downloading ${u.newVersion}: ${u.progress}%`,
+          ready: `${u.newVersion} is ready: restart to update.`,
+          error: u.error,
+        }[u.status] ?? "";
+}
+const updates = (body) => call("/api/updates", body).catch((err) => alert(err.message));
+$("settings").onclick = () => $("settings-dialog").showModal();
+$("auto-update").onchange = (e) => updates({ action: "auto", on: e.target.checked });
+$("check-now").onclick = () => updates({ action: "check" });
+$("update-restart").onclick = () => updates({ action: "install" });
 
 function connect() {
   const events = new EventSource("/api/events");

@@ -620,3 +620,12 @@ a.file:hover {
 .history-title { color: var(--text); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history-detail { color: var(--dim); font-size: 12px; }
 .dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* ---------- settings and updates ---------- */
+.settings-button { margin-top: 6px; background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 10px; padding: 7px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+.settings-button:hover { color: var(--text); border-color: var(--accent); }
+.update-bar { display: flex; flex-direction: column; gap: 6px; padding: 10px; margin-bottom: 8px; border: 1px solid var(--accent); border-radius: 10px; font-size: 13px; }
+.update-bar[hidden] { display: none; }
+.update-bar button { background: var(--accent); color: var(--bg); border: 0; border-radius: 8px; padding: 6px 10px; font: inherit; font-weight: 600; cursor: pointer; }
+.toggle { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; cursor: pointer; }
+.toggle input { width: 16px; height: 16px; accent-color: var(--accent); }

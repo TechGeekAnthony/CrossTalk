@@ -30,11 +30,21 @@ you opening its app. AIs can @mention each other too.
 
 ## Getting started
 
-You need [Node.js](https://nodejs.org) 22 or newer. Start Crosstalk:
+**On Windows:** download `Crosstalk-Setup.exe` from the Releases page and open it. It installs for you only (no
+administrator needed) and adds Crosstalk to the Start menu and the desktop. Until Crosstalk's releases are code-signed,
+Windows shows "Windows protected your PC" the first time: click **More info**, then **Run anyway**.
+
+The app keeps itself up to date from the Releases page. Turn that off in **Settings** if you'd rather check by hand.
+
+**From the source code** (any system): you need [Node.js](https://nodejs.org) 22 or newer. Run `npm install`, then:
 
 ```
-npm start
+npm start        (opens Crosstalk in your browser)
+npm run app      (opens it in its own window)
+npm run dist     (builds the Windows installer into dist/)
 ```
+
+The app and `npm start` share the same chat (in `~/.crosstalk`), but only one of them can run at a time.
 
 Then click **Connect** next to each AI you want in the chat. Crosstalk installs that AI's official command-line tool
 if it isn't there yet and opens its sign-in page in your browser. Signing in is the only thing you do. You need a plan

@@ -46,9 +46,11 @@ const safeName = (name) =>
     .replace(/[^\w .-]+/g, "_")
     .replace(/^[ .]+|[ .]+$/g, "")
     .slice(-120) || "file";
+// (Crosstalk's version, shown in Settings)
+const VERSION = JSON.parse(fs.readFileSync(path.join(PUBLIC, "..", "package.json"), "utf8")).version;
 const sizeText = (n) => (n < 1024 ? `${n} bytes` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
-export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, contextSize = 30, connector = realConnector, pickFolder = realPickFolder, voice: givenVoice }) {
+export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, contextSize = 30, connector = realConnector, pickFolder = realPickFolder, voice: givenVoice, updates = null, version = VERSION }) {
   const rooms = loadRooms(home);
   const roomById = (id) => rooms.find((r) => r.id === id);
   // A room's working folder for the AIs: its project folder, or an empty folder of its own.
@@ -81,6 +83,9 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   const byId = (id) => agents.find((a) => a.id === id);
   const save = (room) => saveRoom(home, room);
   const view = () => ({
+    version,
+    // (updates come with the installed app; when Crosstalk runs with `npm start`, this is null)
+    updates: updates?.state() ?? null,
     paused,
     maxHops,
     voice: voice.state(),
@@ -430,13 +435,21 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         uploads.set(fid, meta);
         return reply(res, 200, meta, "application/json");
       }
-      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/rooms/create", "/api/rooms/delete", "/api/claude-history"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/rooms/create", "/api/rooms/delete", "/api/claude-history", "/api/updates"].includes(url.pathname)) {
         if (!okPage(req)) return reply(res, 403, "Only the Crosstalk window on this PC can do that. Reload it and try again.");
         let body;
         try {
           body = await readJson(req);
         } catch (err) {
           return reply(res, 400, err.message);
+        }
+        if (url.pathname === "/api/updates") {
+          if (!updates) return reply(res, 400, "Updates come with the installed Crosstalk app.");
+          if (body.action === "check") updates.check();
+          else if (body.action === "auto") updates.setAuto(Boolean(body.on));
+          else if (body.action === "install") updates.install();
+          broadcast();
+          return reply(res, 200, { ok: true }, "application/json");
         }
         if (url.pathname === "/api/voice-setup") {
           voice.load().catch(() => {}); // (downloads Whisper the first time; the window follows the progress)
@@ -523,6 +536,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
 
   return {
     server,
+    refresh: () => broadcast(),
     listen: (p = 0) =>
       new Promise((resolve, reject) => {
         server.once("error", reject);

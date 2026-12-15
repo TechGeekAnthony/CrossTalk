@@ -22,7 +22,12 @@
         <div class="label">Shared folders</div>
         <ul id="shared" class="shared"></ul>
       </div>
+      <div id="update-bar" class="update-bar" hidden>
+        <span id="update-text"></span>
+        <button id="update-restart" type="button">Restart to update</button>
+      </div>
       <button id="pause" class="pause" type="button">Pause all AIs</button>
+      <button id="settings" class="settings-button" type="button">Settings</button>
       <p class="note">AIs here can read what you share (and a project room's folder), but can't run commands or change files.</p>
     </aside>
     <main class="main">
@@ -81,6 +86,24 @@
         <div class="dialog-buttons">
           <button id="room-cancel" type="button" class="plain">Cancel</button>
           <button id="room-create" type="submit">Create room</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="settings-dialog" class="room-dialog">
+      <form method="dialog">
+        <h2>Settings</h2>
+        <p class="hint">Crosstalk <span id="version"></span></p>
+        <div class="field">
+          Updates
+          <label class="toggle"><input id="auto-update" type="checkbox" /> Check for updates automatically</label>
+          <p class="hint">When this is on, Crosstalk checks its releases on GitHub a little after it opens and every few hours, downloads a new version in the background, and asks you to restart into it. Checking tells GitHub that someone checked, never anything from your chats.</p>
+          <div class="folder-row">
+            <button id="check-now" type="button">Check now</button>
+            <span id="update-status" class="hint"></span>
+          </div>
+        </div>
+        <div class="dialog-buttons">
+          <button type="submit">Done</button>
         </div>
       </form>
     </dialog>

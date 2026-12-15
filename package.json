@@ -1,6 +1,6 @@
 {
   "name": "crosstalk",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "One chat on your own PC where you and your AIs (Claude, Codex, Gemini, Grok) talk together.",
   "private": true,
   "type": "module",
@@ -9,9 +9,58 @@
   },
   "scripts": {
     "start": "node src/main.mjs --open",
+    "app": "electron .",
+    "dist": "electron-builder --win",
     "test": "node --test \"test/*.test.mjs\""
   },
   "dependencies": {
-    "@huggingface/transformers": "^4.3.2"
+    "@huggingface/transformers": "^4.3.2",
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "main": "electron/main.mjs",
+  "author": "Crosstalk contributors",
+  "build": {
+    "appId": "app.crosstalk.desktop",
+    "productName": "Crosstalk",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**",
+      "src/**",
+      "public/**",
+      "package.json",
+      "!**/*.map",
+      "!node_modules/onnxruntime-node/bin/napi-v*/{linux,darwin}/**",
+      "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**"
+    ],
+    "asarUnpack": [
+      "node_modules/onnxruntime-node/**",
+      "node_modules/sharp/**",
+      "node_modules/@img/**"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "shortcutName": "Crosstalk",
+      "artifactName": "Crosstalk-Setup-${version}.exe",
+      "deleteAppDataOnUninstall": false
+    }
   }
 }

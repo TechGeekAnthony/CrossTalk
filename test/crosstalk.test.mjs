@@ -479,3 +479,31 @@ test("a room can be deleted (only Crosstalk's copy of its chat), but General can
     await t.stop();
   }
 });
+
+// ---------- settings and updates ----------
+
+test("Settings shows the version, and update checks go to the installed app's updater (none with npm start)", async () => {
+  const calls = [];
+  const fakeUpdates = { state: () => ({ available: true, auto: calls.at(-1)?.[1] ?? true, status: "idle" }), check: () => calls.push(["check"]), setAuto: (on) => calls.push(["auto", on]), install: () => calls.push(["install"]) };
+  const t = await start("echo", { updates: fakeUpdates, version: "9.9.9" });
+  try {
+    let s = await t.state();
+    assert.equal(s.version, "9.9.9");
+    assert.equal(s.updates.auto, true);
+    await t.post("/api/updates", { action: "auto", on: false });
+    await t.post("/api/updates", { action: "check" });
+    await t.post("/api/updates", { action: "install" });
+    assert.deepEqual(calls, [["auto", false], ["check"], ["install"]]);
+  } finally {
+    await t.stop();
+  }
+  const plain = await start("echo");
+  try {
+    const s = await plain.state();
+    assert.equal(s.updates, null);
+    assert.match(s.version, /^\d+\.\d+\.\d+$/);
+    assert.equal((await plain.post("/api/updates", { action: "check" })).status, 400);
+  } finally {
+    await plain.stop();
+  }
+});
