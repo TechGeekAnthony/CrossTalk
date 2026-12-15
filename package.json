@@ -22,10 +22,10 @@
     "electron-builder": "^26.18.0"
   },
   "main": "electron/main.mjs",
-  "author": "Crosstalk contributors",
+  "author": "CrossTalk contributors",
   "build": {
     "appId": "app.crosstalk.desktop",
-    "productName": "Crosstalk",
+    "productName": "CrossTalk",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -58,8 +58,8 @@
     "nsis": {
       "oneClick": true,
       "perMachine": false,
-      "shortcutName": "Crosstalk",
-      "artifactName": "Crosstalk-Setup-${version}.exe",
+      "shortcutName": "CrossTalk",
+      "artifactName": "CrossTalk-Setup-${version}.exe",
       "deleteAppDataOnUninstall": false
     }
   }

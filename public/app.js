@@ -1,4 +1,4 @@
-// Crosstalk's window: shows the chat live (the server sends it whenever anything changes) and sends the user's
+// CrossTalk's window: shows the chat live (the server sends it whenever anything changes) and sends the user's
 // messages. Text is always put on the page as text, never as HTML, so nothing in a message can run in the window.
 
 const secret = document.querySelector('meta[name="crosstalk-secret"]').content;
@@ -187,7 +187,7 @@ function drawAgents() {
     who.append(el("span", null, a.name), el("span", "state", `${a.maker} · ${STATUS[here] ?? here}`));
     if (usable(a) && a.reads) who.append(el("span", "reads", a.reads));
     li.append(avatar(a.name, a.color, BUSY.has(here) ? "thinking" : here), who);
-    if (a.status === "soon") li.title = `${a.name} can join in a later version of Crosstalk`;
+    if (a.status === "soon") li.title = `${a.name} can join in a later version of CrossTalk`;
     else if (NEEDS_CONNECT.has(a.status) || a.error) {
       const b = el("button", "connect", a.error ? "Try again" : "Connect");
       b.type = "button";
@@ -266,14 +266,14 @@ function drawUpdates() {
   $("version").textContent = `version ${state.version}`;
   const bar = $("update-bar");
   bar.hidden = u?.status !== "ready";
-  if (u?.status === "ready") $("update-text").textContent = `Crosstalk ${u.newVersion} is ready.`;
+  if (u?.status === "ready") $("update-text").textContent = `CrossTalk ${u.newVersion} is ready.`;
   $("auto-update").disabled = !u?.available;
   $("auto-update").checked = Boolean(u?.auto);
   $("check-now").disabled = !u?.available || ["checking", "downloading", "ready"].includes(u?.status);
   $("update-status").textContent = !u
-    ? "Updates come with the installed Crosstalk app (this copy was started with npm start)."
+    ? "Updates come with the installed CrossTalk app (this copy was started with npm start)."
     : !u.available
-      ? "This copy of Crosstalk wasn't built with a place to get updates from."
+      ? "This copy of CrossTalk wasn't built with a place to get updates from."
       : {
           idle: "",
           checking: "Checking…",
@@ -297,7 +297,7 @@ function connect() {
     draw();
   });
   events.onerror = () => {
-    $("banner").textContent = "Lost touch with Crosstalk. Is it still running? Trying again…";
+    $("banner").textContent = "Lost touch with CrossTalk. Is it still running? Trying again…";
     $("banner").hidden = false;
   };
 }
@@ -402,7 +402,7 @@ text.addEventListener("paste", (e) => {
   }
 });
 // Dropping files anywhere on the window attaches them. (A dropped folder can't be shared this way: the browser
-// doesn't tell Crosstalk where it is, so "Share a folder…" opens the PC's own folder picker instead.)
+// doesn't tell CrossTalk where it is, so "Share a folder…" opens the PC's own folder picker instead.)
 let dragDepth = 0;
 window.addEventListener("dragenter", (e) => {
   if (![...(e.dataTransfer?.types ?? [])].includes("Files")) return;
@@ -495,7 +495,7 @@ async function startRecording() {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   } catch {
-    return showError("Crosstalk can't use the microphone. Allow it for this page (the icon in the address bar), and check Windows' microphone privacy settings.");
+    return showError("CrossTalk can't use the microphone. Allow it for this page (the icon in the address bar), and check Windows' microphone privacy settings.");
   }
   // (the browser turns the mic's sound into the 16 kHz Whisper listens at)
   const context = new AudioContext({ sampleRate: 16000 });
@@ -662,7 +662,7 @@ $("room-form").addEventListener("submit", async (e) => {
 });
 $("delete-room").onclick = () => {
   const r = room();
-  const ok = confirm(`Delete the room "${r.name}" and its chat history in Crosstalk?${r.folder ? `\n\nThe project folder itself (${r.folder}) isn't touched${r.claudeFrom ? ", and neither is your original Claude Code conversation" : ""}.` : ""}\n\nThis can't be undone.`);
+  const ok = confirm(`Delete the room "${r.name}" and its chat history in CrossTalk?${r.folder ? `\n\nThe project folder itself (${r.folder}) isn't touched${r.claudeFrom ? ", and neither is your original Claude Code conversation" : ""}.` : ""}\n\nThis can't be undone.`);
   if (ok) call("/api/rooms/delete", { room: r.id }).catch((err) => alert(err.message));
 };
 

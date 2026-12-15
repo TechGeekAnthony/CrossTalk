@@ -1,5 +1,5 @@
-// Crosstalk's checks: who a message @mentions, waking AIs (with stand-in AIs, see fake-agent.mjs), the hand-off limit,
-// errors, pausing, and that only Crosstalk's own window can write.
+// CrossTalk's checks: who a message @mentions, waking AIs (with stand-in AIs, see fake-agent.mjs), the hand-off limit,
+// errors, pausing, and that only CrossTalk's own window can write.
 //   npm test
 
 import { test } from "node:test";
@@ -116,7 +116,7 @@ test("an @mentioned AI answers in the chat, and carries on the same session next
   }
 });
 
-test("AIs can wake each other, but only 3 times in a row before Crosstalk waits for the owner", async () => {
+test("AIs can wake each other, but only 3 times in a row before CrossTalk waits for the owner", async () => {
   const t = await start("pingpong");
   try {
     await t.send("@Claude start");
@@ -157,7 +157,7 @@ test("an AI that fails shows why, and one that isn't supported yet says so", asy
     const s = await t.until((s) => s.messages.filter((m) => m.from === "system").length === 2);
     const notes = s.messages.filter((m) => m.from === "system").map((m) => m.text).join("\n");
     assert.match(notes, /Claude couldn't answer: The network went away/);
-    assert.match(notes, /Grok can't join Crosstalk yet/);
+    assert.match(notes, /Grok can't join CrossTalk yet/);
     assert.equal(s.activity.claude, "error");
   } finally {
     await t.stop();
@@ -183,7 +183,7 @@ test("while paused, @mentions don't wake anyone", async () => {
   }
 });
 
-test("only Crosstalk's own window can write: no secret, another website, or another address is turned away", async () => {
+test("only CrossTalk's own window can write: no secret, another website, or another address is turned away", async () => {
   const t = await start("echo");
   try {
     assert.equal((await t.send("hi", { "X-Crosstalk-Secret": "wrong" })).status, 403);
@@ -465,7 +465,7 @@ test("a project room can carry on a Claude Code conversation (as a copy), and Cl
   }
 });
 
-test("a room can be deleted (only Crosstalk's copy of its chat), but General can't", async () => {
+test("a room can be deleted (only CrossTalk's copy of its chat), but General can't", async () => {
   const t = await start("echo");
   try {
     const { id } = await (await t.post("/api/rooms/create", { name: "Scratch" })).json();

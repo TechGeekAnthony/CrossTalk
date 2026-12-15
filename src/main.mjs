@@ -1,5 +1,5 @@
-// Starts Crosstalk: finds which AIs are installed, starts the chat on this PC only, and (with --open) opens the window
-// in the browser. If Crosstalk is already running, it just opens the window for that one.
+// Starts CrossTalk: finds which AIs are installed, starts the chat on this PC only, and (with --open) opens the window
+// in the browser. If CrossTalk is already running, it just opens the window for that one.
 //
 //   node src/main.mjs --open
 //
@@ -26,12 +26,12 @@ try {
   await app.listen(port);
 } catch (err) {
   if (err.code !== "EADDRINUSE") throw err;
-  console.log(`Crosstalk is already running at ${url}.`);
+  console.log(`CrossTalk is already running at ${url}.`);
   if (process.argv.includes("--open")) openWindow();
   process.exit(0);
 }
 
-console.log(`Crosstalk is running at ${url} (this PC only). Close this window to stop it.`);
+console.log(`CrossTalk is running at ${url} (this PC only). Close this window to stop it.`);
 for (const a of agents) {
   const state = !a.adapter ? "coming later" : a.exe ? `ready (${a.exe})` : "not installed";
   console.log(`  ${a.name.padEnd(7)} ${state}`);

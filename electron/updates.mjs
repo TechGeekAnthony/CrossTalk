@@ -1,4 +1,4 @@
-// Updates for the installed app, from Crosstalk's releases on GitHub (no server of our own). With "Check for updates
+// Updates for the installed app, from CrossTalk's releases on GitHub (no server of our own). With "Check for updates
 // automatically" on (the default), the app checks a little after it starts and every 6 hours, downloads a new version
 // in the background, and offers to restart into it (it also installs when the app is next closed). With it off,
 // nothing is checked until the user clicks "Check now". The choice is saved in ~/.crosstalk/settings.json.

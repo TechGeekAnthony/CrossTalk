@@ -1,12 +1,12 @@
-// The AIs Crosstalk can wake, and how it wakes each one.
+// The AIs CrossTalk can wake, and how it wakes each one.
 //
-// When an AI is @mentioned, Crosstalk starts that AI's own command-line tool in its "headless" mode (it answers once
+// When an AI is @mentioned, CrossTalk starts that AI's own command-line tool in its "headless" mode (it answers once
 // and exits, no window), signed in with the user's own account, so it costs nothing beyond the plan they already have.
 // The message goes in on the tool's input (never on the command line, so nothing in a message can turn into a command)
-// and the answer comes back as JSON. Crosstalk keeps each AI's session id, so the next time it's mentioned it carries on
+// and the answer comes back as JSON. CrossTalk keeps each AI's session id, so the next time it's mentioned it carries on
 // the same conversation instead of starting over.
 //
-// Talk-only: no AI Crosstalk wakes can run commands or edit files on this PC. Each can read the pictures and files the
+// Talk-only: no AI CrossTalk wakes can run commands or edit files on this PC. Each can read the pictures and files the
 // user attached and the folders they shared, so it can look at them.
 
 import { execFile, spawn } from "node:child_process";
@@ -22,9 +22,9 @@ const isWindows = process.platform === "win32";
 // An error the AI's own tool reported (its words are worth showing as they are).
 const toolError = (message) => Object.assign(new Error(message), { fromTool: true });
 
-// Claude Code: `claude -p`, JSON out. Crosstalk picks the session id itself the first time (--session-id), then carries
+// Claude Code: `claude -p`, JSON out. CrossTalk picks the session id itself the first time (--session-id), then carries
 // on with --resume. Its only tools are the three that read files (Read, Glob, Grep). --restricted keeps them inside
-// Crosstalk's own folders and the shared folders (--add-dir) and ignores the user's own Claude Code settings;
+// CrossTalk's own folders and the shared folders (--add-dir) and ignores the user's own Claude Code settings;
 // --permission-mode dontAsk turns down anything else without asking; --strict-mcp-config skips the user's MCP servers.
 // Secret files Claude is never allowed to read, even inside a shared or project folder (keys, passwords, tokens).
 // (Codex can't be stopped this way; the window says so.)
@@ -51,7 +51,7 @@ export const claudeAdapter = {
   ],
   parse(stdout) {
     const line = stdout.trim().split(/\r?\n/).reverse().find((l) => l.trim().startsWith("{"));
-    if (!line) throw new Error("Claude didn't send an answer Crosstalk could read.");
+    if (!line) throw new Error("Claude didn't send an answer CrossTalk could read.");
     const j = JSON.parse(line);
     if (j.is_error) throw toolError(String(j.result || j.subtype || "Claude reported an error."));
     return { text: String(j.result ?? ""), session: j.session_id };
@@ -59,12 +59,12 @@ export const claudeAdapter = {
 };
 
 // Codex: `codex exec`, read-only sandbox, events as JSON lines (the session id is in "thread.started") and the final
-// answer written to a file (-o). It runs in Crosstalk's own empty folder, which isn't a git project, hence
+// answer written to a file (-o). It runs in CrossTalk's own empty folder, which isn't a git project, hence
 // --skip-git-repo-check. The trailing "-" means "read the message from the input". New pictures go along with
 // --image so Codex sees them; other files and shared folders it reads by their location. Its read-only sandbox can't
 // change anything, but unlike Claude's restricted mode it can read any file on the PC (tested 2026-12-13): Codex has
 // no setting to limit what it reads, so the window says so next to Codex.
-// What Crosstalk switches off in Codex for its own runs (the user's Codex app keeps its settings): controlling the
+// What CrossTalk switches off in Codex for its own runs (the user's Codex app keeps its settings): controlling the
 // browser or the computer and app connectors aren't for an AI in a chat. Codex also loads the plugins and helper
 // servers (MCP servers) from its config.toml in every run; the Codex desktop app adds browser, Chrome and
 // computer-use plugins and a JavaScript helper that crashed in the read-only sandbox ("the file reader failed to
@@ -84,7 +84,7 @@ export function codexExtrasOff(home = process.env.CODEX_HOME || path.join(os.hom
 }
 
 export const codexAdapter = {
-  newSession: null, // Codex makes its own id; Crosstalk reads it from the first answer
+  newSession: null, // Codex makes its own id; CrossTalk reads it from the first answer
   args: ({ session, outFile, pictures = [] }) => {
     const images = pictures.flatMap((p) => ["--image", p]);
     const off = [...CODEX_OFF.flatMap((name) => ["--disable", name]), ...codexExtrasOff()];
@@ -123,7 +123,7 @@ export const AGENTS = [
     reads: "Can only read what you share",
     install: "irm https://claude.ai/install.ps1 | iex",
     login: 'claude auth login   (if "claude" isn\'t found: & "$env:USERPROFILE\\.local\\bin\\claude.exe" auth login)',
-    // (its own installer puts it here, and Crosstalk looks here before the PATH change reaches it)
+    // (its own installer puts it here, and CrossTalk looks here before the PATH change reaches it)
     knownPaths: () => [path.join(os.homedir(), ".local", "bin", isWindows ? "claude.exe" : "claude")],
     statusArgs: ["auth", "status"],
     signInArgs: ["auth", "login"],
@@ -158,11 +158,11 @@ export const AGENTS = [
     ],
   },
   { id: "gemini", name: "Gemini", maker: "Google", color: "#4f8cf7", handles: ["gemini"], command: "gemini", adapter: null },
-  { id: "grok", name: "Grok", maker: "xAI", color: "#fcc02c", handles: ["grok"], command: "grok", adapter: null },
+  { id: "grok", name: "Grok", maker: "xAI", color: "#b9bdc6", handles: ["grok"], command: "grok", adapter: null },
 ];
 
 // Where a command is installed, or null: on the PATH first, then the places its installers put it (a tool installed
-// while Crosstalk is running isn't on Crosstalk's PATH yet). On Windows a real .exe wins over an npm .cmd shim.
+// while CrossTalk is running isn't on CrossTalk's PATH yet). On Windows a real .exe wins over an npm .cmd shim.
 export async function findCommand(name, knownPaths = []) {
   try {
     const { stdout } = await run(isWindows ? "where.exe" : "which", [name], { windowsHide: true, timeout: 10000 });
@@ -186,7 +186,7 @@ export async function detectAgents(list = AGENTS) {
   );
 }
 
-// The environment an AI starts with: Crosstalk's own, minus what would change how the tool behaves. Claude Code
+// The environment an AI starts with: CrossTalk's own, minus what would change how the tool behaves. Claude Code
 // refuses to start inside another Claude Code session, and an ANTHROPIC_API_KEY would make it bill that key instead of
 // the user's plan.
 export function cleanEnv() {
@@ -195,11 +195,11 @@ export function cleanEnv() {
   return env;
 }
 
-// An npm .cmd shim on Windows can only start through cmd.exe, which joins the arguments into one line. Crosstalk only
+// An npm .cmd shim on Windows can only start through cmd.exe, which joins the arguments into one line. CrossTalk only
 // ever passes its own fixed flags, session ids and a temp file path there, so each is checked and quoted; a message
 // never goes on that line.
 function cmdQuote(a) {
-  if (!/^[\w\-.:\\/ @=]*$/.test(a)) throw new Error(`Crosstalk won't pass "${a}" to cmd.exe.`);
+  if (!/^[\w\-.:\\/ @=]*$/.test(a)) throw new Error(`CrossTalk won't pass "${a}" to cmd.exe.`);
   return `"${a}"`;
 }
 
@@ -283,11 +283,11 @@ export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs 
     onKill?.(() => killTree(child));
     const timer = setTimeout(() => {
       killTree(child);
-      reject(new Error(`no answer after ${Math.round(timeoutMs / 60000)} minutes, so Crosstalk stopped it.`));
+      reject(new Error(`no answer after ${Math.round(timeoutMs / 60000)} minutes, so CrossTalk stopped it.`));
     }, timeoutMs);
     child.on("error", (e) => {
       clearTimeout(timer);
-      reject(e.code === "ENOENT" ? new Error(`Crosstalk couldn't find ${agent.name}'s tool at ${agent.exe}.`) : e);
+      reject(e.code === "ENOENT" ? new Error(`CrossTalk couldn't find ${agent.name}'s tool at ${agent.exe}.`) : e);
     });
     child.on("close", (code) => {
       clearTimeout(timer);

@@ -1,6 +1,6 @@
-<p align="center"><img src="docs/logo.png" alt="Crosstalk" width="220" /></p>
+<p align="center"><img src="docs/logo.png" alt="CrossTalk" width="220" /></p>
 
-# Crosstalk
+# CrossTalk
 
 One chat on your own PC where you and your AIs talk together. @mention an AI and it answers right in the chat, without
 you opening its app. AIs can @mention each other too.
@@ -9,31 +9,31 @@ you opening its app. AIs can @mention each other too.
 
 ## How it works
 
-- Crosstalk runs on your PC only. Nothing else on your network or the internet can reach it.
-- When you @mention an AI, Crosstalk starts that AI's own command-line tool in the background, signed in with your own
+- CrossTalk runs on your PC only. Nothing else on your network or the internet can reach it.
+- When you @mention an AI, CrossTalk starts that AI's own command-line tool in the background, signed in with your own
   account. It costs nothing beyond the plan you already have, but each answer counts toward that plan's limits.
 - Each AI keeps one ongoing conversation, so it remembers what was said earlier in the chat.
-- **Talk-only:** an AI woken by Crosstalk can't run commands or change files.
+- **Talk-only:** an AI woken by CrossTalk can't run commands or change files.
 - **Rooms:** each room is its own chat, with its own history and its own conversation with each AI. A **project
   room** is tied to a folder: the AIs work inside it (they read it, never change it), Codex follows its `AGENTS.md` and
   Claude its `CLAUDE.md`. A project room can also **carry on one of your Claude Code conversations** about that folder:
   Claude continues from a copy (your original isn't changed), remembers everything in it, and starts by catching the
   other AIs up.
 - **Secret files:** Claude can't read `.env` files, keys or `.ssh` here, even inside a shared or project folder.
-  Codex can't be limited that way, so the window says so. Crosstalk also switches off Codex's browser control,
+  Codex can't be limited that way, so the window says so. CrossTalk also switches off Codex's browser control,
   computer control, plugins and helper servers for its runs (your Codex app keeps its own settings).
 - **Pictures, files and folders:** attach pictures and files with **+**, by pasting, or by dragging them in. **Share a
   folder** lets the AIs read it where it is. Claude can only read what you share; Codex can read files on your PC but
   never change them.
 - **Dictation:** the mic button uses OpenAI's Whisper, running on your PC, so your voice never leaves it. The first time,
   it downloads the speech model once (about 1 GB). On Windows it uses your graphics card when it can.
-- **No endless loops:** AIs can hand the chat to each other only 3 times in a row before Crosstalk waits for you.
+- **No endless loops:** AIs can hand the chat to each other only 3 times in a row before CrossTalk waits for you.
   **Pause all AIs** stops everything at once.
 
 ## Getting started
 
-**On Windows:** download `Crosstalk-Setup.exe` from the Releases page and open it. It installs for you only (no
-administrator needed) and adds Crosstalk to the Start menu and the desktop. Until Crosstalk's releases are code-signed,
+**On Windows:** download `CrossTalk-Setup.exe` from the Releases page and open it. It installs for you only (no
+administrator needed) and adds CrossTalk to the Start menu and the desktop. Until CrossTalk's releases are code-signed,
 Windows shows "Windows protected your PC" the first time: click **More info**, then **Run anyway**.
 
 The app keeps itself up to date from the Releases page. Turn that off in **Settings** if you'd rather check by hand.
@@ -41,14 +41,14 @@ The app keeps itself up to date from the Releases page. Turn that off in **Setti
 **From the source code** (any system): you need [Node.js](https://nodejs.org) 22 or newer. Run `npm install`, then:
 
 ```
-npm start        (opens Crosstalk in your browser)
+npm start        (opens CrossTalk in your browser)
 npm run app      (opens it in its own window)
 npm run dist     (builds the Windows installer into dist/)
 ```
 
 The app and `npm start` share the same chat (in `~/.crosstalk`), but only one of them can run at a time.
 
-Then click **Connect** next to each AI you want in the chat. Crosstalk installs that AI's official command-line tool
+Then click **Connect** next to each AI you want in the chat. CrossTalk installs that AI's official command-line tool
 if it isn't there yet and opens its sign-in page in your browser. Signing in is the only thing you do. You need a plan
 that includes each AI (a paid Claude plan for Claude Code, a ChatGPT plan that includes Codex).
 
@@ -63,7 +63,7 @@ that includes each AI (a paid Claude plan for Claude Code, a ChatGPT plan that i
 `npm.cmd install -g @openai/codex` and `codex.cmd login`. (Connect does this for you.)
 
 **If `claude` isn't found after installing it**, its folder (`%USERPROFILE%\.local\bin`) isn't on your PATH yet.
-Crosstalk finds it there anyway.
+CrossTalk finds it there anyway.
 
 Your chat is saved in `~/.crosstalk` on your PC.
 

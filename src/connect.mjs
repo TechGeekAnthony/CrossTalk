@@ -1,10 +1,10 @@
 // Connect: what the Connect button next to an AI does, so a new user never types a command. It installs that AI's
 // official command-line tool if it isn't there yet, then starts the tool's own sign-in, which opens the AI company's
-// sign-in page in the browser. Signing in is the only step the user does; Crosstalk never sees their password.
+// sign-in page in the browser. Signing in is the only step the user does; CrossTalk never sees their password.
 //
 // Windows quirks this takes care of: PowerShell's "running scripts is disabled" setting (Claude's installer runs with
 // -ExecutionPolicy Bypass for that one run only; npm and Codex start as .cmd, which it doesn't block), and a freshly
-// installed tool not being on Crosstalk's PATH yet (findCommand also looks where each installer puts it).
+// installed tool not being on CrossTalk's PATH yet (findCommand also looks where each installer puts it).
 
 import { findCommand, isSignedIn, lastLines, runTool } from "./agents.mjs";
 
@@ -21,7 +21,7 @@ export async function install(agent) {
     if (code !== 0) throw new Error(`the installer stopped with an error: ${lastLines(out) || `exit code ${code}`}`);
     return;
   }
-  throw new Error(`there's no way to install it on this PC yet (Crosstalk looked for ${tried.join(", ")}). Install Node.js from nodejs.org, then click Connect again.`);
+  throw new Error(`there's no way to install it on this PC yet (CrossTalk looked for ${tried.join(", ")}). Install Node.js from nodejs.org, then click Connect again.`);
 }
 
 // Where the tool is now (after installing it).

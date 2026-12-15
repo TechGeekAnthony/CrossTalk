@@ -8,7 +8,7 @@
 //   slow      like echo, but takes a moment and leaves out @ signs (so it wakes nobody)
 //   fail      exits with an error
 //   where     answers with the folder it was started in
-//   (echo also adds [catch-up] or [rules] when Crosstalk asked for a catch-up or passed on a project's CLAUDE.md, and
+//   (echo also adds [catch-up] or [rules] when CrossTalk asked for a catch-up or passed on a project's CLAUDE.md, and
 //   a conversation carried on with "fork" answers with a new id, <id>-copy, as Claude does)
 //   status-in / status-out   answers a sign-in check the way Claude Code does (signed in / not)
 

@@ -1,9 +1,9 @@
-// Crosstalk as a desktop app: starts the chat inside this app (the same code `npm start` runs) and shows it in its own
+// CrossTalk as a desktop app: starts the chat inside this app (the same code `npm start` runs) and shows it in its own
 // window instead of a browser tab. The chat is still saved in ~/.crosstalk, so the app and `npm start` share it, but
 // only one can run at a time.
 //
-// The window only ever shows Crosstalk's own page. Links leave for the browser, the microphone is allowed for
-// Crosstalk's page only (for dictation), and every other permission is refused.
+// The window only ever shows CrossTalk's own page. Links leave for the browser, the microphone is allowed for
+// CrossTalk's page only (for dictation), and every other permission is refused.
 
 import { app, BrowserWindow, dialog, Menu, session, shell } from "electron";
 import os from "node:os";
@@ -21,7 +21,7 @@ let win = null;
 let crosstalk = null;
 let origin = "";
 
-// Is something already answering on this port, and is it Crosstalk (started with `npm start`)?
+// Is something already answering on this port, and is it CrossTalk (started with `npm start`)?
 async function crosstalkAt(port) {
   try {
     const page = await (await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(2000) })).text();
@@ -40,7 +40,7 @@ async function start() {
     agents,
     updates,
     version: app.getVersion(),
-    // (the PC's own folder picker, in front of Crosstalk's window)
+    // (the PC's own folder picker, in front of CrossTalk's window)
     pickFolder: async () => {
       const r = await dialog.showOpenDialog(win, { title: "Choose a folder", properties: ["openDirectory"] });
       return r.canceled ? null : r.filePaths[0];
@@ -52,7 +52,7 @@ async function start() {
   } catch (err) {
     if (err.code !== "EADDRINUSE") throw err;
     if (await crosstalkAt(PORT)) {
-      dialog.showErrorBox("Crosstalk is already running", "Crosstalk is already running from a terminal (npm start). Close that one first, then open the app again.");
+      dialog.showErrorBox("CrossTalk is already running", "CrossTalk is already running from a terminal (npm start). Close that one first, then open the app again.");
       return app.quit();
     }
     port = await crosstalk.listen(0); // (something else has 4777: any free port)
@@ -68,13 +68,13 @@ async function start() {
     height: 860,
     minWidth: 760,
     minHeight: 520,
-    title: "Crosstalk",
+    title: "CrossTalk",
     backgroundColor: "#0f1115",
     show: false,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.once("ready-to-show", () => win.show());
-  // Pictures and files from the chat (and any other link) open in the browser; the window stays on Crosstalk.
+  // Pictures and files from the chat (and any other link) open in the browser; the window stays on CrossTalk.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
     return { action: "deny" };
@@ -102,6 +102,6 @@ app.on("before-quit", (e) => {
 });
 
 app.whenReady().then(start).catch((err) => {
-  dialog.showErrorBox("Crosstalk couldn't start", String(err?.stack ?? err));
+  dialog.showErrorBox("CrossTalk couldn't start", String(err?.stack ?? err));
   app.quit();
 });

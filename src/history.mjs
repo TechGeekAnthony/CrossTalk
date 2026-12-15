@@ -1,6 +1,6 @@
 // Past Claude Code conversations for a project folder, so a project room can carry one on. Claude Code keeps each
 // conversation as a file in ~/.claude/projects/<the folder's path with every other character turned into "-">/.
-// Crosstalk only reads the start of each file for a title; the room then continues from a copy of the conversation
+// CrossTalk only reads the start of each file for a title; the room then continues from a copy of the conversation
 // (claude --resume <id> --fork-session), so the original is never changed.
 
 import fs from "node:fs";
@@ -66,7 +66,7 @@ export function claudeConversations(folder, { home = claudeHome(), limit = 30 } 
 }
 
 // A project's own instructions for Claude (its CLAUDE.md), for Claude's first message in a new project room:
-// Crosstalk runs Claude in restricted mode, which doesn't load them by itself. Codex loads AGENTS.md itself.
+// CrossTalk runs Claude in restricted mode, which doesn't load them by itself. Codex loads AGENTS.md itself.
 export function projectInstructions(folder, max = 20_000) {
   for (const name of ["CLAUDE.md", path.join(".claude", "CLAUDE.md")]) {
     try {
