@@ -25,6 +25,15 @@ you opening its app. AIs can @mention each other too.
 - **Pictures, files and folders:** attach pictures and files with **+**, by pasting, or by dragging them in. **Share a
   folder** lets the AIs read it where it is. Claude can only read what you share; Codex can read files on your PC but
   never change them.
+- **Pictures and 3D models from the AIs:** an AI can share a picture (it draws it as SVG; CrossTalk shows it as a
+  picture and keeps the SVG to download), a 3D model (`.obj`, `.stl`, `.gltf`: **View in 3D** to turn it around) or any
+  other file, up to 2 MB each. CrossTalk saves it in its own folder; the AIs still can't write anywhere on your PC.
+- **Files:** the **Files** button lists every picture, model, file and folder shared in the chat, filtered by kind, by
+  who shared it, by name, and by this room or all rooms.
+- **Export chat:** save a room as a transcript for another AI (`.md`: upload it to Claude, ChatGPT, Gemini or Grok and
+  ask it to carry on), a web page (`.html`, pictures included) or a backup (`.json`). None of those apps can import
+  another app's chat as a conversation of its own (Gemini imports only their official export files), but all of them
+  read an uploaded file.
 - **Dictation:** the mic button uses OpenAI's Whisper, running on your PC, so your voice never leaves it. The first time,
   it downloads the speech model once (about 1 GB). On Windows it uses your graphics card when it can.
 - **No endless loops:** AIs can hand the chat to each other only 3 times in a row before CrossTalk waits for you.
@@ -32,8 +41,8 @@ you opening its app. AIs can @mention each other too.
 
 ## Getting started
 
-**On Windows:** download `CrossTalk-Setup.exe` from the Releases page and open it. It installs for you only (no
-administrator needed) and adds CrossTalk to the Start menu and the desktop. Until CrossTalk's releases are code-signed,
+**On Windows:** download `CrossTalk-Setup.exe` from the Releases page and open it. It installs for you only by default (no
+administrator needed); you can pick the folder it installs to. It adds CrossTalk to the Start menu and the desktop. Until CrossTalk's releases are code-signed,
 Windows shows "Windows protected your PC" the first time: click **More info**, then **Run anyway**.
 
 The app keeps itself up to date from the Releases page. Turn that off in **Settings** if you'd rather check by hand.

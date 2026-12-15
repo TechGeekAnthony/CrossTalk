@@ -507,3 +507,66 @@ test("Settings shows the version, and update checks go to the installed app's up
     await plain.stop();
   }
 });
+
+// ---------- exporting a chat ----------
+
+test("a room exports as a transcript for another AI, a web page, or a JSON backup", async () => {
+  const t = await start("echo");
+  try {
+    await t.send("@Claude hi <script>alert(1)</script>");
+    await t.until((s) => s.messages.some((m) => m.from === "claude"));
+    const get = async (format) => {
+      const res = await t.post("/api/export", { room: "general", format });
+      return { res, text: await res.text() };
+    };
+    const md = await get("md");
+    assert.match(md.res.headers.get("content-disposition"), /attachment; filename="CrossTalk - General - \d{4}-\d\d-\d\d\.md"/);
+    assert.match(md.text, /^# CrossTalk chat: General/);
+    assert.match(md.text, /For the AI reading this/);
+    assert.match(md.text, /\*\*You\*\* · .*\n\n@Claude hi/);
+    assert.match(md.text, /\*\*Claude\*\* · /);
+    const html = await get("html");
+    assert.match(html.text, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.doesNotMatch(html.text, /<script>alert/);
+    const json = JSON.parse((await get("json")).text);
+    assert.equal(json.app, "CrossTalk");
+    assert.equal(json.messages[0].text, "@Claude hi <script>alert(1)</script>");
+    assert.equal((await get("exe")).res.status, 400);
+  } finally {
+    await t.stop();
+  }
+});
+
+// ---------- files the AIs make ----------
+
+test("an AI's file blocks become a picture, a 3D model and a file; the Files list shows them", async () => {
+  const t = await start("draw");
+  try {
+    await t.send("@Claude draw something");
+    const s = await t.until((s) => s.messages.some((m) => m.from === "claude"));
+    const reply = s.messages.find((m) => m.from === "claude");
+    assert.equal(reply.text, "Here you go.\n\nThat's all.");
+    const [pic, model, file] = reply.attachments;
+    assert.deepEqual([pic.kind, pic.name, pic.source], ["picture", "sun.png", "sun.svg"]);
+    assert.deepEqual([model.kind, model.name], ["model", "cube.obj"]);
+    assert.deepEqual([file.kind, file.name], ["file", "_.._evil name_.csv"]);
+    // (saved only inside CrossTalk's files folder)
+    for (const a of reply.attachments) assert.ok(fs.existsSync(path.join(t.home, "files", a.id, a.name)));
+    const png = await fetch(`http://127.0.0.1:${t.port}/files/${pic.id}/sun.png`);
+    assert.equal(png.headers.get("content-type"), "image/png");
+    assert.deepEqual([...new Uint8Array(await png.arrayBuffer()).slice(1, 4)], [80, 78, 71]); // "PNG"
+    const svg = await fetch(`http://127.0.0.1:${t.port}/files/${pic.id}/sun.svg`);
+    assert.match(svg.headers.get("content-disposition"), /^attachment/);
+    assert.ok(s.messages.some((m) => m.from === "system" && /broken\.svg couldn't be shown/.test(m.text)));
+
+    const { files } = await (await fetch(`http://127.0.0.1:${t.port}/api/files`)).json();
+    assert.deepEqual(files.map((f) => [f.name, f.from, f.room]).slice(0, 3), [["sun.png", "claude", "general"], ["cube.obj", "claude", "general"], ["_.._evil name_.csv", "claude", "general"]]);
+
+    const three = await fetch(`http://127.0.0.1:${t.port}/vendor/three/examples/jsm/loaders/OBJLoader.js`);
+    assert.match(await three.text(), /from '\/vendor\/three\/build\/three\.module\.js'/);
+    assert.equal((await fetch(`http://127.0.0.1:${t.port}/vendor/three/../package.json`)).status, 404);
+    assert.equal((await fetch(`http://127.0.0.1:${t.port}/vendor/three/build/three.cjs`)).status, 404);
+  } finally {
+    await t.stop();
+  }
+});

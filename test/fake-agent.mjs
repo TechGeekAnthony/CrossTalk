@@ -31,5 +31,22 @@ if (mode === "fail") {
 const other = name === "Claude" ? "Codex" : "Claude";
 if (mode === "slow") await new Promise((r) => setTimeout(r, 400));
 const flags = `${prompt.includes("short catch-up") ? " [catch-up]" : ""}${prompt.includes("its CLAUDE.md") ? " [rules]" : ""}`;
-const text = mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
+// (draw: answers with a drawing, a 3D model and a file, as file blocks, plus one block that's broken)
+const DRAWING = [
+  "Here you go.",
+  "```file:sun.svg",
+  '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="20" fill="#f5b021"/><image href="file:///C:/Windows/win.ini"/></svg>',
+  "```",
+  "```file:cube.obj",
+  "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4",
+  "```",
+  "```file:../../evil name?.csv",
+  "a,b\n1,2",
+  "```",
+  "```file:broken.svg",
+  "<svg this is not a drawing",
+  "```",
+  "That's all.",
+].join("\n");
+const text = mode === "draw" ? DRAWING : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
 process.stdout.write(JSON.stringify({ type: "result", is_error: false, result: text, session_id: how === "fork" ? `${session}-copy` : session }) + "\n");

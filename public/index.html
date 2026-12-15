@@ -38,10 +38,44 @@
           <span id="room-name"></span>
           <span id="room-info" class="room-info"></span>
         </div>
+        <div class="attach">
+          <button id="files-button" class="delete-room" type="button">Files</button>
+          <button id="export" class="delete-room" type="button" aria-haspopup="menu">Export chat</button>
+          <div id="export-menu" class="menu right" role="menu" hidden>
+            <button type="button" role="menuitem" data-format="md">For another AI (.md)<span>Upload it to Claude, ChatGPT, Gemini or Grok to carry on</span></button>
+            <button type="button" role="menuitem" data-format="html">Web page (.html)<span>To read or share, pictures included</span></button>
+            <button type="button" role="menuitem" data-format="json">Backup (.json)<span>Everything in this room, as data</span></button>
+          </div>
+        </div>
         <button id="delete-room" class="delete-room" type="button" hidden>Delete room</button>
       </header>
       <div id="log" class="log" aria-live="polite"></div>
       <div id="typing" class="typing"></div>
+      <aside id="files-panel" class="files-panel" hidden>
+        <div class="files-head">
+          <strong>Files</strong>
+          <span id="files-count" class="hint"></span>
+          <button id="files-close" class="unshare" type="button" title="Close">×</button>
+        </div>
+        <div class="files-filters">
+          <input id="files-search" type="search" placeholder="Search by name" autocomplete="off" />
+          <select id="files-type" title="Kind of file">
+            <option value="all">All kinds</option>
+            <option value="pictures">Pictures</option>
+            <option value="models">3D models</option>
+            <option value="documents">Documents</option>
+            <option value="code">Code</option>
+            <option value="folders">Shared folders</option>
+            <option value="other">Other</option>
+          </select>
+          <select id="files-who" title="Shared by"></select>
+          <select id="files-scope" title="Which chats">
+            <option value="room">This room</option>
+            <option value="all">All rooms</option>
+          </select>
+        </div>
+        <div id="files-list" class="files-list"></div>
+      </aside>
       <form id="composer" class="composer">
         <div id="chips" class="chips"></div>
         <div id="tray" class="tray" hidden></div>
@@ -107,6 +141,15 @@
           <button type="submit">Done</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="model-dialog" class="model-dialog">
+      <div class="model-head">
+        <strong id="model-name"></strong>
+        <span id="model-note" class="hint"></span>
+        <a id="model-download" class="model-link">Download</a>
+        <button id="model-close" type="button">Close</button>
+      </div>
+      <div id="model-view" class="model-view"></div>
     </dialog>
     <div id="drop" class="drop" hidden>Drop pictures or files to attach them</div>
     <script src="/app.js"></script>

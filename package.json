@@ -15,7 +15,9 @@
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
-    "electron-updater": "^6.8.11"
+    "electron-updater": "^6.8.11",
+    "sharp": "^0.35.6",
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "electron": "^45.7.0",
@@ -35,6 +37,13 @@
       "src/**",
       "public/**",
       "package.json",
+      {
+        "from": "node_modules/three/examples/jsm",
+        "to": "three-addons",
+        "filter": [
+          "**/*.js"
+        ]
+      },
       "!**/*.map",
       "!node_modules/onnxruntime-node/bin/napi-v*/{linux,darwin}/**",
       "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**"
@@ -56,11 +65,18 @@
       "icon": "build/icon.png"
     },
     "nsis": {
-      "oneClick": true,
+      "oneClick": false,
       "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true,
       "shortcutName": "CrossTalk",
       "artifactName": "CrossTalk-Setup-${version}.exe",
-      "deleteAppDataOnUninstall": false
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
     }
   }
 }

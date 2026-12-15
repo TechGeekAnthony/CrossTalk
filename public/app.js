@@ -78,6 +78,23 @@ function attachmentsView(list) {
       img.loading = "lazy";
       link.append(img);
       box.append(link);
+      if (a.source) {
+        // (a picture an AI drew: its original SVG can be downloaded too)
+        const svg = el("a", "source", "SVG");
+        svg.href = `/files/${a.id}/${encodeURIComponent(a.source)}`;
+        svg.title = `Download ${a.source}, the drawing as the AI wrote it`;
+        box.append(svg);
+      }
+    } else if (a.kind === "model") {
+      const card = el("div", "file model");
+      card.append(el("span", null, `🧊 ${a.name}`), el("span", "size", sizeText(a.size)));
+      const view = el("button", "view3d", "View in 3D");
+      view.type = "button";
+      view.onclick = () => openModel(a);
+      const save = el("a", "size", "Download");
+      save.href = fileUrl(a);
+      card.append(view, save);
+      box.append(card);
     } else if (a.kind === "folder") {
       const chip = el("span", "file folder", `📁 ${a.name}`);
       chip.title = `Shared folder: ${a.path}`;
@@ -106,7 +123,9 @@ function drawMessages() {
   }
   for (const m of messages) {
     if (m.from === "system") {
-      log.append(el("div", "msg system", m.text));
+      const note = el("div", "msg system", m.text);
+      note.dataset.id = m.id;
+      log.append(note);
       continue;
     }
     const a = m.from === "owner" ? { name: "You", color: "#7c8cff" } : agentById(m.from) ?? { name: m.from, color: "#888" };
@@ -119,6 +138,7 @@ function drawMessages() {
     body.append(meta);
     if (m.text) body.append(richText(m.text));
     if (m.attachments?.length) body.append(attachmentsView(m.attachments));
+    row.dataset.id = m.id;
     row.append(avatar(a.name, a.color), body);
     log.append(row);
   }
@@ -257,7 +277,130 @@ function draw() {
   drawMessages();
   drawVoice();
   drawUpdates();
+  if (!$("files-panel").hidden) loadFiles();
 }
+
+// ---------- the 3D viewer ----------
+
+let closeModel = null;
+async function openModel(a) {
+  const dialog = $("model-dialog");
+  $("model-name").textContent = a.name;
+  $("model-download").href = fileUrl(a);
+  $("model-note").textContent = "Loading…";
+  dialog.showModal();
+  try {
+    const { showModel } = await import("/viewer.js");
+    closeModel?.();
+    closeModel = await showModel($("model-view"), fileUrl(a), a.name);
+    $("model-note").textContent = "Drag to turn · scroll to zoom · right-drag to move";
+  } catch (err) {
+    $("model-note").textContent = `Couldn't show this model: ${err.message}`;
+  }
+}
+$("model-close").onclick = () => $("model-dialog").close();
+$("model-dialog").addEventListener("close", () => {
+  closeModel?.();
+  closeModel = null;
+});
+
+// ---------- the Files panel: everything shared in the chats, with filters ----------
+
+const DOCS = /\.(pdf|docx?|odt|rtf|txt|md|xlsx?|ods|csv|pptx?|odp)$/i;
+const CODE = /\.(m?js|cjs|ts|tsx|jsx|py|html?|css|json|java|c|cpp|h|hpp|cs|go|rs|sh|ps1|bat|sql|xml|ya?ml|toml|rb|php|swift|kt|lua|r)$/i;
+const typeOf = (a) => (a.kind === "picture" ? "pictures" : a.kind === "model" ? "models" : a.kind === "folder" ? "folders" : DOCS.test(a.name) ? "documents" : CODE.test(a.name) ? "code" : "other");
+const ICON = { models: "🧊", folders: "📁", documents: "📄", code: "🧾", other: "📦" };
+let allFiles = [];
+let filesLoading = null;
+
+async function loadFiles() {
+  filesLoading ??= fetch("/api/files")
+    .then((r) => r.json())
+    .then((d) => {
+      allFiles = d.files;
+      drawFiles();
+    })
+    .catch(() => {})
+    .finally(() => (filesLoading = null));
+}
+
+function drawFiles() {
+  // (who can be picked: you, the AIs as a group, and each AI that has shared something)
+  const who = $("files-who");
+  const keep = who.value;
+  const people = [...new Set(allFiles.map((f) => f.from))].filter((p) => p !== "owner" && p !== "system");
+  who.replaceChildren(...[["all", "Everyone"], ["owner", "You"], ["ais", "All AIs"], ...people.map((p) => [p, agentById(p)?.name ?? p])].map(([v, t]) => Object.assign(el("option", null, t), { value: v })));
+  who.value = [...who.options].some((o) => o.value === keep) ? keep : "all";
+
+  const q = $("files-search").value.trim().toLowerCase();
+  const type = $("files-type").value;
+  const here = $("files-scope").value === "room";
+  const list = allFiles.filter(
+    (f) =>
+      (!here || f.room === room().id) &&
+      (type === "all" || typeOf(f) === type) &&
+      (who.value === "all" || (who.value === "ais" ? !["owner", "system"].includes(f.from) : f.from === who.value)) &&
+      (!q || `${f.name} ${f.path ?? ""} ${f.source ?? ""}`.toLowerCase().includes(q)),
+  );
+  const box = $("files-list");
+  box.replaceChildren();
+  $("files-count").textContent = `${list.length} ${list.length === 1 ? "item" : "items"}`;
+  if (!list.length) box.append(el("p", "files-empty", allFiles.length ? "Nothing matches these filters." : "Pictures, 3D models and files shared in the chat show up here."));
+  for (const f of list) {
+    const item = el("div", "file-item");
+    const thumb = el("div", "file-thumb");
+    if (f.kind === "picture") {
+      const img = el("img");
+      img.src = fileUrl(f);
+      img.alt = "";
+      img.loading = "lazy";
+      thumb.append(img);
+    } else thumb.textContent = ICON[typeOf(f)];
+    const info = el("div", "file-info");
+    const by = f.from === "owner" ? "You" : agentById(f.from)?.name ?? f.from;
+    info.append(el("div", "file-name", f.name), el("div", "file-meta", `${by} · ${new Date(f.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}${here ? "" : ` · ${f.roomName}`}${f.size ? ` · ${sizeText(f.size)}` : ""}`));
+    const actions = el("div", "file-actions");
+    const action = (label, fn) => {
+      const b = el("button", null, label);
+      b.type = "button";
+      b.onclick = fn;
+      actions.append(b);
+    };
+    if (f.kind === "model") action("View in 3D", () => openModel(f));
+    else if (f.kind === "picture") action("Open", () => window.open(fileUrl(f), "_blank", "noopener"));
+    if (f.kind !== "folder") action("Download", () => {
+      const a = el("a");
+      a.href = fileUrl(f);
+      a.download = f.name;
+      a.click();
+    });
+    action("Show in chat", () => showInChat(f));
+    info.append(actions);
+    item.append(thumb, info);
+    item.title = f.path ?? f.name;
+    box.append(item);
+  }
+}
+
+function showInChat(f) {
+  if (f.room !== room().id) openRoom(f.room);
+  requestAnimationFrame(() => {
+    const row = log.querySelector(`[data-id="${f.message}"]`);
+    if (!row) return alert("That message is too far back to show here.");
+    row.scrollIntoView({ behavior: "smooth", block: "center" });
+    row.classList.add("flash");
+    setTimeout(() => row.classList.remove("flash"), 1800);
+  });
+}
+
+$("files-button").onclick = () => {
+  const panel = $("files-panel");
+  panel.hidden = !panel.hidden;
+  $("files-button").classList.toggle("on", !panel.hidden);
+  if (!panel.hidden) loadFiles();
+};
+$("files-close").onclick = () => $("files-button").click();
+for (const id of ["files-search", "files-type", "files-who", "files-scope"]) $(id).addEventListener("input", drawFiles);
 
 // ---------- settings and updates ----------
 
@@ -660,6 +803,32 @@ $("room-form").addEventListener("submit", async (e) => {
     $("room-create").disabled = false;
   }
 });
+// Export: the server makes the file; the window saves it (the app asks where).
+const exportMenu = $("export-menu");
+$("export").onclick = (e) => {
+  e.stopPropagation();
+  exportMenu.hidden = !exportMenu.hidden;
+};
+document.addEventListener("click", () => (exportMenu.hidden = true));
+for (const b of exportMenu.querySelectorAll("button")) {
+  b.onclick = async () => {
+    exportMenu.hidden = true;
+    try {
+      const res = await fetch("/api/export", { method: "POST", headers: { "Content-Type": "application/json", "X-Crosstalk-Secret": secret }, body: JSON.stringify({ room: room().id, format: b.dataset.format }) });
+      if (!res.ok) throw new Error(await res.text());
+      const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? `CrossTalk chat.${b.dataset.format}`;
+      const url = URL.createObjectURL(await res.blob());
+      const a = el("a");
+      a.href = url;
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err) {
+      alert(`Couldn't export the chat: ${err.message}`);
+    }
+  };
+}
+
 $("delete-room").onclick = () => {
   const r = room();
   const ok = confirm(`Delete the room "${r.name}" and its chat history in CrossTalk?${r.folder ? `\n\nThe project folder itself (${r.folder}) isn't touched${r.claudeFrom ? ", and neither is your original Claude Code conversation" : ""}.` : ""}\n\nThis can't be undone.`);
