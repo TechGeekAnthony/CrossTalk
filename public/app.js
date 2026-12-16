@@ -503,8 +503,17 @@ const modelText = (m) => (m.credits ? `${m.name}  ($ needs usage credits)` : m.n
 // A model list and an effort list, with the notes under them: a model paid with usage credits (where to buy them), and
 // an effort that uses more of the plan.
 const contextText = (n) => `${tokens(n)} tokens`;
+// (only Codex lets CrossTalk pick its context window; the others' is set elsewhere)
+const CONTEXT_SET_BY = { claude: "Set by Claude Code", gemini: "Set by Antigravity", grok: "Set in Grok's own app" };
+const CONTEXT_HINT = {
+  codex: "How much of the conversation Codex can hold at once, for the model above. The larger window remembers more, but every answer reads more of it, so it uses more usage.",
+  claude: "Claude Code picks the window for each model (1M tokens on its current models). CrossTalk can't change it.",
+  gemini: "Antigravity picks Gemini's window, and doesn't say how big it is. CrossTalk can't change it.",
+  grok: "Grok has a 256K and a 500K window, but they can only be switched inside Grok's own app, not from CrossTalk.",
+};
 function picker({ model, effort, credits, heavy, context = null, contextField = null, onChange = () => {} }) {
   let models = [];
+  let whose = null; // (the AI these lists are for)
   const chosen = () => models.find((x) => x.id === model.value);
   function notes() {
     const m = chosen();
@@ -518,13 +527,17 @@ function picker({ model, effort, credits, heavy, context = null, contextField = 
   }
   function contexts(keep) {
     if (!context) return;
+    if (whose && whose.id !== "codex") {
+      context.replaceChildren(option("", CONTEXT_SET_BY[whose.id] ?? "Set by its own app"));
+      context.disabled = true;
+      return;
+    }
     const m = chosen();
     const sizes = m ? (m.contexts ?? []) : [...new Set(models.flatMap((x) => x.contexts ?? []))].sort((a, b) => a - b);
     const usual = Math.min(...sizes);
     context.replaceChildren(option("", sizes.length ? `Default (${contextText(usual)})` : "Default"), ...sizes.filter((n) => n !== usual).map((n) => option(String(n), `${contextText(n)}  (uses more usage)`)));
     context.value = sizes.includes(Number(keep)) && Number(keep) !== usual ? String(keep) : "";
-    if (contextField) contextField.hidden = sizes.length < 2;
-    context.hidden = sizes.length < 2;
+    context.disabled = sizes.length < 2;
   }
   function efforts(keep) {
     contexts(context?.value);
@@ -554,17 +567,18 @@ function picker({ model, effort, credits, heavy, context = null, contextField = 
     },
     fill(agent, list, choice = {}) {
       models = list;
+      whose = agent;
       const def = ["gemini", "grok"].includes(agent.id) ? `Default (${list[0]?.name ?? agent.name})` : "Default";
       model.replaceChildren(option("", def), ...list.map((m) => option(m.id, modelText(m))));
       model.value = list.some((m) => m.id === choice.model) ? choice.model : "";
       efforts(choice.effort);
       if (context) contexts(choice.context ?? "");
     },
-    value: () => ({ model: model.value || null, effort: effort.value || null, context: context?.value && !context.hidden ? Number(context.value) : null }),
+    value: () => ({ model: model.value || null, effort: effort.value || null, context: context?.value && !context.disabled ? Number(context.value) : null }),
   };
 }
 
-const roomPicker = picker({ model: $("agent-model"), effort: $("agent-effort"), credits: $("agent-credits"), heavy: $("agent-heavy"), context: $("agent-context"), contextField: $("agent-context-field") });
+const roomPicker = picker({ model: $("agent-model"), effort: $("agent-effort"), credits: $("agent-credits"), heavy: $("agent-heavy"), context: $("agent-context") });
 let agentOpen = null;
 let agentRoom = null;
 
@@ -574,6 +588,7 @@ async function openAgent(a) {
   $("agent-title").textContent = `${a.name} (${a.maker})`;
   $("agent-hint").textContent = `Which model ${a.name} answers with in this room (${room().name}), and how hard it thinks.${["gemini", "grok"].includes(a.id) ? ` Only ${a.name}'s own models are offered, so ${a.name} in CrossTalk is always ${a.name}.` : ""}`;
   $("agent-status").textContent = "Looking up the models…";
+  $("agent-context-hint").textContent = CONTEXT_HINT[a.id] ?? "";
   $("agent-usage").hidden = !room().usage?.[a.id]?.runs;
   $("agent-usage-text").textContent = usageText(a);
   $("agent-compact").hidden = !room().compactable?.includes(a.id);
@@ -609,35 +624,43 @@ $("agent-dialog").addEventListener("close", async () => {
   }
 });
 
-// Settings: the models each new room starts with, saved as soon as they're changed.
+// Settings: the models each new room starts with, one card per AI, saved as soon as they're changed.
 async function drawDefaultModels() {
   const box = $("default-models");
   box.replaceChildren();
   const ready = state.agents.filter(usable);
   if (!ready.length) return box.append(el("p", "hint", "Connect an AI first (on the left)."));
   await Promise.all(ready.map(async (a) => {
-    const row = el("div", "default-model");
+    const card = el("div", "model-card");
+    const saved = el("span", "saved");
+    const head = el("div", "model-card-head");
+    const who = el("div", "who");
+    who.append(el("strong", null, a.name), el("span", "hint", a.maker));
+    head.append(avatar(a.name, a.color), who, saved);
+    const field = (label, control) => {
+      const f = el("label", "field");
+      f.append(label, control);
+      return f;
+    };
     const model = el("select");
     const effort = el("select");
+    const context = el("select");
+    const grid = el("div", "model-card-grid");
+    grid.append(field("Model", model), field("Effort", effort), field("Context window", context));
     const credits = el("span", "credits");
     const heavy = el("span", "credits");
-    const context = el("select");
-    context.hidden = true;
-    const saved = el("span", "hint");
-    model.setAttribute("aria-label", `${a.name}'s model for new rooms`);
-    effort.setAttribute("aria-label", `${a.name}'s effort for new rooms`);
-    context.setAttribute("aria-label", `${a.name}'s context window for new rooms`);
-    row.append(el("span", "default-name", a.name), model, effort);
-    const wide = el("div", "default-model");
-    wide.append(el("span", "hint", "Context"), context);
-    box.append(row, wide, credits, heavy, saved);
-    const p = picker({ model, effort, credits, heavy, context, contextField: wide, onChange: async () => {
-      saved.textContent = "";
+    const hint = el("p", "hint", CONTEXT_HINT[a.id] ?? "");
+    card.append(head, grid, credits, heavy, hint);
+    box.append(card);
+    const p = picker({ model, effort, credits, heavy, context, onChange: async () => {
+      saved.textContent = "Saving…";
+      saved.className = "saved";
       try {
         await call("/api/agent-choice", { id: a.id, ...p.value() });
-        saved.textContent = `Saved: new rooms start ${a.name} on ${model.selectedOptions[0].textContent.replace(/\s+\(.*\)$/, "")}, ${effort.selectedOptions[0].textContent.replace(/\s+\(.*\)$/, "").toLowerCase()} effort.`;
+        saved.textContent = "Saved ✓";
       } catch (err) {
         saved.textContent = `Couldn't save: ${err.message}`;
+        saved.className = "saved bad";
       }
     } });
     p.loading();
@@ -646,9 +669,15 @@ async function drawDefaultModels() {
       p.fill(a, models, choice);
     } catch (err) {
       saved.textContent = `Couldn't look up ${a.name}'s models: ${err.message}`;
+      saved.className = "saved bad";
     }
   }));
 }
+function showSettingsTab(name) {
+  for (const t of document.querySelectorAll(".settings-tabs [data-tab]")) t.setAttribute("aria-selected", String(t.dataset.tab === name));
+  for (const p of document.querySelectorAll(".settings-pane")) p.hidden = p.dataset.pane !== name;
+}
+for (const t of document.querySelectorAll(".settings-tabs [data-tab]")) t.onclick = () => showSettingsTab(t.dataset.tab);
 $("settings").onclick = () => {
   $("settings-dialog").showModal();
   drawDefaultModels();
@@ -902,9 +931,10 @@ async function drawMics() {
   box.replaceChildren(option("", "Windows' default microphone"), ...mics.map((d, i) => option(d.deviceId, micName(d, i))));
   if (gone) box.append(option(now, "The microphone you picked (not plugged in)"));
   box.value = now;
+  $("mic-show").hidden = !micsHidden;
   $("mic-hint").textContent = micsHidden
-    ? "To see your microphones here, allow CrossTalk to use the microphone: use dictation once, or pick \"Show my microphones\" from the arrow next to the mic button."
-    : "Used for dictation (the mic button). You can also switch with the small arrow next to it.";
+    ? "To see your microphones here, allow CrossTalk to use the microphone: click Show my microphones, or use dictation once."
+    : "";
   // the menu next to the mic button
   const menu = $("mic-menu");
   menu.replaceChildren(el("div", "menu-title", "Microphone"));
@@ -932,6 +962,7 @@ async function drawMics() {
   $("mic-more").title = `Choose the microphone (now: ${now ? (mics.find((d) => d.deviceId === now)?.label || (gone ? "not plugged in, using the default" : "picked")) : "Windows' default"})`;
 }
 $("mic-source").onchange = (e) => pickMic(e.target.value);
+$("mic-show").onclick = () => showMics();
 $("mic-more").onclick = async (e) => {
   e.stopPropagation();
   const menu = $("mic-menu");

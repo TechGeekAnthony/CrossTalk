@@ -15,6 +15,8 @@ import { createUpdates } from "./updates.mjs";
 const home = process.env.CROSSTALK_HOME || path.join(os.homedir(), ".crosstalk");
 const PORT = Number(process.env.CROSSTALK_PORT) || 4777;
 
+// (a test copy run from the project folder can keep its own app data, so it runs next to the installed app)
+if (process.env.CROSSTALK_USER_DATA) app.setPath("userData", process.env.CROSSTALK_USER_DATA);
 if (!app.requestSingleInstanceLock()) app.quit(); // (opening it again brings the open window forward instead)
 
 let win = null;
@@ -60,8 +62,17 @@ async function start() {
   origin = `http://127.0.0.1:${port}`;
 
   const ses = session.defaultSession;
-  ses.setPermissionRequestHandler((wc, permission, done, details) => done(permission === "media" && details.requestingUrl?.startsWith(origin) && !details.mediaTypes?.includes("video")));
-  ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => permission === "media" && requestingOrigin === origin);
+  // (Electron gives the page's origin with a slash at the end, "http://127.0.0.1:4777/": compared as origins, or the
+  // microphones' names stay hidden and only Windows' default can be picked. The camera stays refused.)
+  const ours = (url) => {
+    try {
+      return new URL(url).origin === origin;
+    } catch {
+      return false;
+    }
+  };
+  ses.setPermissionRequestHandler((wc, permission, done, details) => done(permission === "media" && ours(details.requestingUrl) && !details.mediaTypes?.includes("video")));
+  ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => permission === "media" && details?.mediaType !== "video" && ours(requestingOrigin));
 
   win = new BrowserWindow({
     width: 1280,
@@ -84,6 +95,11 @@ async function start() {
   });
   win.on("closed", () => (win = null));
   await win.loadURL(origin);
+  // (test copies only: which microphones the page can see)
+  if (process.env.CROSSTALK_DEBUG_PERMISSIONS) {
+    const mics = await win.webContents.executeJavaScript("navigator.mediaDevices.enumerateDevices().then((d) => d.filter((x) => x.kind === 'audioinput').map((x) => [x.deviceId.slice(0, 8), x.label]))");
+    console.log("microphones the page sees:", JSON.stringify(mics));
+  }
   updates.startup();
 }
 

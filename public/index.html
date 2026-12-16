@@ -131,28 +131,41 @@
         </div>
       </form>
     </dialog>
-    <dialog id="settings-dialog" class="room-dialog">
+    <dialog id="settings-dialog" class="room-dialog settings-dialog">
       <form method="dialog">
-        <h2>Settings</h2>
-        <p class="hint">CrossTalk <span id="version"></span></p>
-        <div class="field">
-          Updates
-          <label class="toggle"><input id="auto-update" type="checkbox" /> Check for updates automatically</label>
-          <p class="hint">When this is on, CrossTalk checks its releases on GitHub a little after it opens and every few hours, downloads a new version in the background, and asks you to restart into it. Checking tells GitHub that someone checked, never anything from your chats.</p>
-          <div class="folder-row">
-            <button id="check-now" type="button">Check now</button>
-            <span id="update-status" class="hint"></span>
-          </div>
+        <div class="settings-head">
+          <h2>Settings</h2>
+          <span class="hint">CrossTalk <span id="version"></span></span>
         </div>
-        <label class="field">
-          Microphone
-          <select id="mic-source"></select>
-          <span id="mic-hint" class="hint">Used for dictation (the mic button). You can also switch with the small arrow next to it.</span>
-        </label>
-        <div class="field">
-          Models for new rooms
-          <p class="hint">Each new room starts with these. Rooms you already have keep theirs: to change one room, click an AI on the left while you're in it.</p>
-          <div id="default-models" class="default-models"></div>
+        <div class="settings-body">
+          <nav class="settings-tabs" role="tablist" aria-label="Settings">
+            <button type="button" role="tab" data-tab="models" aria-selected="true">AI models</button>
+            <button type="button" role="tab" data-tab="mic" aria-selected="false">Microphone</button>
+            <button type="button" role="tab" data-tab="updates" aria-selected="false">Updates</button>
+          </nav>
+          <div class="settings-panes">
+            <section class="settings-pane" data-pane="models" role="tabpanel">
+              <h3>Models for new rooms</h3>
+              <p class="hint">Each new room starts with these. Rooms you already have keep theirs: to change one room, click an AI on the left while you're in it. Changes save as soon as you pick them.</p>
+              <div id="default-models" class="model-cards"></div>
+            </section>
+            <section class="settings-pane" data-pane="mic" role="tabpanel" hidden>
+              <h3>Microphone</h3>
+              <p class="hint">The microphone dictation uses (the mic button next to the message box). You can also switch with the small arrow next to it.</p>
+              <select id="mic-source" aria-label="Microphone"></select>
+              <p id="mic-hint" class="hint"></p>
+              <div class="folder-row"><button id="mic-show" type="button" hidden>Show my microphones</button></div>
+            </section>
+            <section class="settings-pane" data-pane="updates" role="tabpanel" hidden>
+              <h3>Updates</h3>
+              <label class="toggle"><input id="auto-update" type="checkbox" /> Check for updates automatically</label>
+              <p class="hint">When this is on, CrossTalk checks its releases on GitHub a little after it opens and every few hours, downloads a new version in the background, and asks you to restart into it. Checking tells GitHub that someone checked, never anything from your chats.</p>
+              <div class="folder-row">
+                <button id="check-now" type="button">Check now</button>
+                <span id="update-status" class="hint"></span>
+              </div>
+            </section>
+          </div>
         </div>
         <div class="dialog-buttons">
           <button type="submit">Done</button>
@@ -168,10 +181,10 @@
           <select id="agent-model"></select>
           <span id="agent-credits" class="credits" hidden></span>
         </label>
-        <label id="agent-context-field" class="field" hidden>
+        <label id="agent-context-field" class="field">
           Context window
           <select id="agent-context"></select>
-          <span class="hint">How much of the conversation it can hold at once. The larger window remembers more, but every answer reads more of it, so it uses more usage.</span>
+          <span id="agent-context-hint" class="hint"></span>
         </label>
         <label class="field">
           Effort
