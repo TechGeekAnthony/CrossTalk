@@ -701,5 +701,7 @@ a.file:hover {
 .agent .compact { background: none; border: 0; padding: 0 0 0 4px; color: #4da3ff; font: inherit; font-size: 11.5px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .agent .compact:hover { color: var(--text); }
 .pause[hidden] { display: none; }
+/* (Compact all sits right above Pause: only the first of the two takes the empty space above it) */
+#compact-all:not([hidden]) + #pause { margin-top: 0; }
 .usage-text { color: var(--text); font-size: 13px; line-height: 1.45; }
 .default-model[hidden] { display: none; }
