@@ -27,6 +27,7 @@
         <span id="update-text"></span>
         <button id="update-restart" type="button">Restart to update</button>
       </div>
+      <button id="compact-all" class="pause" type="button" hidden title="Ask each AI here for a summary of its conversation, then carry on from that: frees up room in their context windows">Compact all AIs here</button>
       <button id="pause" class="pause" type="button">Pause all AIs</button>
       <button id="settings" class="settings-button" type="button">Settings</button>
       <p class="note">AIs here can read what you share (and a project room's folder), but can't run commands or change files.</p>
@@ -167,12 +168,25 @@
           <select id="agent-model"></select>
           <span id="agent-credits" class="credits" hidden></span>
         </label>
+        <label id="agent-context-field" class="field" hidden>
+          Context window
+          <select id="agent-context"></select>
+          <span class="hint">How much of the conversation it can hold at once. The larger window remembers more, but every answer reads more of it, so it uses more usage.</span>
+        </label>
         <label class="field">
           Effort
           <select id="agent-effort"></select>
           <span id="agent-heavy" class="credits" hidden></span>
           <span class="hint">More effort thinks longer and answers more carefully, but takes longer and uses more of your plan.</span>
         </label>
+        <div id="agent-usage" class="field" hidden>
+          In this room
+          <div id="agent-usage-text" class="usage-text"></div>
+          <div class="folder-row">
+            <button id="agent-compact" type="button">Compact now</button>
+            <span class="hint">Asks for a summary of the conversation so far, then carries on from it: frees up its context window.</span>
+          </div>
+        </div>
         <p id="agent-status" class="hint"></p>
         <div class="dialog-buttons">
           <button id="agent-mention" type="button">@mention</button>

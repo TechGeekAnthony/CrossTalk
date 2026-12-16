@@ -43,10 +43,12 @@ export function loadRooms(home) {
       shared: Array.isArray(data.shared) ? data.shared.filter((p) => typeof p === "string") : [],
       // (agent id → { model, effort, label }: this room's models; null for a room from before rooms had their own)
       choices: data.choices && typeof data.choices === "object" ? data.choices : null,
+      // (agent id → { in, out, runs, context, window }: tokens used in this room, and how full its conversation is)
+      usage: data.usage && typeof data.usage === "object" ? data.usage : {},
     };
   });
 }
 
-export const saveRoom = (home, room) => writeJson(path.join(home, "rooms", room.id, "chat.json"), { messages: room.messages, sessions: room.sessions, shared: room.shared, choices: room.choices ?? {} });
+export const saveRoom = (home, room) => writeJson(path.join(home, "rooms", room.id, "chat.json"), { messages: room.messages, sessions: room.sessions, shared: room.shared, choices: room.choices ?? {}, usage: room.usage ?? {} });
 export const saveRoomList = (home, rooms) => writeJson(path.join(home, "rooms.json"), rooms.map((r) => Object.fromEntries(META.map((k) => [k, r[k] ?? null]))));
 export const removeRoom = (home, id) => fs.rmSync(path.join(home, "rooms", id), { recursive: true, force: true });

@@ -691,3 +691,15 @@ a.file:hover {
 .mic-menu .menu-title { padding: 6px 10px 4px; font-size: 11.5px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.04em; }
 .mic-menu button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mic-menu button.picked { color: var(--accent); }
+
+/* ---------- tokens and context ---------- */
+.agent .context { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 11.5px; }
+.agent .context .bar { flex: 0 0 46px; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.agent .context .bar > span { display: block; height: 100%; background: #4da3ff; }
+.agent .context .bar.half > span { background: #f5c451; }
+.agent .context .bar.full > span { background: var(--danger); }
+.agent .compact { background: none; border: 0; padding: 0 0 0 4px; color: #4da3ff; font: inherit; font-size: 11.5px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.agent .compact:hover { color: var(--text); }
+.pause[hidden] { display: none; }
+.usage-text { color: var(--text); font-size: 13px; line-height: 1.45; }
+.default-model[hidden] { display: none; }

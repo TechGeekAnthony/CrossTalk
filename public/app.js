@@ -154,6 +154,7 @@ function drawMessages() {
 const STATUS = {
   ready: "Ready",
   thinking: "Thinking…",
+  compacting: "Compacting…",
   error: "Had a problem",
   missing: "Not connected",
   signin: "Needs sign-in",
@@ -207,8 +208,20 @@ function drawAgents() {
     who.append(el("span", null, a.name), el("span", "state", `${a.maker} · ${STATUS[here] ?? here}`));
     const choice = room()?.choices?.[a.id];
     if (usable(a) && choice) who.append(el("span", "choice", choice));
+    let compact = null;
+    if (usable(a) && room().compactable?.includes(a.id) && here === "ready") {
+      compact = el("button", "compact", "Compact");
+      compact.type = "button";
+      compact.title = `Ask ${a.name} for a summary of its conversation in this room, then carry on from that (frees up its context window)`;
+      compact.onclick = (e) => {
+        e.stopPropagation();
+        compactNow(a.id);
+      };
+    }
+    if (usable(a)) who.append(...contextMeter(a, compact));
     if (usable(a) && a.reads) who.append(el("span", "reads", a.reads));
-    li.append(avatar(a.name, a.color, BUSY.has(here) ? "thinking" : here), who);
+    li.append(avatar(a.name, a.color, BUSY.has(here) || here === "compacting" ? "thinking" : here), who);
+
     if (a.status === "soon") li.title = `${a.name} can join in a later version of CrossTalk`;
     else if (NEEDS_CONNECT.has(a.status) || a.error) {
       const b = el("button", "connect", a.error ? "Try again" : "Connect");
@@ -259,10 +272,55 @@ function drawAgents() {
     sharedList.append(li);
   }
   $("shared-box").hidden = !shared.length;
+  const many = room().compactable ?? [];
+  $("compact-all").hidden = !many.length || state.paused;
+  $("compact-all").textContent = many.length > 1 ? `Compact all AIs here (${many.length})` : "Compact the AI here";
   const pause = $("pause");
   pause.textContent = state.paused ? "Paused: click to resume" : "Pause all AIs";
   pause.classList.toggle("on", state.paused);
 }
+
+// ---------- tokens and context ----------
+
+const tokens = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M` : n >= 10_000 ? `${Math.round(n / 1000)}K` : n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}K` : String(n));
+// (how full an AI's conversation in this room is, as a bar when its window is known, and the tokens it's used here)
+function contextMeter(a, compact) {
+  const u = room().usage?.[a.id];
+  if (!u?.runs) {
+    if (!compact) return [];
+    const line = el("span", "context");
+    line.append(compact);
+    return [line];
+  }
+  const used = u.in + u.out;
+  const line = el("span", "context");
+  if (u.context && u.window) {
+    const pct = Math.min(100, Math.round((u.context / u.window) * 100));
+    const bar = el("span", `bar${pct >= 80 ? " full" : pct >= 50 ? " half" : ""}`);
+    const fill = el("span");
+    fill.style.width = `${Math.max(2, pct)}%`;
+    bar.append(fill);
+    line.append(bar, `${tokens(u.context)} / ${tokens(u.window)}`);
+    line.title = `${a.name}'s conversation in this room is about ${pct}% of its context window (${u.context.toLocaleString()} of ${u.window.toLocaleString()} tokens). It has used ${used.toLocaleString()} tokens here in all, over ${u.runs} answer${u.runs === 1 ? "" : "s"}.`;
+  } else {
+    line.append(u.context ? `${tokens(u.context)} context` : `${tokens(used)} used`);
+    line.title = `${a.name} has used ${used.toLocaleString()} tokens in this room, over ${u.runs} answer${u.runs === 1 ? "" : "s"}.${u.context ? ` Its conversation here is about ${u.context.toLocaleString()} tokens; ${a.name}'s tool doesn't say how big its context window is.` : ""}`;
+  }
+  if (compact) line.append(compact);
+  return [line];
+}
+function usageText(a) {
+  const u = room().usage?.[a.id];
+  if (!u?.runs) return `${a.name} hasn't answered in this room yet.`;
+  const parts = [`${(u.in + u.out).toLocaleString()} tokens used over ${u.runs} answer${u.runs === 1 ? "" : "s"} (${u.in.toLocaleString()} read, ${u.out.toLocaleString()} written).`];
+  if (u.context && u.window) parts.push(`Its conversation is about ${u.context.toLocaleString()} tokens, ${Math.round((u.context / u.window) * 100)}% of its ${tokens(u.window)} context window.`);
+  else if (u.context) parts.push(`Its conversation is about ${u.context.toLocaleString()} tokens (${a.name}'s tool doesn't say how big its window is).`);
+  return parts.join(" ");
+}
+function compactNow(id) {
+  return call("/api/compact", { room: room().id, ...(id ? { id } : {}) }).catch((err) => alert(err.message));
+}
+$("compact-all").onclick = () => compactNow();
 
 function mention(name) {
   const at = `@${name} `;
@@ -444,7 +502,8 @@ const modelText = (m) => (m.credits ? `${m.name}  ($ needs usage credits)` : m.n
 
 // A model list and an effort list, with the notes under them: a model paid with usage credits (where to buy them), and
 // an effort that uses more of the plan.
-function picker({ model, effort, credits, heavy, onChange = () => {} }) {
+const contextText = (n) => `${tokens(n)} tokens`;
+function picker({ model, effort, credits, heavy, context = null, contextField = null, onChange = () => {} }) {
   let models = [];
   const chosen = () => models.find((x) => x.id === model.value);
   function notes() {
@@ -457,7 +516,18 @@ function picker({ model, effort, credits, heavy, onChange = () => {} }) {
     heavy.replaceChildren();
     if (HEAVY.has(e)) heavy.append(el("strong", null, `${EFFORTS[e]} uses more usage. `), "It thinks the longest, so each answer takes longer and uses up your plan's limits faster than the lower levels.");
   }
+  function contexts(keep) {
+    if (!context) return;
+    const m = chosen();
+    const sizes = m ? (m.contexts ?? []) : [...new Set(models.flatMap((x) => x.contexts ?? []))].sort((a, b) => a - b);
+    const usual = Math.min(...sizes);
+    context.replaceChildren(option("", sizes.length ? `Default (${contextText(usual)})` : "Default"), ...sizes.filter((n) => n !== usual).map((n) => option(String(n), `${contextText(n)}  (uses more usage)`)));
+    context.value = sizes.includes(Number(keep)) && Number(keep) !== usual ? String(keep) : "";
+    if (contextField) contextField.hidden = sizes.length < 2;
+    context.hidden = sizes.length < 2;
+  }
   function efforts(keep) {
+    contexts(context?.value);
     const m = chosen();
     const list = m ? m.efforts : [...new Set(models.flatMap((x) => x.efforts))];
     effort.replaceChildren(option("", m?.def ? `Default (${effortText(m.def)})` : "Default"), ...list.map((e) => option(e, effortText(e))));
@@ -473,12 +543,14 @@ function picker({ model, effort, credits, heavy, onChange = () => {} }) {
     notes();
     onChange();
   };
+  if (context) context.onchange = () => onChange();
   return {
     loading() {
       models = [];
       model.replaceChildren(option("", "Default"));
       effort.replaceChildren(option("", "Default"));
       notes();
+      if (context) contexts("");
     },
     fill(agent, list, choice = {}) {
       models = list;
@@ -486,12 +558,13 @@ function picker({ model, effort, credits, heavy, onChange = () => {} }) {
       model.replaceChildren(option("", def), ...list.map((m) => option(m.id, modelText(m))));
       model.value = list.some((m) => m.id === choice.model) ? choice.model : "";
       efforts(choice.effort);
+      if (context) contexts(choice.context ?? "");
     },
-    value: () => ({ model: model.value || null, effort: effort.value || null }),
+    value: () => ({ model: model.value || null, effort: effort.value || null, context: context?.value && !context.hidden ? Number(context.value) : null }),
   };
 }
 
-const roomPicker = picker({ model: $("agent-model"), effort: $("agent-effort"), credits: $("agent-credits"), heavy: $("agent-heavy") });
+const roomPicker = picker({ model: $("agent-model"), effort: $("agent-effort"), credits: $("agent-credits"), heavy: $("agent-heavy"), context: $("agent-context"), contextField: $("agent-context-field") });
 let agentOpen = null;
 let agentRoom = null;
 
@@ -501,6 +574,9 @@ async function openAgent(a) {
   $("agent-title").textContent = `${a.name} (${a.maker})`;
   $("agent-hint").textContent = `Which model ${a.name} answers with in this room (${room().name}), and how hard it thinks.${["gemini", "grok"].includes(a.id) ? ` Only ${a.name}'s own models are offered, so ${a.name} in CrossTalk is always ${a.name}.` : ""}`;
   $("agent-status").textContent = "Looking up the models…";
+  $("agent-usage").hidden = !room().usage?.[a.id]?.runs;
+  $("agent-usage-text").textContent = usageText(a);
+  $("agent-compact").hidden = !room().compactable?.includes(a.id);
   roomPicker.loading();
   $("agent-save").disabled = true;
   $("agent-dialog").returnValue = ""; // (Esc closes it without saving)
@@ -515,6 +591,10 @@ async function openAgent(a) {
     $("agent-status").textContent = `Couldn't look up ${a.name}'s models: ${err.message}`;
   }
 }
+$("agent-compact").onclick = () => {
+  $("agent-dialog").close();
+  if (agentOpen) compactNow(agentOpen.id);
+};
 $("agent-mention").onclick = () => {
   $("agent-dialog").close();
   if (agentOpen) mention(agentOpen.name);
@@ -541,12 +621,17 @@ async function drawDefaultModels() {
     const effort = el("select");
     const credits = el("span", "credits");
     const heavy = el("span", "credits");
+    const context = el("select");
+    context.hidden = true;
     const saved = el("span", "hint");
     model.setAttribute("aria-label", `${a.name}'s model for new rooms`);
     effort.setAttribute("aria-label", `${a.name}'s effort for new rooms`);
+    context.setAttribute("aria-label", `${a.name}'s context window for new rooms`);
     row.append(el("span", "default-name", a.name), model, effort);
-    box.append(row, credits, heavy, saved);
-    const p = picker({ model, effort, credits, heavy, onChange: async () => {
+    const wide = el("div", "default-model");
+    wide.append(el("span", "hint", "Context"), context);
+    box.append(row, wide, credits, heavy, saved);
+    const p = picker({ model, effort, credits, heavy, context, contextField: wide, onChange: async () => {
       saved.textContent = "";
       try {
         await call("/api/agent-choice", { id: a.id, ...p.value() });

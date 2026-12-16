@@ -32,7 +32,7 @@ test("Codex's answer: session id from its events, text from its answer file", ()
     JSON.stringify({ type: "thread.started", thread_id: "abc-123" }),
     JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "from events" } }),
   ].join("\n");
-  assert.deepEqual(codexAdapter.parse(events, "from file\n", null), { text: "from file\n", session: "abc-123" });
+  assert.deepEqual(codexAdapter.parse(events, "from file\n", null), { text: "from file\n", session: "abc-123", usage: null });
   assert.equal(codexAdapter.parse(events, null, null).text, "from events");
   const resume = codexAdapter.args({ session: "abc-123", outFile: "x.txt", pictures: ["a.png"] });
   assert.deepEqual([resume.indexOf("resume") > 0, resume.slice(-2)], [true, ["abc-123", "-"]]);
@@ -613,8 +613,8 @@ test("Grok gets the message from a file, never on the command line, and only too
   assert.ok(!grokAdapter.args({ session: "a", isNew: true, promptFile: "f", readable: ["C:\\x"] }).includes("--add-dir"));
   assert.deepEqual(args.slice(-2), ["--session-id", "11111111-2222-3333-4444-555555555555"]);
   assert.deepEqual(grokAdapter.args({ session: "abc", isNew: false, promptFile: "f" }).slice(-2), ["--resume", "abc"]);
-  assert.deepEqual(grokAdapter.parse('{"text":"Hi there","stopReason":"end_turn","sessionId":"s-1","requestId":"r"}\n'), { text: "Hi there", session: "s-1" });
-  assert.deepEqual(grokAdapter.parse('{\n  "type": "result",\n  "is_error": false,\n  "result": "Hello",\n  "session_id": "s-3"\n}\n'), { text: "Hello", session: "s-3" });
+  assert.deepEqual(grokAdapter.parse('{"text":"Hi there","stopReason":"end_turn","sessionId":"s-1","requestId":"r"}\n'), { text: "Hi there", session: "s-1", usage: null });
+  assert.deepEqual(grokAdapter.parse('{\n  "type": "result",\n  "is_error": false,\n  "result": "Hello",\n  "session_id": "s-3"\n}\n'), { text: "Hello", session: "s-3", usage: null });
   assert.throws(() => grokAdapter.parse('{"type":"error","message":"Couldn\'t start session: not signed in"}'), /not signed in/);
 
   // (the message file holds the message while Grok runs, and is gone after)
@@ -624,7 +624,7 @@ test("Grok gets the message from a file, never on the command line, and only too
   const fake = { name: "Grok", exe: process.execPath, adapter: { ...grokAdapter, args: (o) => [reader, ...grokAdapter.args(o)] } };
   const out = await runAgent(fake, "hello & goodbye \"quoted\"");
   const [file, body] = fs.readFileSync(seen, "utf8").split("\n");
-  assert.deepEqual(out, { text: "ok", session: "s-2" });
+  assert.deepEqual(out, { text: "ok", session: "s-2", usage: null });
   assert.equal(body, 'hello & goodbye "quoted"');
   assert.ok(!fs.existsSync(file));
   fs.rmSync(seen, { force: true });
@@ -645,7 +645,7 @@ test("Gemini gets the message on its input as JSON, with writing, commands and h
     '{"event":"step_update","text_delta":"lo"}',
     '{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"Hello"}}',
   ].join("\n");
-  assert.deepEqual(agyAdapter.parse(stream), { text: "Hello", session: "c-1" });
+  assert.deepEqual(agyAdapter.parse(stream), { text: "Hello", session: "c-1", usage: null });
   assert.throws(() => agyAdapter.parse('{"event":"result","result":{"status":"ERROR","error":"authentication required"}}'), /authentication required/);
 });
 
@@ -720,6 +720,62 @@ test("a model and effort picked for an AI go to its tool on every run, per room,
     await t.stop();
   }
 });
+
+test("each room counts the tokens its AIs use and how full their conversations are; compacting starts them over from a summary", async () => {
+  const t = await start("echo");
+  try {
+    const usage = async () => (await (await fetch(`http://127.0.0.1:${t.port}/api/state`)).json()).rooms.find((r) => r.id === "general");
+    assert.equal((await t.post("/api/compact", { room: "general", id: "claude" })).status, 400, "nothing to compact yet");
+    await t.send("@Claude hello there");
+    await t.until((s) => s.messages.some((m) => m.from === "claude"));
+    let g = await usage();
+    assert.equal(g.usage.claude.runs, 1);
+    assert.equal(g.usage.claude.out, 7);
+    assert.ok(g.usage.claude.in > 100 && g.usage.claude.context === g.usage.claude.in + 7);
+    assert.equal(g.usage.claude.window, 200000);
+    assert.deepEqual(g.compactable, ["claude"]);
+    // compact: the summary is asked for in the same conversation, then the next message starts a new one with it
+    const first = (await t.state()).messages.length;
+    assert.deepEqual((await (await t.post("/api/compact", { room: "general" })).json()).compacting, ["claude"]);
+    await t.until((s) => s.messages.some((m) => m.from === "system" && /Claude's conversation here was compacted \(it was about \d+ tokens\)/.test(m.text)));
+    g = await usage();
+    assert.equal(g.usage.claude.runs, 2);
+    assert.ok(g.usage.claude.context < 20, "about the summary's size now");
+    assert.deepEqual(g.compactable, [], "nothing to compact until it talks again");
+    await t.send("@Claude still there?");
+    const s = await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 2);
+    assert.equal(s.messages.filter((m) => m.from === "claude").at(-1).text, "Claude heard: [Owner] @Claude still there? [summary]");
+    assert.ok(s.messages.length > first);
+    const saved = JSON.parse(fs.readFileSync(path.join(t.home, "rooms", "general", "chat.json"), "utf8"));
+    assert.equal(saved.usage.claude.runs, 3);
+    assert.equal(saved.sessions.claude.summary, undefined, "the summary is in its new conversation now");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("token use and context are read from each tool's own answer", () => {
+  const claude = claudeAdapter.parse(JSON.stringify({ result: "hi", session_id: "s", usage: { input_tokens: 2, cache_read_input_tokens: 3000, cache_creation_input_tokens: 1000, output_tokens: 4, iterations: [{ input_tokens: 1, cache_read_input_tokens: 10, output_tokens: 1 }, { input_tokens: 2, cache_read_input_tokens: 3000, cache_creation_input_tokens: 1000, output_tokens: 4 }] }, modelUsage: { small: { inputTokens: 50, contextWindow: 200000 }, big: { inputTokens: 2, cacheReadInputTokens: 3000, contextWindow: 1000000 } } }));
+  assert.deepEqual(claude.usage, { in: 4002, out: 4, context: 4006, window: 1000000 });
+  const codex = codexAdapter.parse(['{"type":"thread.started","thread_id":"no-such-thread"}', '{"type":"turn.completed","usage":{"input_tokens":11504,"cached_input_tokens":9728,"output_tokens":5,"reasoning_output_tokens":2}}'].join("\n"), "hi");
+  assert.deepEqual(codex.usage, { in: 11504, out: 7, context: null, window: null });
+  const grok = grokAdapter.parse(JSON.stringify({ result: "hi", session_id: "s", usage: { input_tokens: 5000, cache_read_input_tokens: 3000, output_tokens: 30, reasoning_tokens: 10 }, modelUsage: { "grok-4.7": { modelCalls: 2 } } }));
+  assert.deepEqual([grok.usage.in, grok.usage.out, grok.usage.context], [8000, 40, 4030]);
+  const gemini = agyAdapter.parse(['{"event":"init","conversation_id":"c"}', '{"event":"step_update","step_update":{"usage":{"input_tokens":900,"output_tokens":10,"total_tokens":910}}}', '{"event":"result","result":{"status":"SUCCESS","response":"hi","usage":{"input_tokens":1800,"output_tokens":20,"thinking_tokens":5}}}'].join("\n"));
+  assert.deepEqual(gemini.usage, { in: 1800, out: 25, context: 910, window: null });
+});
+
+test("Codex can be set to its larger context window", async () => {
+  has(codexAdapter.args({ outFile: "o", model: "gpt-6-sol", context: 872000 }), "-c", "model_context_window=872000");
+  assert.ok(!codexAdapter.args({ outFile: "o" }).join(" ").includes("model_context_window"));
+  const models = [{ id: "a", efforts: ["low"], contexts: [272000, 872000] }, { id: "b", efforts: ["low"], contexts: [500000] }];
+  assert.equal(validChoice(models, { model: "a", context: 872000 }), true);
+  assert.equal(validChoice(models, { model: "a", context: 999999 }), false);
+  assert.equal(validChoice(models, { model: "b", context: 500000 }), false, "only one size: nothing to choose");
+  assert.deepEqual(await runChoice({ id: "codex" }, { model: "a", context: 872000 }), { model: "a", effort: null, context: 872000 });
+  assert.deepEqual(await runChoice({ id: "claude" }, { model: "opus", context: 872000 }), { model: "opus", effort: null, context: null });
+});
+const has = (args, ...want) => assert.ok(args.join(" ").includes(want.join(" ")), `${want.join(" ")} in ${args.join(" ")}`);
 
 test("each tool gets its model and effort in its own words", () => {
   const has = (args, ...want) => assert.ok(args.join(" ").includes(want.join(" ")), `${want.join(" ")} in ${args.join(" ")}`);

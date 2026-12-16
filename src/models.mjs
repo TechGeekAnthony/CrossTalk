@@ -46,7 +46,14 @@ function codexModels(home = process.env.CODEX_HOME || path.join(os.homedir(), ".
   const j = JSON.parse(fs.readFileSync(path.join(home, "models_cache.json"), "utf8"));
   return (j.models ?? [])
     .filter((m) => m.visibility !== "hide" && SAFE.test(m.slug ?? ""))
-    .map((m) => ({ id: m.slug, name: m.display_name ?? m.slug, efforts: (m.supported_reasoning_levels ?? []).map((x) => x.effort ?? x).filter((e) => SAFE.test(e)), def: m.default_reasoning_level }));
+    .map((m) => ({
+      id: m.slug,
+      name: m.display_name ?? m.slug,
+      efforts: (m.supported_reasoning_levels ?? []).map((x) => x.effort ?? x).filter((e) => SAFE.test(e)),
+      def: m.default_reasoning_level,
+      // (how much of the conversation it can hold: the usual size, and the larger one Codex can be set to)
+      contexts: [m.context_window, m.max_context_window].filter((c, i, all) => Number.isInteger(c) && c > 0 && all.indexOf(c) === i),
+    }));
 }
 
 // `agy models`: "gemini-4-neon-high<tab>Gemini 4 Neon (High)" per line. Only Gemini's, grouped by model.
@@ -114,8 +121,12 @@ export function saveChoices(home, choices) {
 }
 
 // Is this choice one the AI offers? ({ model, effort }, either may be null for "the default")
-export function validChoice(models, { model = null, effort = null } = {}) {
+export function validChoice(models, { model = null, effort = null, context = null } = {}) {
   if (model !== null && !models.some((m) => m.id === model)) return false;
+  if (context !== null) {
+    const sizes = model ? (models.find((m) => m.id === model).contexts ?? []) : [...new Set(models.flatMap((m) => m.contexts ?? []))];
+    if (sizes.length < 2 || !sizes.includes(context)) return false;
+  }
   if (effort !== null) {
     const offered = model ? models.find((m) => m.id === model).efforts : [...new Set(models.flatMap((m) => m.efforts))];
     if (!offered.includes(effort)) return false;
@@ -125,8 +136,8 @@ export function validChoice(models, { model = null, effort = null } = {}) {
 
 // What goes on the command line for one run: { model, effort } (null where the tool's own default is fine).
 export async function runChoice(agent, choice = {}, known = null) {
-  let { model = null, effort = null } = choice ?? {};
-  if (agent.id !== "gemini" && agent.id !== "grok") return { model, effort };
+  let { model = null, effort = null, context = null } = choice ?? {};
+  if (agent.id !== "gemini" && agent.id !== "grok") return { model, effort, context: agent.id === "codex" ? context : null };
   let models = known ?? [];
   if (!known) {
     try {

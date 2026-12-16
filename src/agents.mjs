@@ -56,9 +56,21 @@ export const claudeAdapter = {
     if (!line) throw new Error("Claude didn't send an answer CrossTalk could read.");
     const j = JSON.parse(line);
     if (j.is_error) throw toolError(String(j.result || j.subtype || "Claude reported an error."));
-    return { text: String(j.result ?? ""), session: j.session_id };
+    return { text: String(j.result ?? ""), session: j.session_id, usage: claudeUsage(j) };
   },
 };
+
+// Token use, from what each tool prints with its answer: { in, out } for this run (everything it read and wrote,
+// over every step), and { context, window } for how full the conversation is now (null where the tool doesn't say).
+const n = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0);
+export function claudeUsage(j) {
+  const u = j.usage ?? {};
+  const read = (x) => n(x.input_tokens) + n(x.cache_read_input_tokens) + n(x.cache_creation_input_tokens);
+  const last = Array.isArray(u.iterations) && u.iterations.length ? u.iterations.at(-1) : u;
+  // (the main model is the one that read the most; Claude also uses a small one on the side)
+  const main = Object.values(j.modelUsage ?? {}).sort((a, b) => n(b.inputTokens) + n(b.cacheReadInputTokens) + n(b.cacheCreationInputTokens) - (n(a.inputTokens) + n(a.cacheReadInputTokens) + n(a.cacheCreationInputTokens)))[0];
+  return { in: read(u), out: n(u.output_tokens), context: read(last) + n(last.output_tokens) || null, window: n(main?.contextWindow) || null };
+}
 
 // Codex: `codex exec`, read-only sandbox, events as JSON lines (the session id is in "thread.started") and the final
 // answer written to a file (-o). It runs in CrossTalk's own empty folder, which isn't a git project, hence
@@ -85,15 +97,51 @@ export function codexExtrasOff(home = process.env.CODEX_HOME || path.join(os.hom
   return off.flatMap((setting) => ["-c", setting]);
 }
 
+// How full a Codex conversation is: Codex's own record of it (~/.codex/sessions/<date>/rollout-...-<id>.jsonl, the
+// conversation only, never its sign-in) ends with a "token_count" line: the last step's size and the usable window.
+const rollouts = new Map(); // conversation id → its file
+export function codexContext(thread, home = process.env.CODEX_HOME || path.join(os.homedir(), ".codex")) {
+  try {
+    let file = rollouts.get(thread);
+    if (!file || !fs.existsSync(file)) {
+      file = null;
+      const root = path.join(home, "sessions");
+      const down = (dir) => fs.readdirSync(dir).filter((x) => /^\d+$/.test(x)).sort().reverse().map((x) => path.join(dir, x));
+      outer: for (const y of down(root)) for (const m of down(y)) for (const d of down(m)) {
+        const hit = fs.readdirSync(d).find((f) => f.endsWith(`-${thread}.jsonl`));
+        if (hit) {
+          file = path.join(d, hit);
+          break outer;
+        }
+      }
+      if (!file) return {};
+      rollouts.set(thread, file);
+    }
+    // (only the end of the file: a long conversation's record gets big)
+    const size = fs.statSync(file).size;
+    const fd = fs.openSync(file, "r");
+    const buf = Buffer.alloc(Math.min(size, 256 * 1024));
+    fs.readSync(fd, buf, 0, buf.length, size - buf.length);
+    fs.closeSync(fd);
+    const line = buf.toString("utf8").split("\n").reverse().find((l) => l.includes('"token_count"') && l.includes("last_token_usage"));
+    if (!line) return {};
+    const info = JSON.parse(line).payload?.info ?? JSON.parse(line).info;
+    return { context: n(info?.last_token_usage?.total_tokens) || null, window: n(info?.model_context_window) || null };
+  } catch {
+    return {};
+  }
+}
+
 export const codexAdapter = {
   newSession: null, // Codex makes its own id; CrossTalk reads it from the first answer
-  args: ({ session, outFile, pictures = [], model, effort }) => {
+  args: ({ session, outFile, pictures = [], model, effort, context }) => {
     const images = pictures.flatMap((p) => ["--image", p]);
     const off = [
       ...CODEX_OFF.flatMap((name) => ["--disable", name]),
       ...codexExtrasOff(),
       ...(model ? ["-m", model] : []),
       ...(effort ? ["-c", `model_reasoning_effort=${effort}`] : []),
+      ...(Number.isInteger(context) && context > 0 ? ["-c", `model_context_window=${context}`] : []),
     ];
     return session
       ? ["exec", ...off, "--json", "--sandbox", "read-only", "-o", outFile, "resume", ...images, "--skip-git-repo-check", session, "-"]
@@ -102,6 +150,7 @@ export const codexAdapter = {
   parse(stdout, outText, session) {
     let thread = session ?? null;
     let last = null;
+    let usage = null;
     for (const line of stdout.split(/\r?\n/)) {
       if (!line.trim().startsWith("{")) continue;
       let e;
@@ -112,9 +161,11 @@ export const codexAdapter = {
       }
       if (e.type === "thread.started" && e.thread_id) thread = e.thread_id;
       if (e.type === "item.completed" && e.item?.type === "agent_message" && e.item.text) last = e.item.text;
+      if (e.type === "turn.completed" && e.usage) usage = { in: n(e.usage.input_tokens), out: n(e.usage.output_tokens) + n(e.usage.reasoning_output_tokens), context: null, window: null };
       if (e.type === "error" || e.type === "turn.failed") throw toolError(String(e.message ?? e.error?.message ?? "Codex reported an error."));
     }
-    return { text: String(outText ?? last ?? ""), session: thread };
+    if (usage && thread) Object.assign(usage, codexContext(thread));
+    return { text: String(outText ?? last ?? ""), session: thread, usage };
   },
 };
 
@@ -135,6 +186,23 @@ export const GROK_OFF = [
   "scheduler_list", "monitor", "workflow", "search_tool", "use_tool", "todo_write", "ask_user_question", "send_feedback",
   "enter_plan_mode", "exit_plan_mode",
 ];
+// (Grok adds up every step of a run; the conversation's size is about one step's worth, so: the average step)
+export function grokUsage(j, home = path.join(os.homedir(), ".grok")) {
+  const u = j.usage;
+  if (!u) return null;
+  const read = n(u.input_tokens) + n(u.cache_read_input_tokens) + n(u.cache_creation_input_tokens);
+  const models = Object.entries(j.modelUsage ?? {});
+  const calls = Math.max(1, models.reduce((t, [, m]) => t + n(m.modelCalls), 0));
+  let window = null;
+  try {
+    const cache = JSON.parse(fs.readFileSync(path.join(home, "models_cache.json"), "utf8")).models ?? {};
+    const id = models[0]?.[0] ?? "";
+    const info = (cache[id] ?? cache[id.replace(/-build$/, "")] ?? Object.values(cache)[0])?.info;
+    window = n(info?.context_window) || null;
+  } catch {}
+  return { in: read, out: n(u.output_tokens) + n(u.reasoning_tokens), context: Math.round(read / calls) + n(u.output_tokens) || null, window };
+}
+
 export const grokAdapter = {
   newSession: () => randomUUID(),
   promptFile: true,
@@ -178,7 +246,7 @@ export const grokAdapter = {
       }
       if (j.type === "error" || j.is_error === true) throw toolError(String(j.message ?? j.result ?? "Grok reported an error."));
       // (Grok 1.0 answers with result and session_id; its docs show text and sessionId)
-      if (["result", "text", "session_id", "sessionId"].some((k) => k in j)) return { text: String(j.result ?? j.text ?? ""), session: j.session_id ?? j.sessionId };
+      if (["result", "text", "session_id", "sessionId"].some((k) => k in j)) return { text: String(j.result ?? j.text ?? ""), session: j.session_id ?? j.sessionId, usage: grokUsage(j) };
     }
     throw new Error("Grok didn't send an answer CrossTalk could read.");
   },
@@ -211,6 +279,7 @@ export const agyAdapter = {
     let result = null;
     let text = "";
     let id = session ?? null;
+    let lastStep = null;
     for (const line of stdout.split(/\r?\n/)) {
       if (!line.trim().startsWith("{")) continue;
       let e;
@@ -221,11 +290,15 @@ export const agyAdapter = {
       }
       if (e.event === "init" && e.conversation_id) id = e.conversation_id;
       if (e.event === "step_update" && typeof e.text_delta === "string") text += e.text_delta;
+      // (each step says its own size: the last one is how full the conversation is now)
+      if (e.event === "step_update" && e.step_update?.usage) lastStep = e.step_update.usage;
       if (e.event === "result") result = e.result ?? e;
     }
     if (!result) throw new Error("Gemini didn't send an answer CrossTalk could read.");
     if (result.status && result.status !== "SUCCESS") throw toolError(String(result.error?.message ?? result.error ?? `Gemini stopped (${result.status}).`));
-    return { text: String(result.response ?? text), session: result.conversation_id ?? id };
+    const u = result.usage;
+    const usage = u ? { in: n(u.input_tokens), out: n(u.output_tokens) + n(u.thinking_tokens), context: lastStep ? n(lastStep.total_tokens) || n(lastStep.input_tokens) + n(lastStep.output_tokens) : null, window: null } : null;
+    return { text: String(result.response ?? text), session: result.conversation_id ?? id, usage };
   },
 };
 
@@ -420,14 +493,14 @@ export async function isSignedIn(agent) {
 }
 
 // Wake one AI: send it the prompt, wait for its answer. Resolves to { text, session }.
-export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs = 5 * 60_000, onKill, pictures = [], readable = [], model = null, effort = null } = {}) {
+export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs = 5 * 60_000, onKill, pictures = [], readable = [], model = null, effort = null, context = null } = {}) {
   const isNew = !session;
   if (isNew && agent.adapter.newSession) session = agent.adapter.newSession();
   const outFile = path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}.txt`);
   // (a tool that takes its message from a file gets one only it and CrossTalk use, removed when it's done)
   const promptFile = agent.adapter.promptFile ? path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}-message.txt`) : null;
   if (promptFile) fs.writeFileSync(promptFile, prompt, { mode: 0o600 });
-  const args = agent.adapter.args({ session, isNew, fork, outFile, promptFile, pictures, readable, model, effort });
+  const args = agent.adapter.args({ session, isNew, fork, outFile, promptFile, pictures, readable, model, effort, context });
 
   return new Promise((resolve, reject) => {
     let child;

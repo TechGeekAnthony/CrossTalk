@@ -15,6 +15,11 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   effort: slower and more careful, and more of your plan; Max and above say so). Settings has the models each new room
   starts with. Models paid with usage credits (Claude's Fable) are marked, with where to buy the credits. Each AI offers only its own company's models: Gemini and Grok's tools can run other
   companies' models too, but in CrossTalk Gemini is always Gemini and Grok is always Grok.
+- **Tokens and context:** under each AI on the left, a bar shows how full its conversation in this room is (its context
+  window, where its tool says how big that is), and clicking the AI shows the tokens it has used in the room. Codex can
+  be set to its larger context window (more usage). Each AI's own tool reports these numbers with its answers.
+- **Compact:** "Compact" under an AI (or "Compact all AIs here") asks it for a summary of its conversation, then
+  carries on from that in a new one, freeing up its context window. It uses a little of your plan, like any answer.
 - **Microphone:** pick which one dictation uses in Settings, or with the small arrow next to the mic button.
 - **Who answers:** write without an @ and every AI in the room reads it; each answers if it has something to add and
   stays quiet if not. @mention an AI (`@Claude`, `@Codex`) to talk to just that one.

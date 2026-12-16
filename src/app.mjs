@@ -82,6 +82,7 @@ const safeName = (name) =>
     .slice(-120) || "file";
 // (CrossTalk's version, shown in Settings)
 const VERSION = JSON.parse(fs.readFileSync(path.join(PUBLIC, "..", "package.json"), "utf8")).version;
+const tokensText = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M` : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n));
 const sizeText = (n) => (n < 1024 ? `${n} bytes` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
 export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, contextSize = 30, connector = realConnector, pickFolder = realPickFolder, voice: givenVoice, updates = null, version = VERSION }) {
@@ -138,6 +139,9 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       messages: r.messages.slice(-300),
       shared: r.shared.map((p) => ({ path: p, name: path.basename(p) || p })),
       choices: Object.fromEntries(Object.entries(r.choices).map(([id, c]) => [id, c?.label ?? null])),
+      usage: r.usage,
+      // (which AIs have a conversation here that can be compacted)
+      compactable: agents.filter((a) => r.sessions[a.id]?.session && ready(a)).map((a) => a.id),
       activity: Object.fromEntries(agents.filter((a) => activity.has(key(r, a.id))).map((a) => [a.id, activity.get(key(r, a.id))])),
     })),
     agents: agents.map((a) => ({
@@ -168,7 +172,18 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
 
   // ---------- waking the AIs ----------
 
-  function prompt(room, agent, fresh, first, extra = "") {
+  // Tokens each AI used in a room (added up), and how full its conversation is (the latest run says).
+  function record(room, id, u) {
+    if (!u) return;
+    const r = (room.usage[id] ??= { in: 0, out: 0, runs: 0, context: null, window: null });
+    r.in += u.in || 0;
+    r.out += u.out || 0;
+    r.runs += 1;
+    if (u.context) r.context = u.context;
+    if (u.window) r.window = u.window;
+  }
+
+  function prompt(room, agent, fresh, first, extra = "", summary = "") {
     const who = (m) => (m.from === "owner" ? "Owner" : m.from === "system" ? "CrossTalk" : `${byId(m.from)?.name ?? m.from} (AI)`);
     const others = agents.filter((a) => a.id !== agent.id && ready(a)).map((a) => `@${a.name}`).join(", ");
     // (who's here changes as AIs are connected, so every message says who's here now, not just the first one)
@@ -200,7 +215,8 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       const rules = agent.id === "claude" ? projectInstructions(room.folder) : null;
       if (rules) project += `\nThe project's own instructions for Claude (its CLAUDE.md) follow. Follow them where they make sense for talk-only chat; lines starting with @ name other files in the project you can read.\n<<<\n${rules}\n>>>`;
     }
-    return `${intro}${project}${folders}\n\n${here}\n\n--- Chat ---\n${chat}\n--- End ---\n\n${extra}Write your reply as ${agent.name}.`;
+    const earlier = first && summary ? `\n\nYou've been in this room before. Your conversation here was compacted to save space, so here's the summary you wrote of it (your own notes, as background):\n<<<\n${summary}\n>>>` : "";
+    return `${intro}${project}${earlier}${folders}\n\n${here}\n\n--- Chat ---\n${chat}\n--- End ---\n\n${extra}Write your reply as ${agent.name}.`;
   }
 
   // An AI that's already thinking (or about to) isn't woken again by another AI's @mention: it would only answer the
@@ -228,7 +244,8 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     const s = room.sessions[id] ?? {};
     const started = Boolean(s.session) && !s.fork; // (a conversation carried on from Claude Code starts fresh in CrossTalk)
     const upTo = room.messages.length;
-    const from = started ? (s.seen ?? 0) : Math.max(0, upTo - contextSize);
+    // (after a compact: the messages since, as far back as a new conversation gets, on top of its summary)
+    const from = started ? (s.seen ?? 0) : s.summary ? Math.max(s.seen ?? 0, upTo - contextSize) : Math.max(0, upTo - contextSize);
     const fresh = room.messages.slice(from, upTo).filter((m) => m.from !== id);
     if (!fresh.length) return; // (woken twice for the same messages: it has answered them already)
     activity.set(k, "thinking");
@@ -236,7 +253,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     try {
       const pictures = fresh.flatMap((m) => (m.attachments ?? []).filter((a) => a.kind === "picture").map((a) => path.join(filesDir, a.id, a.name)));
       const pick = await runChoice(agent, room.choices[id]);
-      const out = await runAgent(agent, prompt(room, agent, fresh, !started, extra), {
+      const out = await runAgent(agent, prompt(room, agent, fresh, !started, extra, s.summary), {
         ...pick,
         cwd: workDir(room),
         session: s.session,
@@ -247,6 +264,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         onKill: (stop) => stoppers.set(k, stop),
       });
       room.sessions[id] = { session: out.session ?? s.session, seen: upTo };
+      record(room, id, out.usage);
       activity.delete(k);
       if (paused) return broadcast();
       const { text, files } = extractFiles(out.text.trim());
@@ -275,6 +293,57 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       post(room, "system", `${agent.name} couldn't answer: ${err.message}`);
     } finally {
       stoppers.delete(k);
+    }
+  }
+
+  // ---------- compacting: a long conversation, shrunk to the AI's own summary ----------
+  //
+  // Each AI keeps one conversation per room, and it grows with every message. Compacting asks the AI (in that
+  // conversation) for a summary of what it needs to carry on, then starts it a new conversation with just that
+  // summary and the latest messages. It waits its turn behind anything the AI is already answering.
+  const COMPACT = "CrossTalk is compacting your conversation in this room to save space. After this you'll carry on in a new conversation that starts with only your summary and the latest messages. Write the summary you'll need to carry on well: what the owner wants, what's been said, decided and done, open questions, and any names, file paths and details you'll need. Plain text, up to 400 words. Reply with just the summary.";
+  function compact(room, id) {
+    const k = key(room, id);
+    busy.set(k, (busy.get(k) ?? 0) + 1);
+    const next = (queues.get(k) ?? Promise.resolve())
+      .then(() => compactNow(room, id))
+      .catch(() => {})
+      .finally(() => busy.set(k, Math.max(0, (busy.get(k) ?? 0) - 1)));
+    queues.set(k, next);
+    return next;
+  }
+  async function compactNow(room, id) {
+    const agent = byId(id);
+    const s = room.sessions[id];
+    if (paused || !agent || !ready(agent) || !rooms.includes(room) || !s?.session) return;
+    const k = key(room, id);
+    const before = room.usage[id]?.context ?? null;
+    activity.set(k, "compacting");
+    broadcast();
+    try {
+      const pick = await runChoice(agent, room.choices[id]);
+      const out = await runAgent(agent, COMPACT, {
+        ...pick,
+        cwd: workDir(room),
+        session: s.session,
+        fork: Boolean(s.fork),
+        timeoutMs,
+        readable: [filesDir, ...(room.folder ? [room.folder] : []), ...room.shared].filter((p) => fs.existsSync(p)),
+        onKill: (stop) => stoppers.set(k, stop),
+      });
+      const summary = out.text.trim().slice(0, 12_000);
+      if (!summary) throw new Error("it answered with an empty summary.");
+      record(room, id, out.usage ? { ...out.usage, context: null } : null);
+      room.sessions[id] = { session: null, seen: s.seen ?? room.messages.length, summary };
+      if (room.usage[id]) room.usage[id].context = Math.ceil(summary.length / 4); // (about how big it starts again)
+      activity.delete(k);
+      post(room, "system", `${agent.name}'s conversation here was compacted${before ? ` (it was about ${tokensText(before)} tokens)` : ""}. It carries on from its own summary next time.`);
+    } catch (err) {
+      activity.delete(k);
+      if (!paused) post(room, "system", `Couldn't compact ${agent.name}'s conversation: ${err.message}`);
+    } finally {
+      stoppers.delete(k);
+      broadcast();
     }
   }
 
@@ -322,7 +391,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   // ---------- rooms ----------
 
   function createRoom({ name, folder, claudeFrom }) {
-    const room = { id: randomBytes(6).toString("hex"), name, folder: folder ?? null, createdAt: Date.now(), claudeFrom: claudeFrom ?? null, messages: [], sessions: {}, shared: [], choices: structuredClone(defaults) };
+    const room = { id: randomBytes(6).toString("hex"), name, folder: folder ?? null, createdAt: Date.now(), claudeFrom: claudeFrom ?? null, messages: [], sessions: {}, shared: [], choices: structuredClone(defaults), usage: {} };
     if (claudeFrom) room.sessions.claude = { session: claudeFrom.id, fork: true };
     rooms.push(room);
     saveRoomList(home, rooms);
@@ -506,7 +575,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         uploads.set(fid, meta);
         return reply(res, 200, meta, "application/json");
       }
-      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/rooms/create", "/api/rooms/delete", "/api/claude-history", "/api/updates", "/api/export", "/api/models", "/api/agent-choice"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/rooms/create", "/api/rooms/delete", "/api/claude-history", "/api/updates", "/api/export", "/api/models", "/api/agent-choice", "/api/compact"].includes(url.pathname)) {
         if (!okPage(req)) return reply(res, 403, "Only the CrossTalk window on this PC can do that. Reload it and try again.");
         let body;
         try {
@@ -578,17 +647,28 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
           const where = body.room == null ? null : roomById(String(body.room));
           if (body.room != null && !where) return reply(res, 400, "That room doesn't exist anymore.");
           const choices = where ? where.choices : defaults;
-          if (url.pathname === "/api/models") return reply(res, 200, { models: models.map(({ id, name, efforts, def, credits }) => ({ id, name, efforts, def: def ?? null, credits: credits ?? null })), choice: choices[agent.id] ?? {} }, "application/json");
-          const want = { model: body.model ? String(body.model) : null, effort: body.effort ? String(body.effort) : null };
+          if (url.pathname === "/api/models") return reply(res, 200, { models: models.map(({ id, name, efforts, def, credits, contexts }) => ({ id, name, efforts, def: def ?? null, credits: credits ?? null, contexts: contexts?.length > 1 ? contexts : null })), choice: choices[agent.id] ?? {} }, "application/json");
+          const want = { model: body.model ? String(body.model) : null, effort: body.effort ? String(body.effort) : null, context: body.context ? Number(body.context) : null };
           if (!validChoice(models, want)) return reply(res, 400, `${agent.name} doesn't offer that.`);
           const name = want.model ? models.find((m) => m.id === want.model).name : null;
-          const label = [name, want.effort ? effortName(want.effort) : null].filter(Boolean).join(" · ") || null;
-          if (want.model || want.effort) choices[agent.id] = { ...want, label };
+          const label = [name, want.effort ? effortName(want.effort) : null, want.context ? `${tokensText(want.context)} context` : null].filter(Boolean).join(" · ") || null;
+          if (want.model || want.effort || want.context) choices[agent.id] = { model: want.model, effort: want.effort, ...(want.context ? { context: want.context } : {}), label };
           else delete choices[agent.id];
           if (where) save(where);
           else saveChoices(home, defaults);
           broadcast();
           return reply(res, 200, { ok: true }, "application/json");
+        }
+        if (url.pathname === "/api/compact") {
+          // (one AI's conversation in a room, or every AI's there)
+          const where = roomById(String(body.room ?? ""));
+          if (!where) return reply(res, 400, "That room doesn't exist anymore.");
+          if (paused) return reply(res, 400, "CrossTalk is paused. Resume the AIs first.");
+          const ids = body.id ? [String(body.id)] : agents.map((a) => a.id);
+          const todo = ids.filter((id) => where.sessions[id]?.session && ready(byId(id) ?? {}));
+          if (body.id && !todo.length) return reply(res, 400, "There's nothing to compact yet: that AI hasn't talked in this room.");
+          for (const id of todo) compact(where, id);
+          return reply(res, 200, { ok: true, compacting: todo }, "application/json");
         }
         if (url.pathname === "/api/claude-history") {
           // (only for a folder picked in the folder picker)

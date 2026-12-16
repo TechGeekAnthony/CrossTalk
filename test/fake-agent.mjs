@@ -13,6 +13,9 @@
 //   quiet     like echo, but Codex says PASS to a message for the whole room (one with no @mention)
 //   roster    answers with the line saying which AIs are in the room
 //   model     answers with the model and effort CrossTalk passed ("-" for none)
+//   (every answer also says how many tokens it used, as Claude Code does: a quarter of the message's length in, 7 out,
+//   in a 200K window; asked to compact, it answers "Summary from <name>: ..."; a new conversation that starts from a
+//   summary adds [summary])
 //   status-in / status-out   answers a sign-in check the way Claude Code does (signed in / not)
 
 import fs from "node:fs";
@@ -33,7 +36,7 @@ if (mode === "fail") {
 }
 const other = name === "Claude" ? "Codex" : "Claude";
 if (mode === "slow") await new Promise((r) => setTimeout(r, 400));
-const flags = `${prompt.includes("short catch-up") ? " [catch-up]" : ""}${prompt.includes("its CLAUDE.md") ? " [rules]" : ""}`;
+const flags = `${prompt.includes("short catch-up") ? " [catch-up]" : ""}${prompt.includes("its CLAUDE.md") ? " [rules]" : ""}${prompt.includes("the summary you wrote") ? " [summary]" : ""}`;
 // (draw: answers with a drawing, a 3D model and a file, as file blocks, plus one block that's broken)
 const DRAWING = [
   "Here you go.",
@@ -54,5 +57,5 @@ const DRAWING = [
 const toAll = prompt.includes("doesn't @mention anyone");
 const roster = prompt.match(/AIs in this room right now: [^\n]*/)?.[0] ?? "no roster";
 const [, , , , passedModel, passedEffort] = process.argv.slice(2);
-const text = mode === "model" ? `model=${passedModel} effort=${passedEffort}` : mode === "roster" ? roster.replaceAll("@", "") : mode === "quiet" && toAll && name === "Codex" ? "PASS." : mode === "draw" ? DRAWING : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
-process.stdout.write(JSON.stringify({ type: "result", is_error: false, result: text, session_id: how === "fork" ? `${session}-copy` : session }) + "\n");
+const text = prompt.startsWith("CrossTalk is compacting") ? `Summary from ${name}: we said hello.` : mode === "model" ? `model=${passedModel} effort=${passedEffort}` : mode === "roster" ? roster.replaceAll("@", "") : mode === "quiet" && toAll && name === "Codex" ? "PASS." : mode === "draw" ? DRAWING : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
+process.stdout.write(JSON.stringify({ type: "result", is_error: false, result: text, session_id: how === "fork" ? `${session}-copy` : session, usage: { input_tokens: Math.ceil(prompt.length / 4), output_tokens: 7 }, modelUsage: { fake: { inputTokens: Math.ceil(prompt.length / 4), contextWindow: 200000 } } }) + "\n");
