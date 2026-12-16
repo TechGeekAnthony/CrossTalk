@@ -175,7 +175,7 @@
                 <textarea id="rules-all" class="rules" rows="3" maxlength="4000" placeholder="For example: Keep answers short, and say so when you're not sure."></textarea>
               </label>
               <div id="rules-each" class="rules-each"></div>
-              <p class="hint">Example: give each AI a role, like "Claude is the reviewer, Codex writes the plan." Don't ask an AI to pretend to be a different company's AI, or to ignore its own rules: those would go against the AIs' terms, and they wouldn't follow them anyway.</p>
+              <p class="hint">Example: give each AI a role, like "Claude is the reviewer, Codex writes the plan." These are added to what each AI is told; each AI still follows its own company's rules.</p>
               <span id="rules-saved" class="hint"></span>
             </section>
             <section class="settings-pane" data-pane="usage" role="tabpanel" hidden>
@@ -332,7 +332,7 @@
         <h2>Instructions for this room</h2>
         <p class="hint">Every AI in <strong id="rules-room"></strong> follows these, on top of the ones in Settings (for every AI, and for each one). They apply from the next message.</p>
         <textarea id="rules-text" class="rules" rows="6" maxlength="4000" placeholder="For example: This room is for planning the garden. Claude is the reviewer, Codex writes the plan. Keep answers short."></textarea>
-        <p class="hint">Don't ask an AI to pretend to be a different company's AI, or to ignore its own rules: those would go against the AIs' terms, and they wouldn't follow them anyway.</p>
+        <p class="hint">These are added to what each AI is told. Each AI still follows its own company's rules.</p>
         <div class="dialog-buttons">
           <button type="submit" value="cancel" class="plain">Cancel</button>
           <button type="submit" value="save">Save</button>
