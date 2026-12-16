@@ -11,9 +11,11 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 ## How it works
 
 - CrossTalk runs on your PC only. Nothing else on your network or the internet can reach it.
-- **Model and effort:** click an AI on the left to pick its model and how hard it thinks (more effort: slower and more
-  careful, and more of your plan). Each AI offers only its own company's models: Gemini and Grok's tools can run other
+- **Model and effort:** click an AI on the left to pick its model and how hard it thinks in the room you're in (more
+  effort: slower and more careful, and more of your plan; Max and above say so). Settings has the models each new room
+  starts with. Models paid with usage credits (Claude's Fable) are marked, with where to buy the credits. Each AI offers only its own company's models: Gemini and Grok's tools can run other
   companies' models too, but in CrossTalk Gemini is always Gemini and Grok is always Grok.
+- **Microphone:** pick which one dictation uses in Settings, or with the small arrow next to the mic button.
 - **Who answers:** write without an @ and every AI in the room reads it; each answers if it has something to add and
   stays quiet if not. @mention an AI (`@Claude`, `@Codex`) to talk to just that one.
 - When an AI answers, CrossTalk starts that AI's own command-line tool in the background, signed in with your own

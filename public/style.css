@@ -677,3 +677,17 @@ a.file:hover {
 .dialog-buttons .spacer { flex: 1; }
 .room-dialog .credits { margin-top: 2px; padding: 8px 10px; border: 1px solid #e8b26a66; background: #e8b26a14; color: #e8b26a; border-radius: 8px; font-size: 12.5px; line-height: 1.45; }
 .room-dialog .credits[hidden] { display: none; }
+.default-models { display: grid; gap: 6px; }
+.default-model { display: grid; grid-template-columns: 70px 1fr 1fr; gap: 8px; align-items: center; }
+.default-name { color: var(--text); font-size: 13.5px; }
+.default-models > .hint:empty { display: none; }
+
+/* ---------- which microphone ---------- */
+.mic-group { position: relative; display: flex; align-self: flex-end; }
+.mic-group .mic { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.mic-more { display: grid; place-items: center; width: 20px; height: 34px; background: var(--panel-2); border: 1px solid var(--line); border-left: 0; border-radius: 0 10px 10px 0; color: var(--dim); cursor: pointer; padding: 0; }
+.mic-more:hover { color: var(--text); border-color: var(--accent); }
+.mic-menu { left: auto; right: 0; min-width: 240px; max-width: 360px; }
+.mic-menu .menu-title { padding: 6px 10px 4px; font-size: 11.5px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.04em; }
+.mic-menu button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mic-menu button.picked { color: var(--accent); }

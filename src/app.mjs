@@ -97,7 +97,13 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   // Pictures and files the user attaches are copied here, one folder each; folders they share stay where they are and
   // are listed in the room's `shared`. The AIs can read both, and the room's project folder.
   const filesDir = path.join(home, "files");
-  const choices = loadChoices(home); // (each AI's model and effort, as the owner picked them)
+  // Each AI's model and effort: the defaults from Settings (agents.json) are copied into each new room, and clicking
+  // an AI on the left changes it in that room only. (Rooms from before this get the defaults as they were then.)
+  const defaults = loadChoices(home);
+  for (const r of rooms) if (!r.choices) {
+    r.choices = structuredClone(defaults);
+    saveRoom(home, r);
+  }
   fs.mkdirSync(filesDir, { recursive: true });
   const uploads = new Map(); // id → a file attached in the window and not yet sent
   const picked = new Set(); // folders the user picked in the folder picker (the only ones that can be shared)
@@ -131,6 +137,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       claudeFrom: r.claudeFrom?.title ?? null,
       messages: r.messages.slice(-300),
       shared: r.shared.map((p) => ({ path: p, name: path.basename(p) || p })),
+      choices: Object.fromEntries(Object.entries(r.choices).map(([id, c]) => [id, c?.label ?? null])),
       activity: Object.fromEntries(agents.filter((a) => activity.has(key(r, a.id))).map((a) => [a.id, activity.get(key(r, a.id))])),
     })),
     agents: agents.map((a) => ({
@@ -141,7 +148,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       status: !a.adapter ? "soon" : setup[a.id]?.step ? setup[a.id].step : !a.exe ? "missing" : a.signedIn === false ? "signin" : "ready",
       error: setup[a.id]?.error ?? null,
       reads: a.reads ?? null,
-      choice: choices[a.id]?.label ?? null,
+      defaultChoice: defaults[a.id]?.label ?? null,
       install: a.install ?? null,
       login: a.login ?? null,
     })),
@@ -228,7 +235,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     broadcast();
     try {
       const pictures = fresh.flatMap((m) => (m.attachments ?? []).filter((a) => a.kind === "picture").map((a) => path.join(filesDir, a.id, a.name)));
-      const pick = await runChoice(agent, choices[id]);
+      const pick = await runChoice(agent, room.choices[id]);
       const out = await runAgent(agent, prompt(room, agent, fresh, !started, extra), {
         ...pick,
         cwd: workDir(room),
@@ -315,7 +322,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   // ---------- rooms ----------
 
   function createRoom({ name, folder, claudeFrom }) {
-    const room = { id: randomBytes(6).toString("hex"), name, folder: folder ?? null, createdAt: Date.now(), claudeFrom: claudeFrom ?? null, messages: [], sessions: {}, shared: [] };
+    const room = { id: randomBytes(6).toString("hex"), name, folder: folder ?? null, createdAt: Date.now(), claudeFrom: claudeFrom ?? null, messages: [], sessions: {}, shared: [], choices: structuredClone(defaults) };
     if (claudeFrom) room.sessions.claude = { session: claudeFrom.id, fork: true };
     rooms.push(room);
     saveRoomList(home, rooms);
@@ -567,6 +574,10 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
           } catch (err) {
             return reply(res, 500, err.message);
           }
+          // (with a room: that room's pick; without one: the default for new rooms, from Settings)
+          const where = body.room == null ? null : roomById(String(body.room));
+          if (body.room != null && !where) return reply(res, 400, "That room doesn't exist anymore.");
+          const choices = where ? where.choices : defaults;
           if (url.pathname === "/api/models") return reply(res, 200, { models: models.map(({ id, name, efforts, def, credits }) => ({ id, name, efforts, def: def ?? null, credits: credits ?? null })), choice: choices[agent.id] ?? {} }, "application/json");
           const want = { model: body.model ? String(body.model) : null, effort: body.effort ? String(body.effort) : null };
           if (!validChoice(models, want)) return reply(res, 400, `${agent.name} doesn't offer that.`);
@@ -574,7 +585,8 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
           const label = [name, want.effort ? effortName(want.effort) : null].filter(Boolean).join(" · ") || null;
           if (want.model || want.effort) choices[agent.id] = { ...want, label };
           else delete choices[agent.id];
-          saveChoices(home, choices);
+          if (where) save(where);
+          else saveChoices(home, defaults);
           broadcast();
           return reply(res, 200, { ok: true }, "application/json");
         }

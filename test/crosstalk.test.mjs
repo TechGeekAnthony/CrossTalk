@@ -680,7 +680,7 @@ test("Gemini and Grok offer only their own models, and always name one", async (
   assert.equal(validChoice(grok, { effort: "high" }), true);
 });
 
-test("a model and effort picked for an AI go to its tool on every run, and are remembered", async () => {
+test("a model and effort picked for an AI go to its tool on every run, per room, and new rooms start with the defaults", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
   const t = await start("model", { home });
   try {
@@ -691,15 +691,31 @@ test("a model and effort picked for an AI go to its tool on every run, and are r
     assert.deepEqual(models.filter((m) => m.credits).map((m) => m.id), ["fable"]);
     assert.equal((await t.post("/api/agent-choice", { id: "claude", model: "gpt-6" })).status, 400);
     assert.equal((await t.post("/api/agent-choice", { id: "claude", model: "sonnet", effort: "turbo" })).status, 400);
-    assert.equal((await t.post("/api/agent-choice", { id: "claude", model: "sonnet", effort: "high" })).status, 200);
-    assert.equal((await t.state()).agents.find((a) => a.id === "claude").choice, "Sonnet · High");
+    assert.equal((await t.post("/api/agent-choice", { id: "claude", room: "nope", model: "sonnet" })).status, 400);
+    const label = async (room) => (await (await fetch(`http://127.0.0.1:${t.port}/api/state`)).json()).rooms.find((r) => r.id === room).choices.claude ?? null;
+    // In one room: only that room changes.
+    assert.equal((await t.post("/api/agent-choice", { id: "claude", room: "general", model: "sonnet", effort: "high" })).status, 200);
+    assert.equal(await label("general"), "Sonnet · High");
+    assert.equal((await t.state()).agents.find((a) => a.id === "claude").defaultChoice, null);
     await t.send("@Claude which model?");
     const s = await t.until((s) => s.messages.some((m) => m.from === "claude"));
     assert.equal(s.messages.find((m) => m.from === "claude").text, "model=sonnet effort=high");
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, "agents.json"), "utf8")).claude, { model: "sonnet", effort: "high", label: "Sonnet · High" });
-    // (back to the defaults)
-    await t.post("/api/agent-choice", { id: "claude" });
-    assert.equal((await t.state()).agents.find((a) => a.id === "claude").choice, null);
+    // The default (Settings): new rooms start with it, rooms that exist keep their own.
+    assert.equal((await t.post("/api/agent-choice", { id: "claude", model: "haiku", effort: "low" })).status, 200);
+    assert.equal((await t.state()).agents.find((a) => a.id === "claude").defaultChoice, "Haiku · Low");
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, "agents.json"), "utf8")).claude, { model: "haiku", effort: "low", label: "Haiku · Low" });
+    assert.equal(await label("general"), "Sonnet · High");
+    const { id } = await (await t.post("/api/rooms/create", { name: "Fresh" })).json();
+    assert.equal(await label(id), "Haiku · Low");
+    assert.deepEqual((await (await t.post("/api/models", { id: "claude", room: id })).json()).choice, { model: "haiku", effort: "low", label: "Haiku · Low" });
+    await t.post("/api/send", { room: id, text: "@Claude which model?" });
+    const f = await t.until((s) => s.messages.some((m) => m.from === "claude"), 8000, id);
+    assert.equal(f.messages.find((m) => m.from === "claude").text, "model=haiku effort=low");
+    // (and a room's pick is remembered after a restart, in its chat file)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(home, "rooms", "general", "chat.json"), "utf8")).choices.claude.label, "Sonnet · High");
+    // (back to the tool's own default, in one room)
+    await t.post("/api/agent-choice", { id: "claude", room: id });
+    assert.equal(await label(id), null);
   } finally {
     await t.stop();
   }

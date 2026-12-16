@@ -205,7 +205,8 @@ function drawAgents() {
     const who = el("div", "who");
     const here = statusHere(a);
     who.append(el("span", null, a.name), el("span", "state", `${a.maker} · ${STATUS[here] ?? here}`));
-    if (usable(a) && a.choice) who.append(el("span", "choice", a.choice));
+    const choice = room()?.choices?.[a.id];
+    if (usable(a) && choice) who.append(el("span", "choice", choice));
     if (usable(a) && a.reads) who.append(el("span", "reads", a.reads));
     li.append(avatar(a.name, a.color, BUSY.has(here) ? "thinking" : here), who);
     if (a.status === "soon") li.title = `${a.name} can join in a later version of CrossTalk`;
@@ -428,61 +429,92 @@ function drawUpdates() {
         }[u.status] ?? "";
 }
 const updates = (body) => call("/api/updates", body).catch((err) => alert(err.message));
-$("settings").onclick = () => $("settings-dialog").showModal();
 
 // ---------- each AI's model and effort ----------
+//
+// Clicking an AI on the left picks its model and effort in the room you're in; Settings has the defaults that each
+// new room starts with. Both use the same pair of lists (a "picker").
 
-let agentModels = [];
-let agentOpen = null;
 const option = (value, text) => Object.assign(el("option", null, text), { value });
 const EFFORTS = { none: "None", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra", persistent: "Persistent" };
+// (the top effort levels: they think the longest and use up a plan's usage faster)
+const HEAVY = new Set(["max", "ultra", "persistent"]);
+const effortText = (e) => (HEAVY.has(e) ? `${EFFORTS[e] ?? e}  (uses more usage)` : (EFFORTS[e] ?? e));
+const modelText = (m) => (m.credits ? `${m.name}  ($ needs usage credits)` : m.name);
 
-// (a model paid with usage credits: said in its name in the list, and spelled out under it when it's picked)
-function drawCredits() {
-  const m = agentModels.find((x) => x.id === $("agent-model").value);
-  const box = $("agent-credits");
-  box.hidden = !m?.credits;
-  box.replaceChildren();
-  if (m?.credits) box.append(el("strong", null, "Needs usage credits. "), `${m.credits.when} ${m.credits.buy}`);
+// A model list and an effort list, with the notes under them: a model paid with usage credits (where to buy them), and
+// an effort that uses more of the plan.
+function picker({ model, effort, credits, heavy, onChange = () => {} }) {
+  let models = [];
+  const chosen = () => models.find((x) => x.id === model.value);
+  function notes() {
+    const m = chosen();
+    credits.hidden = !m?.credits;
+    credits.replaceChildren();
+    if (m?.credits) credits.append(el("strong", null, "Needs usage credits. "), `${m.credits.when} ${m.credits.buy}`);
+    const e = effort.value || m?.def;
+    heavy.hidden = !HEAVY.has(e);
+    heavy.replaceChildren();
+    if (HEAVY.has(e)) heavy.append(el("strong", null, `${EFFORTS[e]} uses more usage. `), "It thinks the longest, so each answer takes longer and uses up your plan's limits faster than the lower levels.");
+  }
+  function efforts(keep) {
+    const m = chosen();
+    const list = m ? m.efforts : [...new Set(models.flatMap((x) => x.efforts))];
+    effort.replaceChildren(option("", m?.def ? `Default (${effortText(m.def)})` : "Default"), ...list.map((e) => option(e, effortText(e))));
+    effort.value = list.includes(keep) ? keep : "";
+    effort.disabled = !list.length;
+    notes();
+  }
+  model.onchange = () => {
+    efforts(effort.value);
+    onChange();
+  };
+  effort.onchange = () => {
+    notes();
+    onChange();
+  };
+  return {
+    loading() {
+      models = [];
+      model.replaceChildren(option("", "Default"));
+      effort.replaceChildren(option("", "Default"));
+      notes();
+    },
+    fill(agent, list, choice = {}) {
+      models = list;
+      const def = ["gemini", "grok"].includes(agent.id) ? `Default (${list[0]?.name ?? agent.name})` : "Default";
+      model.replaceChildren(option("", def), ...list.map((m) => option(m.id, modelText(m))));
+      model.value = list.some((m) => m.id === choice.model) ? choice.model : "";
+      efforts(choice.effort);
+    },
+    value: () => ({ model: model.value || null, effort: effort.value || null }),
+  };
 }
 
-function drawEfforts(keep) {
-  drawCredits();
-  const m = agentModels.find((x) => x.id === $("agent-model").value);
-  const efforts = m ? m.efforts : [...new Set(agentModels.flatMap((x) => x.efforts))];
-  const box = $("agent-effort");
-  box.replaceChildren(option("", m?.def ? `Default (${EFFORTS[m.def] ?? m.def})` : "Default"), ...efforts.map((e) => option(e, EFFORTS[e] ?? e)));
-  box.value = efforts.includes(keep) ? keep : "";
-  box.disabled = !efforts.length;
-}
+const roomPicker = picker({ model: $("agent-model"), effort: $("agent-effort"), credits: $("agent-credits"), heavy: $("agent-heavy") });
+let agentOpen = null;
+let agentRoom = null;
 
 async function openAgent(a) {
   agentOpen = a;
+  agentRoom = room().id;
   $("agent-title").textContent = `${a.name} (${a.maker})`;
-  $("agent-hint").textContent = ["gemini", "grok"].includes(a.id)
-    ? `Only ${a.name}'s own models are offered here, so ${a.name} in CrossTalk is always ${a.name}.`
-    : `Which model ${a.name} answers with in CrossTalk, and how hard it thinks.`;
+  $("agent-hint").textContent = `Which model ${a.name} answers with in this room (${room().name}), and how hard it thinks.${["gemini", "grok"].includes(a.id) ? ` Only ${a.name}'s own models are offered, so ${a.name} in CrossTalk is always ${a.name}.` : ""}`;
   $("agent-status").textContent = "Looking up the models…";
-  $("agent-model").replaceChildren(option("", "Default"));
-  $("agent-effort").replaceChildren(option("", "Default"));
+  roomPicker.loading();
   $("agent-save").disabled = true;
   $("agent-dialog").returnValue = ""; // (Esc closes it without saving)
   $("agent-dialog").showModal();
   try {
-    const { models, choice } = await call("/api/models", { id: a.id });
+    const { models, choice } = await call("/api/models", { id: a.id, room: agentRoom });
     if (agentOpen !== a) return;
-    agentModels = models;
-    const def = ["gemini", "grok"].includes(a.id) ? `Default (${models[0]?.name ?? a.name})` : "Default";
-    $("agent-model").replaceChildren(option("", def), ...models.map((m) => option(m.id, m.credits ? `${m.name}  ($ needs usage credits)` : m.name)));
-    $("agent-model").value = models.some((m) => m.id === choice.model) ? choice.model : "";
-    drawEfforts(choice.effort);
-    $("agent-status").textContent = "It applies from the next message.";
+    roomPicker.fill(a, models, choice);
+    $("agent-status").textContent = "It applies from the next message. New rooms start with the models in Settings.";
     $("agent-save").disabled = false;
   } catch (err) {
     $("agent-status").textContent = `Couldn't look up ${a.name}'s models: ${err.message}`;
   }
 }
-$("agent-model").onchange = () => drawEfforts($("agent-effort").value);
 $("agent-mention").onclick = () => {
   $("agent-dialog").close();
   if (agentOpen) mention(agentOpen.name);
@@ -491,11 +523,53 @@ $("agent-dialog").addEventListener("close", async () => {
   const a = agentOpen;
   if ($("agent-dialog").returnValue !== "save" || !a) return;
   try {
-    await call("/api/agent-choice", { id: a.id, model: $("agent-model").value || null, effort: $("agent-effort").value || null });
+    await call("/api/agent-choice", { id: a.id, room: agentRoom, ...roomPicker.value() });
   } catch (err) {
     alert(`Couldn't save ${a.name}'s model: ${err.message}`);
   }
 });
+
+// Settings: the models each new room starts with, saved as soon as they're changed.
+async function drawDefaultModels() {
+  const box = $("default-models");
+  box.replaceChildren();
+  const ready = state.agents.filter(usable);
+  if (!ready.length) return box.append(el("p", "hint", "Connect an AI first (on the left)."));
+  await Promise.all(ready.map(async (a) => {
+    const row = el("div", "default-model");
+    const model = el("select");
+    const effort = el("select");
+    const credits = el("span", "credits");
+    const heavy = el("span", "credits");
+    const saved = el("span", "hint");
+    model.setAttribute("aria-label", `${a.name}'s model for new rooms`);
+    effort.setAttribute("aria-label", `${a.name}'s effort for new rooms`);
+    row.append(el("span", "default-name", a.name), model, effort);
+    box.append(row, credits, heavy, saved);
+    const p = picker({ model, effort, credits, heavy, onChange: async () => {
+      saved.textContent = "";
+      try {
+        await call("/api/agent-choice", { id: a.id, ...p.value() });
+        saved.textContent = `Saved: new rooms start ${a.name} on ${model.selectedOptions[0].textContent.replace(/\s+\(.*\)$/, "")}, ${effort.selectedOptions[0].textContent.replace(/\s+\(.*\)$/, "").toLowerCase()} effort.`;
+      } catch (err) {
+        saved.textContent = `Couldn't save: ${err.message}`;
+      }
+    } });
+    p.loading();
+    try {
+      const { models, choice } = await call("/api/models", { id: a.id });
+      p.fill(a, models, choice);
+    } catch (err) {
+      saved.textContent = `Couldn't look up ${a.name}'s models: ${err.message}`;
+    }
+  }));
+}
+$("settings").onclick = () => {
+  $("settings-dialog").showModal();
+  drawDefaultModels();
+  drawMics();
+};
+
 $("auto-update").onchange = (e) => updates({ action: "auto", on: e.target.checked });
 $("check-now").onclick = () => updates({ action: "check" });
 $("update-restart").onclick = () => updates({ action: "install" });
@@ -700,14 +774,110 @@ function drawVoice() {
 }
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
+// ---------- which microphone ----------
+//
+// Picked in Settings or with the arrow next to the mic button, and remembered on this PC. "" is Windows' default
+// microphone. If the picked one is unplugged, dictation uses the default and says so.
+
+const MIC_KEY = "crosstalk-mic";
+const micChoice = () => localStorage.getItem(MIC_KEY) ?? "";
+// (until the mic has been allowed once, the browser hides the microphones' names and ids: then there's nothing to
+// pick from, only a way to allow it)
+let micsHidden = false;
+async function microphones() {
+  try {
+    const all = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audioinput");
+    micsHidden = all.some((d) => !d.deviceId || !d.label);
+    return all.filter((d) => d.deviceId && d.deviceId !== "default" && d.deviceId !== "communications");
+  } catch {
+    return [];
+  }
+}
+async function showMics() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream.getTracks().forEach((t) => t.stop());
+  } catch {
+    showError("CrossTalk can't use the microphone. Allow it for this page (the icon in the address bar), and check Windows' microphone privacy settings.");
+  }
+  drawMics();
+}
+const micName = (d, i) => d.label || `Microphone ${i + 1}`;
+function pickMic(id) {
+  if (id) localStorage.setItem(MIC_KEY, id);
+  else localStorage.removeItem(MIC_KEY);
+  drawMics();
+}
+async function drawMics() {
+  const mics = await microphones();
+  const now = micChoice();
+  const gone = now && !mics.some((d) => d.deviceId === now);
+  // Settings
+  const box = $("mic-source");
+  box.replaceChildren(option("", "Windows' default microphone"), ...mics.map((d, i) => option(d.deviceId, micName(d, i))));
+  if (gone) box.append(option(now, "The microphone you picked (not plugged in)"));
+  box.value = now;
+  $("mic-hint").textContent = micsHidden
+    ? "To see your microphones here, allow CrossTalk to use the microphone: use dictation once, or pick \"Show my microphones\" from the arrow next to the mic button."
+    : "Used for dictation (the mic button). You can also switch with the small arrow next to it.";
+  // the menu next to the mic button
+  const menu = $("mic-menu");
+  menu.replaceChildren(el("div", "menu-title", "Microphone"));
+  for (const [id, name] of [["", "Windows' default"], ...mics.map((d, i) => [d.deviceId, micName(d, i)])]) {
+    const b = el("button", id === now ? "picked" : null, `${id === now ? "✓ " : ""}${name}`);
+    b.type = "button";
+    b.setAttribute("role", "menuitemradio");
+    b.setAttribute("aria-checked", String(id === now));
+    b.onclick = () => {
+      menu.hidden = true;
+      pickMic(id);
+    };
+    menu.append(b);
+  }
+  if (micsHidden) {
+    const b = el("button", null, "Show my microphones…");
+    b.type = "button";
+    b.setAttribute("role", "menuitem");
+    b.onclick = () => {
+      menu.hidden = true;
+      showMics();
+    };
+    menu.append(b);
+  }
+  $("mic-more").title = `Choose the microphone (now: ${now ? (mics.find((d) => d.deviceId === now)?.label || (gone ? "not plugged in, using the default" : "picked")) : "Windows' default"})`;
+}
+$("mic-source").onchange = (e) => pickMic(e.target.value);
+$("mic-more").onclick = async (e) => {
+  e.stopPropagation();
+  const menu = $("mic-menu");
+  if (!menu.hidden) return (menu.hidden = true);
+  await drawMics();
+  menu.hidden = false;
+};
+document.addEventListener("click", (e) => {
+  if (!e.target.closest?.(".mic-group")) $("mic-menu").hidden = true;
+});
+navigator.mediaDevices?.addEventListener?.("devicechange", () => drawMics());
+
 async function startRecording() {
   $("error").hidden = true;
+  $("mic-menu").hidden = true;
+  const sound = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  const want = micChoice();
   let stream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-  } catch {
-    return showError("CrossTalk can't use the microphone. Allow it for this page (the icon in the address bar), and check Windows' microphone privacy settings.");
+    stream = await navigator.mediaDevices.getUserMedia({ audio: want ? { ...sound, deviceId: { exact: want } } : sound });
+  } catch (err) {
+    // (the picked microphone is unplugged or gone: the default one instead, with a word about it)
+    if (want && (err.name === "OverconstrainedError" || err.name === "NotFoundError" || err.name === "NotReadableError")) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: sound });
+        showError("The microphone you picked isn't available, so dictation is using Windows' default one. Pick another with the arrow next to the mic.");
+      } catch {}
+    }
+    if (!stream) return showError("CrossTalk can't use the microphone. Allow it for this page (the icon in the address bar), and check Windows' microphone privacy settings.");
   }
+  drawMics(); // (now that the mic has been used, the microphones have their names)
   // (the browser turns the mic's sound into the 16 kHz Whisper listens at)
   const context = new AudioContext({ sampleRate: 16000 });
   await context.audioWorklet.addModule("/mic-worklet.js");
