@@ -3,9 +3,10 @@
 // only one can run at a time.
 //
 // The window only ever shows CrossTalk's own page. Links leave for the browser, the microphone is allowed for
-// CrossTalk's page only (for dictation), and every other permission is refused.
+// CrossTalk's page only (for dictation), notifications too (usage alerts), and every other permission is refused.
 
 import { app, BrowserWindow, dialog, Menu, session, shell } from "electron";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createApp } from "../src/app.mjs";
@@ -18,6 +19,39 @@ const PORT = Number(process.env.CROSSTALK_PORT) || 4777;
 // (a test copy run from the project folder can keep its own app data, so it runs next to the installed app)
 if (process.env.CROSSTALK_USER_DATA) app.setPath("userData", process.env.CROSSTALK_USER_DATA);
 if (!app.requestSingleInstanceLock()) app.quit(); // (opening it again brings the open window forward instead)
+
+// Start-up settings (~/.crosstalk/desktop.json): start with Windows (on unless turned off) and, when Windows starts
+// it, start minimized (off). Otherwise the window opens maximized.
+const desktopFile = path.join(home, "desktop.json");
+const AT_LOGIN = "--at-login";
+function loadDesktop() {
+  try {
+    return { startWithWindows: true, startMinimized: false, ...JSON.parse(fs.readFileSync(desktopFile, "utf8")) };
+  } catch {
+    return { startWithWindows: true, startMinimized: false, firstRun: true };
+  }
+}
+let desktopSettings = loadDesktop();
+function saveDesktop() {
+  fs.mkdirSync(home, { recursive: true });
+  const { firstRun, ...keep } = desktopSettings;
+  fs.writeFileSync(desktopFile, JSON.stringify(keep, null, 1));
+}
+// (only the installed app signs itself up to start with Windows: a copy run from the project folder would sign up
+// Electron itself, and a test copy with its own app data would take the installed app's place)
+function applyLoginItem() {
+  if (!app.isPackaged || process.env.CROSSTALK_USER_DATA) return;
+  app.setLoginItemSettings({ openAtLogin: Boolean(desktopSettings.startWithWindows), args: [AT_LOGIN] });
+}
+const desktop = {
+  state: () => ({ startWithWindows: Boolean(desktopSettings.startWithWindows), startMinimized: Boolean(desktopSettings.startMinimized), installed: app.isPackaged && !process.env.CROSSTALK_USER_DATA }),
+  set(change) {
+    if (typeof change.startWithWindows === "boolean") desktopSettings.startWithWindows = change.startWithWindows;
+    if (typeof change.startMinimized === "boolean") desktopSettings.startMinimized = change.startMinimized;
+    saveDesktop();
+    applyLoginItem();
+  },
+};
 
 let win = null;
 let crosstalk = null;
@@ -37,10 +71,15 @@ async function start() {
   Menu.setApplicationMenu(null);
   const updates = createUpdates({ home, onChange: () => crosstalk?.refresh() });
   const agents = await detectAgents();
+  if (desktopSettings.firstRun) {
+    saveDesktop();
+    applyLoginItem(); // (on by default: the first time the app runs, it signs up to start with Windows)
+  }
   crosstalk = createApp({
     home,
     agents,
     updates,
+    desktop,
     version: app.getVersion(),
     // (the PC's own folder picker, in front of CrossTalk's window)
     pickFolder: async () => {
@@ -71,8 +110,9 @@ async function start() {
       return false;
     }
   };
-  ses.setPermissionRequestHandler((wc, permission, done, details) => done(permission === "media" && ours(details.requestingUrl) && !details.mediaTypes?.includes("video")));
-  ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => permission === "media" && details?.mediaType !== "video" && ours(requestingOrigin));
+  // (the microphone, for dictation, and notifications, for usage alerts; never the camera or anything else)
+  ses.setPermissionRequestHandler((wc, permission, done, details) => done(ours(details.requestingUrl) && (permission === "notifications" || (permission === "media" && !details.mediaTypes?.includes("video")))));
+  ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => ours(requestingOrigin) && (permission === "notifications" || (permission === "media" && details?.mediaType !== "video")));
 
   win = new BrowserWindow({
     width: 1280,
@@ -84,7 +124,13 @@ async function start() {
     show: false,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  win.once("ready-to-show", () => win.show());
+  if (process.platform === "win32") app.setAppUserModelId("app.crosstalk.desktop"); // (the installer's app id: so its notifications say CrossTalk)
+  // (maximized, unless Windows started it and it's set to start minimized)
+  const minimized = process.argv.includes(AT_LOGIN) && desktopSettings.startMinimized;
+  win.once("ready-to-show", () => {
+    if (minimized) win.showInactive(), win.minimize();
+    else win.maximize(), win.show();
+  });
   // Pictures and files from the chat (and any other link) open in the browser; the window stays on CrossTalk.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);

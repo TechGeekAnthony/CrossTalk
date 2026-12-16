@@ -135,6 +135,13 @@ function drawMessages() {
     const name = el("span", "name", a.name);
     if (m.from !== "owner") name.style.color = a.color;
     meta.append(name, el("span", "time", time(m.at)));
+    if (m.from !== "owner" && m.text) {
+      const say = el("button", `speak${speaking === m.id ? " on" : ""}`, speaking === m.id ? "■" : "🔊");
+      say.type = "button";
+      say.title = speaking === m.id ? "Stop reading" : "Read this aloud";
+      say.onclick = () => (speaking === m.id ? stopSpeaking() : speak([{ id: m.id, text: m.text }]));
+      meta.append(say);
+    }
     body.append(meta);
     if (m.text) body.append(richText(m.text));
     if (m.attachments?.length) body.append(attachmentsView(m.attachments));
@@ -202,10 +209,14 @@ function drawAgents() {
   const list = $("agents");
   list.replaceChildren();
   for (const a of state.agents) {
-    const li = el("li", `agent${usable(a) ? "" : " dim"}`);
+    const muted = room().muted?.includes(a.id);
+    const li = el("li", `agent${usable(a) ? "" : " dim"}${muted && usable(a) ? " muted" : ""}`);
     const who = el("div", "who");
     const here = statusHere(a);
     who.append(el("span", null, a.name), el("span", "state", `${a.maker} · ${STATUS[here] ?? here}`));
+    if (usable(a) && !muted && room().quiet?.includes(a.id)) who.append(el("span", "only-at", "Answers only when @mentioned"));
+    const high = usable(a) && highest(a.id);
+    if (high && high.used >= state.settings.alerts.at) who.append(el("span", "limit-warn", `⚠ ${high.used}% of its ${high.name} limit used`));
     const choice = room()?.choices?.[a.id];
     if (usable(a) && choice) who.append(el("span", "choice", choice));
     let compact = null;
@@ -250,7 +261,7 @@ function drawAgents() {
   }
   const chips = $("chips");
   chips.replaceChildren();
-  for (const a of state.agents.filter(usable)) {
+  for (const a of state.agents.filter((a) => usable(a) && !room().muted?.includes(a.id))) {
     const c = el("button", "chip", `@${a.name}`);
     c.type = "button";
     c.onclick = () => mention(a.name);
@@ -337,7 +348,11 @@ function draw() {
   drawMessages();
   drawVoice();
   drawUpdates();
+  drawRulesButton();
   if (!$("files-panel").hidden) loadFiles();
+  if ($("settings-dialog").open) drawSettingsLive();
+  checkAlerts();
+  readNew();
 }
 
 // ---------- the 3D viewer ----------
@@ -456,6 +471,7 @@ function showInChat(f) {
 $("files-button").onclick = () => {
   const panel = $("files-panel");
   panel.hidden = !panel.hidden;
+  if (!panel.hidden) $("search-panel").hidden = true;
   $("files-button").classList.toggle("on", !panel.hidden);
   if (!panel.hidden) loadFiles();
 };
@@ -592,6 +608,9 @@ async function openAgent(a) {
   $("agent-usage").hidden = !room().usage?.[a.id]?.runs;
   $("agent-usage-text").textContent = usageText(a);
   $("agent-compact").hidden = !room().compactable?.includes(a.id);
+  $("agent-open").checked = !room().quiet?.includes(a.id);
+  $("agent-muted").checked = Boolean(room().muted?.includes(a.id));
+  $("agent-open").disabled = $("agent-muted").checked;
   roomPicker.loading();
   $("agent-save").disabled = true;
   $("agent-dialog").returnValue = ""; // (Esc closes it without saving)
@@ -606,6 +625,11 @@ async function openAgent(a) {
     $("agent-status").textContent = `Couldn't look up ${a.name}'s models: ${err.message}`;
   }
 }
+$("agent-open").onchange = (e) => call("/api/room-agent", { room: agentRoom, id: agentOpen.id, quiet: !e.target.checked }).catch((err) => alert(err.message));
+$("agent-muted").onchange = (e) => {
+  $("agent-open").disabled = e.target.checked;
+  call("/api/room-agent", { room: agentRoom, id: agentOpen.id, muted: e.target.checked }).catch((err) => alert(err.message));
+};
 $("agent-compact").onclick = () => {
   $("agent-dialog").close();
   if (agentOpen) compactNow(agentOpen.id);
@@ -678,11 +702,19 @@ function showSettingsTab(name) {
   for (const p of document.querySelectorAll(".settings-pane")) p.hidden = p.dataset.pane !== name;
 }
 for (const t of document.querySelectorAll(".settings-tabs [data-tab]")) t.onclick = () => showSettingsTab(t.dataset.tab);
-$("settings").onclick = () => {
-  $("settings-dialog").showModal();
+$("settings").onclick = () => openSettings();
+function openSettings(tab) {
+  if (tab) showSettingsTab(tab);
+  if (!$("settings-dialog").open) $("settings-dialog").showModal();
   drawDefaultModels();
+  drawDefaultOpen();
+  drawRules();
   drawMics();
-};
+  drawLanguages();
+  drawVoices();
+  drawLook();
+  drawSettingsLive();
+}
 
 $("auto-update").onchange = (e) => updates({ action: "auto", on: e.target.checked });
 $("check-now").onclick = () => updates({ action: "check" });
@@ -949,6 +981,35 @@ async function drawMics() {
     };
     menu.append(b);
   }
+  menu.append(el("div", "menu-sep"), el("div", "menu-title", "Language you speak"));
+  const lang = dictationLang();
+  for (const code of [...new Set([lang, "en", "es"])]) {
+    const b = el("button", code === lang ? "picked" : null, `${code === lang ? "✓ " : ""}${langName(code)}`);
+    b.type = "button";
+    b.setAttribute("role", "menuitemradio");
+    b.setAttribute("aria-checked", String(code === lang));
+    b.onclick = () => {
+      menu.hidden = true;
+      setDictationLang(code);
+    };
+    menu.append(b);
+  }
+  const more = el("button", null, "More languages…");
+  more.type = "button";
+  more.onclick = () => {
+    menu.hidden = true;
+    openSettings("voice");
+  };
+  menu.append(more, el("div", "menu-sep"));
+  const auto = el("button", speakAuto() ? "picked" : null, `${speakAuto() ? "✓ " : ""}Read answers aloud`);
+  auto.type = "button";
+  auto.setAttribute("role", "menuitemcheckbox");
+  auto.setAttribute("aria-checked", String(speakAuto()));
+  auto.onclick = () => {
+    menu.hidden = true;
+    setSpeakAuto(!speakAuto());
+  };
+  menu.append(auto);
   if (micsHidden) {
     const b = el("button", null, "Show my microphones…");
     b.type = "button";
@@ -959,7 +1020,7 @@ async function drawMics() {
     };
     menu.append(b);
   }
-  $("mic-more").title = `Choose the microphone (now: ${now ? (mics.find((d) => d.deviceId === now)?.label || (gone ? "not plugged in, using the default" : "picked")) : "Windows' default"})`;
+  $("mic-more").title = `Microphone, language and reading aloud (now: ${now ? (mics.find((d) => d.deviceId === now)?.label || (gone ? "not plugged in, using the default" : "picked")) : "Windows' default mic"}, ${langName(dictationLang())})`;
 }
 $("mic-source").onchange = (e) => pickMic(e.target.value);
 $("mic-show").onclick = () => showMics();
@@ -1028,7 +1089,7 @@ async function stopRecording(keep) {
   hearingNow = true;
   drawVoice();
   try {
-    const lang = (navigator.language || "en").slice(0, 2).toLowerCase();
+    const lang = dictationLang();
     const res = await fetch(`/api/transcribe?lang=${encodeURIComponent(lang)}`, { method: "POST", headers: { "X-Crosstalk-Secret": secret, "Content-Type": "application/octet-stream" }, body: samples.buffer });
     if (!res.ok) throw new Error(await res.text());
     const { text: heard } = await res.json();
@@ -1188,6 +1249,513 @@ $("delete-room").onclick = () => {
   const ok = confirm(`Delete the room "${r.name}" and its chat history in CrossTalk?${r.folder ? `\n\nThe project folder itself (${r.folder}) isn't touched${r.claudeFrom ? ", and neither is your original Claude Code conversation" : ""}.` : ""}\n\nThis can't be undone.`);
   if (ok) call("/api/rooms/delete", { room: r.id }).catch((err) => alert(err.message));
 };
+
+
+// ---------- plan limits and usage alerts ----------
+//
+// The server reads how much of each AI's plan is used (from each AI's own app) after it answers. Past the level set
+// in Settings → Usage, CrossTalk says so once per limit, until that limit resets: a note here and a Windows one.
+
+const LIMIT_NAMES = { "5-hour": "5-hour", Week: "weekly" };
+const limitName = (w) => LIMIT_NAMES[w.name] ?? w.name;
+// (the fullest of an AI's limits right now)
+function highest(id) {
+  const ws = state.limits?.[id]?.windows ?? [];
+  const top = ws.reduce((a, b) => (b.used > (a?.used ?? -1) ? b : a), null);
+  return top && { used: top.used, name: limitName(top) };
+}
+const resetText = (r) => {
+  if (r == null) return "";
+  if (typeof r === "string") return `resets ${r}`;
+  const d = new Date(r);
+  const soon = d - Date.now() < 24 * 3600_000;
+  return `resets ${soon ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : d.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
+};
+
+const ALERTED = "crosstalk-alerted";
+function checkAlerts() {
+  const a = state.settings?.alerts;
+  if (!a?.on) return;
+  const done = JSON.parse(localStorage.getItem(ALERTED) || "{}");
+  let changed = false;
+  for (const [id, info] of Object.entries(state.limits ?? {})) {
+    for (const w of info.windows ?? []) {
+      if (w.used < a.at) continue;
+      // (once per limit until it resets: the reset time, to the nearest 10 minutes, tells one window from the next)
+      const when = typeof w.resets === "number" ? Math.round(w.resets / 600_000) : (w.resets ?? "");
+      const key = `${id}|${w.name}|${when}|${a.at}`;
+      if (done[key]) continue;
+      done[key] = Date.now();
+      changed = true;
+      const name = agentById(id)?.name ?? id;
+      const message = `${name} has used ${w.used}% of its ${limitName(w)} limit${w.resets != null ? ` (${resetText(w.resets)})` : ""}.`;
+      toast(message);
+      try {
+        if (window.Notification?.permission === "granted") new Notification("CrossTalk: usage alert", { body: message, icon: "/icon.png", tag: key });
+      } catch {}
+    }
+  }
+  if (changed) {
+    for (const [k, t] of Object.entries(done)) if (Date.now() - t > 9 * 24 * 3600_000) delete done[k];
+    localStorage.setItem(ALERTED, JSON.stringify(done));
+  }
+}
+function toast(message) {
+  const t = el("div", "toast");
+  t.append(el("span", null, "⚠"), el("span", null, message));
+  const x = el("button", null, "×");
+  x.type = "button";
+  x.title = "Close";
+  x.onclick = () => t.remove();
+  t.append(x);
+  $("toasts").append(t);
+}
+const askToNotify = () => {
+  if (window.Notification && Notification.permission === "default") Notification.requestPermission().catch(() => {});
+};
+
+function drawLimits() {
+  const box = $("limits");
+  box.replaceChildren();
+  const at = state.settings.alerts.at;
+  const ready = state.agents.filter(usable);
+  if (!ready.length) return box.append(el("p", "hint", "Connect an AI first (on the left)."));
+  for (const a of ready) {
+    const info = state.limits?.[a.id];
+    const card = el("div", "limit-card");
+    card.append(avatar(a.name, a.color), el("span", "limit-name", `${a.name}  ·  ${a.maker}`));
+    if (info?.windows?.length) {
+      for (const w of info.windows) {
+        const row = el("div", "limit-row");
+        const bar = el("span", `bar${w.used >= at ? " full" : w.used >= at * 0.75 ? " half" : ""}`);
+        const fill = el("span");
+        fill.style.width = `${Math.max(1, w.used)}%`;
+        bar.append(fill);
+        row.append(el("span", null, w.name === "Week" ? "Week" : w.name), bar, el("span", "pct", `${w.used}%`));
+        row.title = `${w.used}% of ${a.name}'s ${limitName(w)} limit used${w.resets != null ? `; ${resetText(w.resets)}` : ""}`;
+        card.append(row);
+      }
+      const resets = info.windows.map((w) => w.resets != null && `${w.name === "Week" ? "Week" : w.name}: ${resetText(w.resets)}`).filter(Boolean).join(" · ");
+      card.append(el("span", "limit-reset", `${resets}${resets ? " · " : ""}checked ${time(info.at)}`));
+    } else {
+      card.append(el("span", "limit-none", info?.unavailable ?? info?.error ?? "Not checked yet: it's checked after this AI answers, or click Check now."));
+    }
+    box.append(card);
+  }
+}
+$("limits-check").onclick = async () => {
+  $("limits-check").disabled = true;
+  $("limits-status").textContent = "Checking…";
+  try {
+    await call("/api/limits", {});
+    $("limits-status").textContent = "";
+  } catch (err) {
+    $("limits-status").textContent = err.message;
+  } finally {
+    $("limits-check").disabled = false;
+  }
+};
+const settings = (change) => call("/api/settings", change);
+$("alerts-at").replaceChildren(...[50, 60, 70, 75, 80, 85, 90, 95].map((n) => option(String(n), `${n}%`)));
+$("alerts-on").onchange = (e) => {
+  if (e.target.checked) askToNotify();
+  settings({ alerts: { on: e.target.checked } }).catch((err) => alert(err.message));
+};
+$("alerts-at").onchange = (e) => settings({ alerts: { at: Number(e.target.value) } }).catch((err) => alert(err.message));
+
+// (the parts of Settings that follow the live state: drawn whenever it changes while Settings is open)
+function drawSettingsLive() {
+  drawLimits();
+  $("alerts-on").checked = state.settings.alerts.on;
+  $("alerts-at").value = String(state.settings.alerts.at);
+  $("alerts-at").disabled = !state.settings.alerts.on;
+  if (document.activeElement !== $("keep-days")) $("keep-days").value = String(state.settings.keepDays);
+  const d = state.desktop;
+  $("start-windows").checked = Boolean(d?.startWithWindows);
+  $("start-min").checked = Boolean(d?.startMinimized);
+  $("start-windows").disabled = !d?.installed;
+  $("start-min").disabled = !d?.installed || !d?.startWithWindows;
+  $("start-hint").textContent = !d
+    ? "These come with the installed CrossTalk app (this copy was started with npm start)."
+    : !d.installed
+      ? "Only the installed CrossTalk app can start with Windows (this is a test copy)."
+      : "Minimized only when Windows starts it. Opening CrossTalk yourself always opens it full size.";
+}
+
+// ---------- who answers messages without an @ (the default for new rooms) ----------
+
+function drawDefaultOpen() {
+  const box = $("default-open");
+  box.replaceChildren();
+  for (const a of state.agents.filter(usable)) {
+    const label = el("label", "toggle");
+    const box1 = el("input");
+    box1.type = "checkbox";
+    box1.checked = !state.settings.quiet.includes(a.id);
+    box1.onchange = () => {
+      const quiet = new Set(state.settings.quiet);
+      if (box1.checked) quiet.delete(a.id);
+      else quiet.add(a.id);
+      settings({ quiet: [...quiet] }).catch((err) => alert(err.message));
+    };
+    label.append(box1, a.name);
+    box.append(label);
+  }
+}
+
+// ---------- custom instructions ----------
+//
+// For every AI and for each one (Settings), and for each room (the Instructions button). Saved as you type.
+
+let rulesTimer = null;
+function saveRulesSoon(who, value) {
+  $("rules-saved").textContent = "Saving…";
+  clearTimeout(rulesTimer?.[who]);
+  rulesTimer = { ...(rulesTimer ?? {}), [who]: setTimeout(async () => {
+    try {
+      await settings({ instructions: { [who]: value } });
+      $("rules-saved").textContent = "Saved ✓";
+    } catch (err) {
+      $("rules-saved").textContent = `Couldn't save: ${err.message}`;
+    }
+  }, 500) };
+}
+function drawRules() {
+  const all = $("rules-all");
+  all.value = state.settings.instructions.all ?? "";
+  all.oninput = () => saveRulesSoon("all", all.value);
+  const box = $("rules-each");
+  box.replaceChildren();
+  const examples = { claude: "For example: You're the reviewer. Point out problems in the others' plans.", codex: "For example: You write the plan, step by step.", gemini: "For example: Look for other ways to do it.", grok: "For example: Keep it short and to the point." };
+  for (const a of state.agents.filter(usable)) {
+    const f = el("label", "field");
+    const t = el("textarea", "rules");
+    t.rows = 2;
+    t.maxLength = 4000;
+    t.placeholder = examples[a.id] ?? "For example: …";
+    t.value = state.settings.instructions[a.id] ?? "";
+    t.oninput = () => saveRulesSoon(a.id, t.value);
+    f.append(`For ${a.name} only`, t);
+    box.append(f);
+  }
+  $("rules-saved").textContent = "";
+}
+let rulesRoom = null;
+$("room-rules").onclick = () => {
+  rulesRoom = room().id;
+  $("rules-room").textContent = room().name;
+  $("rules-text").value = room().instructions ?? "";
+  $("rules-dialog").returnValue = "";
+  $("rules-dialog").showModal();
+  $("rules-text").focus();
+};
+$("rules-dialog").addEventListener("close", () => {
+  if ($("rules-dialog").returnValue !== "save") return;
+  call("/api/room-instructions", { room: rulesRoom, text: $("rules-text").value }).catch((err) => alert(`Couldn't save the instructions: ${err.message}`));
+});
+function drawRulesButton() {
+  const has = Boolean(room().instructions?.trim());
+  $("room-rules").classList.toggle("on", has);
+  $("room-rules").textContent = has ? "Instructions ✓" : "Instructions";
+}
+
+// ---------- search across every room ----------
+
+let searchTimer = null;
+let searchSeq = 0;
+const search = $("search");
+search.addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(runSearch, 250);
+});
+search.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    search.value = "";
+    $("search-panel").hidden = true;
+    text.focus();
+  } else if (e.key === "Enter") {
+    clearTimeout(searchTimer);
+    runSearch();
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K" || ((e.key === "f" || e.key === "F") && e.shiftKey))) {
+    e.preventDefault();
+    search.focus();
+    search.select();
+  }
+});
+async function runSearch() {
+  const q = search.value.trim();
+  const panel = $("search-panel");
+  if (!q) return (panel.hidden = true);
+  const seq = ++searchSeq;
+  let results;
+  try {
+    ({ results } = await call("/api/search", { q }));
+  } catch (err) {
+    results = [];
+    $("search-count").textContent = err.message;
+  }
+  if (seq !== searchSeq) return;
+  $("files-panel").hidden = true;
+  $("files-button").classList.remove("on");
+  panel.hidden = false;
+  $("search-count").textContent = `${results.length}${results.length === 200 ? "+" : ""} ${results.length === 1 ? "message" : "messages"}`;
+  const list = $("search-list");
+  list.replaceChildren();
+  if (!results.length) list.append(el("p", "files-empty", "No messages with those words."));
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  for (const r of results) {
+    const hit = el("button", "hit");
+    hit.type = "button";
+    const meta = el("div", "hit-meta");
+    const who = r.from === "owner" ? "You" : r.from === "system" ? "CrossTalk" : agentById(r.from)?.name ?? r.from;
+    meta.append(el("strong", null, who), el("span", null, `in ${r.roomName}`), el("span", null, `· ${new Date(r.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`));
+    hit.append(meta, highlight(r.text, words));
+    hit.onclick = () => (r.recent ? showInChat({ room: r.room, message: r.id }) : alert("That message is too far back to show in the chat; the search shows the part with your words."));
+    list.append(hit);
+  }
+}
+// (the words searched for, marked: as text, never HTML)
+function highlight(textValue, words) {
+  const box = el("div", "hit-text");
+  const re = new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
+  for (const part of textValue.split(re)) {
+    if (!part) continue;
+    box.append(words.includes(part.toLowerCase()) ? el("mark", null, part) : document.createTextNode(part));
+  }
+  return box;
+}
+$("search-close").onclick = () => {
+  $("search-panel").hidden = true;
+  search.value = "";
+};
+
+// ---------- reading answers aloud (Windows' own voices, on this PC) ----------
+
+const speakAuto = () => localStorage.getItem("crosstalk-speak") === "on";
+function setSpeakAuto(on) {
+  if (on) localStorage.setItem("crosstalk-speak", "on");
+  else localStorage.removeItem("crosstalk-speak");
+  if (!on) stopSpeaking();
+  $("speak-auto").checked = on;
+  drawMics();
+}
+let speaking = null; // (the message being read)
+let speakQueue = [];
+const localVoices = () => (window.speechSynthesis?.getVoices() ?? []).filter((v) => v.localService);
+function pickVoice() {
+  const voices = localVoices();
+  const want = localStorage.getItem("crosstalk-voice");
+  return voices.find((v) => v.voiceURI === want) ?? voices.find((v) => v.lang?.toLowerCase().startsWith(dictationLang())) ?? voices.find((v) => v.default) ?? voices[0] ?? null;
+}
+// (what's worth hearing: code and links are named, not read out)
+const sayable = (s) =>
+  s
+    .replace(/```[\s\S]*?(```|$)/g, " (code) ")
+    .replace(/`([^`\n]+)`/g, "$1")
+    .replace(/https?:\/\/\S+/g, " (a link) ")
+    .replace(/[*_#>|]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+// (long answers in pieces of a sentence or so: some voices stop partway through a very long one)
+function pieces(s) {
+  const out = [];
+  for (const sentence of s.match(/[^.!?¡¿]+[.!?]*\s*/g) ?? [s]) {
+    if (out.length && (out.at(-1) + sentence).length < 220) out[out.length - 1] += sentence;
+    else out.push(sentence);
+  }
+  return out.filter((x) => x.trim());
+}
+function speak(items, withNames = false) {
+  if (!window.speechSynthesis) return showError("This window can't read aloud.");
+  if (!withNames) stopSpeaking();
+  speakQueue.push(...items);
+  if (!speaking) nextSpeech();
+}
+function nextSpeech() {
+  const item = speakQueue.shift();
+  if (!item) {
+    speaking = null;
+    drawMessages();
+    return;
+  }
+  speaking = item.id;
+  drawMessages();
+  const voice = pickVoice();
+  const rate = Number(localStorage.getItem("crosstalk-rate") || "1");
+  const parts = pieces(`${item.who ? `${item.who}: ` : ""}${sayable(item.text)}`);
+  parts.forEach((p, i) => {
+    const u = new SpeechSynthesisUtterance(p);
+    if (voice) (u.voice = voice), (u.lang = voice.lang);
+    u.rate = rate;
+    if (i === parts.length - 1) u.onend = u.onerror = () => speaking === item.id && nextSpeech();
+    speechSynthesis.speak(u);
+  });
+  if (!parts.length) nextSpeech();
+}
+function stopSpeaking() {
+  speakQueue = [];
+  const was = speaking;
+  speaking = null;
+  window.speechSynthesis?.cancel();
+  if (was) drawMessages();
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && speaking && !rec) stopSpeaking();
+});
+// New answers in the room on screen, read when "Read each new answer aloud" is on. (Only ones that arrive while
+// CrossTalk is open: never the whole history when it opens or when you switch rooms.)
+const heard = {};
+function readNew() {
+  const r = room();
+  const last = r.messages.at(-1)?.id ?? null;
+  if (!(r.id in heard)) return void (heard[r.id] = last);
+  const i = r.messages.findIndex((m) => m.id === heard[r.id]);
+  const fresh = i < 0 && heard[r.id] ? [] : r.messages.slice(i + 1);
+  heard[r.id] = last;
+  if (!speakAuto()) return;
+  const answers = fresh.filter((m) => m.from !== "owner" && m.from !== "system" && m.text);
+  if (answers.length) speak(answers.map((m) => ({ id: m.id, text: m.text, who: agentById(m.from)?.name })), true);
+}
+function drawVoices() {
+  const box = $("speak-voice");
+  const voices = localVoices();
+  const now = pickVoice();
+  box.replaceChildren(...voices.map((v) => option(v.voiceURI, `${v.name.replace(/^Microsoft\s+/, "").replace(/\s+-\s+/, " · ")}`)));
+  if (!voices.length) box.append(option("", "No voices found on this PC"));
+  box.value = now?.voiceURI ?? "";
+  $("speak-rate").replaceChildren(...[0.8, 0.9, 1, 1.15, 1.3, 1.5, 1.75].map((r) => option(String(r), r === 1 ? "Normal" : `${r}×`)));
+  $("speak-rate").value = localStorage.getItem("crosstalk-rate") || "1";
+  $("speak-auto").checked = speakAuto();
+  // (no Windows voice for the language you speak: say how to add one)
+  const lang = dictationLang();
+  const missing = voices.length && !voices.some((v) => v.lang?.toLowerCase().startsWith(lang));
+  $("speak-hint").hidden = !missing;
+  $("speak-hint").textContent = missing ? `This PC has no ${langName(lang)} voice yet, so answers are read with another one. To add one: Windows Settings → Time & language → Speech → Add voices, then reopen CrossTalk.` : "";
+}
+window.speechSynthesis?.addEventListener?.("voiceschanged", () => $("settings-dialog").open && drawVoices());
+$("speak-voice").onchange = (e) => localStorage.setItem("crosstalk-voice", e.target.value);
+$("speak-rate").onchange = (e) => localStorage.setItem("crosstalk-rate", e.target.value);
+$("speak-auto").onchange = (e) => setSpeakAuto(e.target.checked);
+$("speak-test").onclick = () => speak([{ id: "test", text: langSample() }]);
+
+// ---------- dictation language ----------
+//
+// Whisper (on this PC) needs to be told the language: it can't tell by itself here. It starts as Windows' language.
+
+const LANGS = "en es fr de it pt nl pl ru uk tr ar he hi bn ur fa zh yue ja ko vi th id ms tl sv no nn da fi is et lv lt cs sk sl hr sr bs mk bg ro hu el sq hy ka az kk uz tg tk mn ky be ca gl eu oc br cy ga mt lb fo af sw so yo ha ln sn am mg ta te kn ml mr gu pa ne si my km lo bo sa sd ps as ht la haw mi jw su ba tt yi".split(" ");
+const langNames = (() => {
+  try {
+    return new Intl.DisplayNames([navigator.language || "en"], { type: "language" });
+  } catch {
+    return null;
+  }
+})();
+const langName = (code) => ({ jw: "Javanese" }[code] ?? langNames?.of(code) ?? code);
+function dictationLang() {
+  const saved = localStorage.getItem("crosstalk-dictation-lang");
+  if (saved && LANGS.includes(saved)) return saved;
+  const pc = (navigator.language || "en").slice(0, 2).toLowerCase();
+  return LANGS.includes(pc) ? pc : "en";
+}
+function setDictationLang(code) {
+  localStorage.setItem("crosstalk-dictation-lang", code);
+  drawLanguages();
+  drawVoices();
+  drawMics();
+}
+function drawLanguages() {
+  const box = $("dictation-lang");
+  const sorted = [...LANGS].sort((a, b) => langName(a).localeCompare(langName(b)));
+  box.replaceChildren(option("en", langName("en")), option("es", langName("es")), Object.assign(el("option", null, "──────────"), { disabled: true }), ...sorted.filter((c) => c !== "en" && c !== "es").map((c) => option(c, langName(c))));
+  box.value = dictationLang();
+}
+$("dictation-lang").onchange = (e) => setDictationLang(e.target.value);
+const langSample = () => (dictationLang() === "es" ? "Hola, así suenan las respuestas cuando se leen en voz alta." : "Hi, this is how answers sound when they're read aloud.");
+
+// ---------- appearance ----------
+
+function setLook(key, value) {
+  if (value === "" || value == null) localStorage.removeItem(`crosstalk-${key}`);
+  else localStorage.setItem(`crosstalk-${key}`, value);
+  window.crosstalkLook?.();
+  drawLook();
+}
+function drawLook() {
+  const get = (k, d) => localStorage.getItem(`crosstalk-${k}`) ?? d;
+  for (const [id, key, def] of [["theme", "theme", "dark"], ["text-size", "text-size", "15"], ["side-place", "side-place", "left"]]) {
+    for (const b of $(id).querySelectorAll("button")) {
+      b.setAttribute("role", "radio");
+      b.setAttribute("aria-checked", String(b.dataset.value === get(key, def)));
+      b.onclick = () => setLook(key, b.dataset.value);
+    }
+  }
+  $("side-tight").checked = Boolean(get("side-tight", ""));
+}
+$("side-tight").onchange = (e) => setLook("side-tight", e.target.checked ? "on" : "");
+// The sidebar's edge: drag to resize, double-click to reset.
+const edge = $("side-resize");
+edge.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  edge.setPointerCapture(e.pointerId);
+  edge.classList.add("dragging");
+  const right = document.documentElement.dataset.side === "right";
+  const move = (ev) => {
+    const w = Math.min(480, Math.max(200, right ? window.innerWidth - ev.clientX : ev.clientX));
+    document.documentElement.style.setProperty("--side-w", `${w}px`);
+    localStorage.setItem("crosstalk-side-width", String(Math.round(w)));
+  };
+  const up = () => {
+    edge.classList.remove("dragging");
+    edge.removeEventListener("pointermove", move);
+    edge.removeEventListener("pointerup", up);
+  };
+  edge.addEventListener("pointermove", move);
+  edge.addEventListener("pointerup", up);
+});
+edge.addEventListener("dblclick", () => setLook("side-width", ""));
+
+// ---------- data: back up, restore, delete old messages ----------
+
+$("backup").onclick = async () => {
+  $("data-status").textContent = "Choose where to put the backup…";
+  try {
+    const r = await call("/api/backup", {});
+    $("data-status").textContent = r.cancelled ? "" : `Backed up to ${r.saved}`;
+  } catch (err) {
+    $("data-status").textContent = `Couldn't back up: ${err.message}`;
+  }
+};
+$("restore").onclick = async () => {
+  const ok = confirm("Restore a backup?\n\nEvery room, chat, shared file and setting in CrossTalk is replaced with the backup's. What's here now is saved first, in a folder named before-restore in CrossTalk's data folder, in case you pick the wrong one.\n\nAny AI that's answering is stopped.");
+  if (!ok) return;
+  $("data-status").textContent = "Choose the backup folder (the one named \"CrossTalk backup …\")…";
+  try {
+    const r = await call("/api/restore", {});
+    $("data-status").textContent = r.cancelled ? "" : `Restored. What was here before is in ${r.safety}`;
+  } catch (err) {
+    $("data-status").textContent = `Couldn't restore: ${err.message}`;
+  }
+};
+$("keep-days").onchange = async (e) => {
+  const days = Number(e.target.value);
+  if (days && !confirm(`Delete messages older than ${e.target.selectedOptions[0].textContent.toLowerCase()} in every room, now and from now on?\n\nThe files that came with them are deleted too. This can't be undone: back up first if you might want them.`)) {
+    e.target.value = String(state.settings.keepDays);
+    return;
+  }
+  try {
+    await settings({ keepDays: days });
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+// ---------- starting up (the installed app) ----------
+
+$("start-windows").onchange = (e) => call("/api/desktop", { startWithWindows: e.target.checked }).catch((err) => alert(err.message));
+$("start-min").onchange = (e) => call("/api/desktop", { startMinimized: e.target.checked }).catch((err) => alert(err.message));
 
 connect();
 text.focus();

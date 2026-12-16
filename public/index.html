@@ -6,6 +6,7 @@
     <meta name="crosstalk-secret" content="__CROSSTALK_SECRET__" />
     <title>CrossTalk</title>
     <link rel="stylesheet" href="/style.css" />
+    <script src="/look.js"></script>
     <link rel="icon" href="/icon.png" />
   </head>
   <body>
@@ -14,6 +15,7 @@
         <img class="logo" src="/icon.png" alt="" />
         <span>Cross<span class="talk">Talk</span></span>
       </div>
+      <input id="search" class="search" type="search" placeholder="Search all rooms (Ctrl+K)" autocomplete="off" aria-label="Search all rooms" />
       <div class="label">Rooms</div>
       <ul id="rooms" class="rooms"></ul>
       <button id="new-room" class="new-room" type="button">+ New room</button>
@@ -32,6 +34,7 @@
       <button id="settings" class="settings-button" type="button">Settings</button>
       <p class="note">AIs here can read what you share (and a project room's folder), but can't run commands or change files.</p>
     </aside>
+    <div id="side-resize" class="side-resize" title="Drag to resize the sidebar (double-click to reset)"></div>
     <main class="main">
       <div id="banner" class="banner" hidden></div>
       <header class="room-head">
@@ -40,6 +43,7 @@
           <span id="room-info" class="room-info"></span>
         </div>
         <div class="attach">
+          <button id="room-rules" class="delete-room" type="button" title="Instructions every AI follows in this room">Instructions</button>
           <button id="files-button" class="delete-room" type="button">Files</button>
           <button id="export" class="delete-room" type="button" aria-haspopup="menu">Export chat</button>
           <div id="export-menu" class="menu right" role="menu" hidden>
@@ -52,6 +56,14 @@
       </header>
       <div id="log" class="log" aria-live="polite"></div>
       <div id="typing" class="typing"></div>
+      <aside id="search-panel" class="files-panel" hidden>
+        <div class="files-head">
+          <strong>Search</strong>
+          <span id="search-count" class="hint"></span>
+          <button id="search-close" class="unshare" type="button" title="Close">×</button>
+        </div>
+        <div id="search-list" class="files-list"></div>
+      </aside>
       <aside id="files-panel" class="files-panel" hidden>
         <div class="files-head">
           <strong>Files</strong>
@@ -140,23 +152,113 @@
         <div class="settings-body">
           <nav class="settings-tabs" role="tablist" aria-label="Settings">
             <button type="button" role="tab" data-tab="models" aria-selected="true">AI models</button>
-            <button type="button" role="tab" data-tab="mic" aria-selected="false">Microphone</button>
-            <button type="button" role="tab" data-tab="updates" aria-selected="false">Updates</button>
+            <button type="button" role="tab" data-tab="rules" aria-selected="false">Instructions</button>
+            <button type="button" role="tab" data-tab="usage" aria-selected="false">Usage</button>
+            <button type="button" role="tab" data-tab="voice" aria-selected="false">Voice</button>
+            <button type="button" role="tab" data-tab="look" aria-selected="false">Appearance</button>
+            <button type="button" role="tab" data-tab="data" aria-selected="false">Data</button>
+            <button type="button" role="tab" data-tab="app" aria-selected="false">App</button>
           </nav>
           <div class="settings-panes">
             <section class="settings-pane" data-pane="models" role="tabpanel">
               <h3>Models for new rooms</h3>
               <p class="hint">Each new room starts with these. Rooms you already have keep theirs: to change one room, click an AI on the left while you're in it. Changes save as soon as you pick them.</p>
               <div id="default-models" class="model-cards"></div>
+              <h3>Who answers messages without an @</h3>
+              <p class="hint">A message without an @mention goes to every AI that's ticked here. The others only answer when they're @mentioned, which saves usage. This is for new rooms; to change one room, click an AI on the left while you're in it.</p>
+              <div id="default-open" class="checks"></div>
             </section>
-            <section class="settings-pane" data-pane="mic" role="tabpanel" hidden>
+            <section class="settings-pane" data-pane="rules" role="tabpanel" hidden>
+              <h3>Custom instructions</h3>
+              <p class="hint">The AIs follow these in every room. A room can add its own with the Instructions button at the top of the chat. Changes apply from each AI's next message.</p>
+              <label class="field">For every AI
+                <textarea id="rules-all" class="rules" rows="3" maxlength="4000" placeholder="For example: Keep answers short, and say so when you're not sure."></textarea>
+              </label>
+              <div id="rules-each" class="rules-each"></div>
+              <p class="hint">Example: give each AI a role, like "Claude is the reviewer, Codex writes the plan." Don't ask an AI to pretend to be a different company's AI, or to ignore its own rules: those would go against the AIs' terms, and they wouldn't follow them anyway.</p>
+              <span id="rules-saved" class="hint"></span>
+            </section>
+            <section class="settings-pane" data-pane="usage" role="tabpanel" hidden>
+              <h3>Plan limits</h3>
+              <p class="hint">How much of each AI's plan you've used, as each AI's own app reports it. Checking doesn't use any of your plan. CrossTalk checks after an AI answers (every few minutes at most).</p>
+              <div id="limits" class="limit-cards"></div>
+              <div class="folder-row">
+                <button id="limits-check" type="button">Check now</button>
+                <span id="limits-status" class="hint"></span>
+              </div>
+              <h3>Usage alerts</h3>
+              <label class="toggle"><input id="alerts-on" type="checkbox" /> Tell me when an AI passes
+                <select id="alerts-at" aria-label="Alert level"></select> of a limit</label>
+              <p class="hint">You'll get a note in CrossTalk and a Windows notification, once per limit until it resets.</p>
+            </section>
+            <section class="settings-pane" data-pane="voice" role="tabpanel" hidden>
               <h3>Microphone</h3>
               <p class="hint">The microphone dictation uses (the mic button next to the message box). You can also switch with the small arrow next to it.</p>
               <select id="mic-source" aria-label="Microphone"></select>
               <p id="mic-hint" class="hint"></p>
               <div class="folder-row"><button id="mic-show" type="button" hidden>Show my microphones</button></div>
+              <h3>Dictation language</h3>
+              <select id="dictation-lang" aria-label="Dictation language"></select>
+              <p class="hint">The language you speak. Whisper writes what it hears in that language, with punctuation. Switch quickly with the arrow next to the mic.</p>
+              <h3>Read answers aloud</h3>
+              <label class="toggle"><input id="speak-auto" type="checkbox" /> Read each new answer aloud</label>
+              <p class="hint">Uses the voices built into Windows, on this PC. Code is skipped. Any answer can also be read with the speaker button next to it. Click it again, or press Esc, to stop.</p>
+              <div class="speak-grid">
+                <label class="field">Voice <select id="speak-voice"></select></label>
+                <label class="field">Speed <select id="speak-rate"></select></label>
+              </div>
+              <p id="speak-hint" class="hint warn" hidden></p>
+              <div class="folder-row"><button id="speak-test" type="button">Try it</button></div>
             </section>
-            <section class="settings-pane" data-pane="updates" role="tabpanel" hidden>
+            <section class="settings-pane" data-pane="look" role="tabpanel" hidden>
+              <h3>Theme</h3>
+              <div class="seg" id="theme" role="radiogroup" aria-label="Theme">
+                <button type="button" data-value="dark">Dark</button>
+                <button type="button" data-value="light">Light</button>
+                <button type="button" data-value="system">Match Windows</button>
+              </div>
+              <h3>Text size</h3>
+              <div class="seg" id="text-size" role="radiogroup" aria-label="Text size">
+                <button type="button" data-value="14">Small</button>
+                <button type="button" data-value="15">Normal</button>
+                <button type="button" data-value="17">Large</button>
+                <button type="button" data-value="19">Larger</button>
+              </div>
+              <p class="hint">The size of the chat's messages and the message box.</p>
+              <h3>Sidebar</h3>
+              <div class="seg" id="side-place" role="radiogroup" aria-label="Sidebar side">
+                <button type="button" data-value="left">On the left</button>
+                <button type="button" data-value="right">On the right</button>
+              </div>
+              <label class="toggle"><input id="side-tight" type="checkbox" /> Tighter sidebar (less space between things)</label>
+              <p class="hint">Drag the sidebar's edge to make it wider or narrower; double-click the edge to reset it.</p>
+            </section>
+            <section class="settings-pane" data-pane="data" role="tabpanel" hidden>
+              <h3>Back up and restore</h3>
+              <p class="hint">A backup is a folder with every room's chat, the files shared in them, and CrossTalk's settings. It never has any sign-ins: CrossTalk doesn't keep them (each AI's own app does).</p>
+              <div class="folder-row">
+                <button id="backup" type="button">Back up everything…</button>
+                <button id="restore" type="button">Restore a backup…</button>
+              </div>
+              <span id="data-status" class="hint"></span>
+              <h3>Delete old messages</h3>
+              <label class="field">Delete messages older than
+                <select id="keep-days">
+                  <option value="0">Never (keep everything)</option>
+                  <option value="7">1 week</option>
+                  <option value="30">30 days</option>
+                  <option value="90">90 days</option>
+                  <option value="180">6 months</option>
+                  <option value="365">1 year</option>
+                </select>
+              </label>
+              <p class="hint">In every room, along with the files that came with them. CrossTalk checks a few times a day. It can't be undone, so back up first if you might want them. The AIs keep what they remember of the conversation.</p>
+            </section>
+            <section class="settings-pane" data-pane="app" role="tabpanel" hidden>
+              <h3>Starting up</h3>
+              <label class="toggle"><input id="start-windows" type="checkbox" /> Start CrossTalk when Windows starts</label>
+              <label class="toggle"><input id="start-min" type="checkbox" /> Start it minimized</label>
+              <p id="start-hint" class="hint">Minimized only when Windows starts it. Opening CrossTalk yourself always opens it full size.</p>
               <h3>Updates</h3>
               <label class="toggle"><input id="auto-update" type="checkbox" /> Check for updates automatically</label>
               <p class="hint">When this is on, CrossTalk checks its releases on GitHub a little after it opens and every few hours, downloads a new version in the background, and asks you to restart into it. Checking tells GitHub that someone checked, never anything from your chats.</p>
@@ -192,6 +294,13 @@
           <span id="agent-heavy" class="credits" hidden></span>
           <span class="hint">More effort thinks longer and answers more carefully, but takes longer and uses more of your plan.</span>
         </label>
+        <div class="field">
+          In this room
+          <label class="toggle"><input id="agent-open" type="checkbox" /> Answers messages without an @</label>
+          <span class="hint">Off: it only answers when you @mention it (or another AI does). It still reads the whole chat.</span>
+          <label class="toggle"><input id="agent-muted" type="checkbox" /> Muted</label>
+          <span class="hint">A muted AI stops hearing the chat in this room, even @mentions, until you unmute it. It stays connected, and it's still in your other rooms. When unmuted, it doesn't see what was said while it was muted.</span>
+        </div>
         <div id="agent-usage" class="field" hidden>
           In this room
           <div id="agent-usage-text" class="usage-text"></div>
@@ -218,6 +327,19 @@
       </div>
       <div id="model-view" class="model-view"></div>
     </dialog>
+    <dialog id="rules-dialog" class="room-dialog">
+      <form method="dialog">
+        <h2>Instructions for this room</h2>
+        <p class="hint">Every AI in <strong id="rules-room"></strong> follows these, on top of the ones in Settings (for every AI, and for each one). They apply from the next message.</p>
+        <textarea id="rules-text" class="rules" rows="6" maxlength="4000" placeholder="For example: This room is for planning the garden. Claude is the reviewer, Codex writes the plan. Keep answers short."></textarea>
+        <p class="hint">Don't ask an AI to pretend to be a different company's AI, or to ignore its own rules: those would go against the AIs' terms, and they wouldn't follow them anyway.</p>
+        <div class="dialog-buttons">
+          <button type="submit" value="cancel" class="plain">Cancel</button>
+          <button type="submit" value="save">Save</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toasts" class="toasts" aria-live="polite"></div>
     <div id="drop" class="drop" hidden>Drop pictures or files to attach them</div>
     <script src="/app.js"></script>
   </body>

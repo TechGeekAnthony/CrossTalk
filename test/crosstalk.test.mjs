@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { findMentions } from "../src/mentions.mjs";
 import { cleanUp } from "../src/voice.mjs";
 import { parseAgyModels, parseGrokModels, runChoice, validChoice } from "../src/models.mjs";
+import { parseAgyUsage, parseClaudeUsage, parseCodexLimits } from "../src/limits.mjs";
 import { createApp } from "../src/app.mjs";
 import { AGENTS, claudeAdapter, codexAdapter, isSignedIn, grokAdapter, agyAdapter, runAgent } from "../src/agents.mjs";
 
@@ -62,7 +63,8 @@ function fakeAgents(mode) {
 async function start(mode, options = {}) {
   const home = options.home ?? fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
   const agents = options.agents ?? fakeAgents(mode);
-  const app = createApp({ home, ...options, agents });
+  // (plan limits: a stand-in, so the tests never run the real tools)
+  const app = createApp({ home, limitsReader: async () => ({ unavailable: "test", at: Date.now() }), ...options, agents });
   const port = await app.listen(0);
   const page = await (await fetch(`http://127.0.0.1:${port}/`)).text();
   const secret = page.match(/name="crosstalk-secret" content="([0-9a-f]+)"/)[1];
@@ -776,6 +778,132 @@ test("Codex can be set to its larger context window", async () => {
   assert.deepEqual(await runChoice({ id: "claude" }, { model: "opus", context: 872000 }), { model: "opus", effort: null, context: null });
 });
 const has = (args, ...want) => assert.ok(args.join(" ").includes(want.join(" ")), `${want.join(" ")} in ${args.join(" ")}`);
+
+test("a muted AI doesn't hear the room; unmuted, it carries on from then; quiet AIs answer only when @mentioned", async () => {
+  const t = await start("echo");
+  try {
+    const general = async () => (await (await fetch(`http://127.0.0.1:${t.port}/api/state`)).json()).rooms.find((r) => r.id === "general");
+    await t.post("/api/room-agent", { room: "general", id: "codex", muted: true });
+    assert.deepEqual((await general()).muted, ["codex"]);
+    await t.send("hello everyone");
+    await t.until((s) => s.messages.some((m) => m.from === "claude"));
+    await t.send("@Codex are you there?");
+    let s = await t.until((s) => s.messages.some((m) => m.from === "system" && /Codex is muted in this room/.test(m.text)));
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(!s.messages.some((m) => m.from === "codex"), "a muted AI never answers");
+    await t.post("/api/room-agent", { room: "general", id: "codex", muted: false });
+    await t.send("@Codex now?");
+    s = await t.until((s) => s.messages.some((m) => m.from === "codex"));
+    const codex = s.messages.find((m) => m.from === "codex").text;
+    assert.equal(codex, "Codex heard: [Owner] @Codex now?");
+    // quiet: a message without an @ doesn't wake it, an @mention does
+    await t.post("/api/room-agent", { room: "general", id: "claude", quiet: true });
+    const before = (await t.state()).messages.filter((m) => m.from === "claude").length;
+    await t.send("anyone?");
+    await t.until((s) => s.messages.filter((m) => m.from === "codex").length === 2);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal((await t.state()).messages.filter((m) => m.from === "claude").length, before);
+    // new rooms start with the default list from Settings
+    await t.post("/api/settings", { quiet: ["codex", "nobody"] });
+    const { id } = await (await t.post("/api/rooms/create", { name: "Quiet" })).json();
+    const fresh = (await (await fetch(`http://127.0.0.1:${t.port}/api/state`)).json()).rooms.find((r) => r.id === id);
+    assert.deepEqual(fresh.quiet, ["codex"]);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("the owner's instructions reach the AIs: for everyone, for one AI, for a room, and again when they change", async () => {
+  const t = await start("rules");
+  try {
+    await t.post("/api/settings", { instructions: { all: "Be brief.", claude: "You are the reviewer.", codex: "You write the plan.", nobody: "x" } });
+    await t.post("/api/room-instructions", { room: "general", text: "This room is about the garden." });
+    const s = await (await fetch(`http://127.0.0.1:${t.port}/api/state`)).json();
+    assert.equal(s.settings.instructions.nobody, undefined);
+    await t.send("@Claude hi");
+    let c = await t.until((s) => s.messages.some((m) => m.from === "claude"));
+    assert.equal(c.messages.find((m) => m.from === "claude").text, "rules: For every AI here: Be brief. | For you (Claude): You are the reviewer. | For this room: This room is about the garden.");
+    // (the next message doesn't repeat them; a change is sent once)
+    await t.send("@Claude again");
+    c = await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 2);
+    assert.equal(c.messages.filter((m) => m.from === "claude")[1].text, "rules: none");
+    await t.post("/api/settings", { instructions: { claude: "You are the planner." } });
+    await t.send("@Claude and now");
+    c = await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 3);
+    assert.match(c.messages.filter((m) => m.from === "claude")[2].text, /^rules: changed: .*For you \(Claude\): You are the planner\./);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("search finds messages in every room, newest first", async () => {
+  const t = await start("echo");
+  try {
+    await t.send("@Claude the blue heron landed");
+    await t.until((s) => s.messages.some((m) => m.from === "claude"));
+    const { id } = await (await t.post("/api/rooms/create", { name: "Birds" })).json();
+    await t.post("/api/send", { room: id, text: "@Codex another Heron sighting, blue again" });
+    await t.until((s) => s.messages.some((m) => m.from === "codex"), 8000, id);
+    const { results } = await (await t.post("/api/search", { q: "blue HERON" })).json();
+    assert.deepEqual(results.map((r) => [r.roomName, r.from]), [["Birds", "codex"], ["Birds", "owner"], ["General", "claude"], ["General", "owner"]]);
+    assert.ok(results.every((r) => r.recent && r.id));
+    assert.deepEqual((await (await t.post("/api/search", { q: "   " })).json()).results, []);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("old messages can be deleted, keeping each AI's place; a backup restores everything", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-backup-"));
+  let pickTo = out;
+  const t = await start("echo", { home, pickFolder: async () => pickTo });
+  try {
+    await t.send("@Claude first");
+    await t.until((s) => s.messages.some((m) => m.from === "claude"));
+    // back up, then change things, then restore
+    const { saved } = await (await t.post("/api/backup", {})).json();
+    assert.ok(fs.existsSync(path.join(saved, "crosstalk-backup.json")) && fs.existsSync(path.join(saved, "rooms", "general", "chat.json")));
+    await t.send("@Claude second");
+    await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 2);
+    pickTo = home; // (not a backup)
+    assert.equal((await t.post("/api/restore", {})).status, 400);
+    pickTo = saved;
+    const r = await (await t.post("/api/restore", {})).json();
+    assert.ok(r.restored && fs.existsSync(r.safety));
+    let s = await t.state();
+    assert.equal(s.messages.filter((m) => m.from === "claude").length, 1, "back to how it was");
+    // old messages: a backup whose first two messages are a year old, restored, then "older than 30 days" deleted
+    const old = path.join(saved, "rooms", "general", "chat.json");
+    const data = JSON.parse(fs.readFileSync(old, "utf8"));
+    assert.equal(data.sessions.claude.seen, 1);
+    data.messages[0].at = data.messages[1].at = Date.now() - 365 * 86400_000;
+    fs.writeFileSync(old, JSON.stringify(data));
+    await t.post("/api/restore", {});
+    assert.equal((await (await t.post("/api/delete-old", { days: 30 })).json()).removed, 2);
+    s = await t.state();
+    assert.equal(s.messages.length, 0);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(home, "rooms", "general", "chat.json"), "utf8")).sessions.claude.seen, 0, "its place moves back with the chat");
+  } finally {
+    await t.stop();
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("plan limits are read from each tool's own report", () => {
+  assert.deepEqual(parseClaudeUsage("You are currently using your subscription\n\nCurrent session: 56% used · 58m of 5h · resets Dec 16, 5:20pm (America/Chicago)\nCurrent week (all models): 11% used · day 1 of 7 · resets Dec 23, 11am (America/Chicago)\n"), [
+    { name: "5-hour", used: 56, resets: "Dec 16, 5:20pm" },
+    { name: "Week", used: 11, resets: "Dec 23, 11am" },
+  ]);
+  assert.deepEqual(parseCodexLimits({ rate_limits: { primary: { used_percent: 12.4, window_minutes: 300, resets_at: 100 }, secondary: { used_percent: 3, window_minutes: 10080, resets_at: 200 } } }), [
+    { name: "5-hour", used: 12, resets: 100000 },
+    { name: "Week", used: 3, resets: 200000 },
+  ]);
+  assert.deepEqual(parseAgyUsage("Gemini Models\tWeekly Limit Remaining\t94%\t2026-12-22T19:26:09Z\nGemini Models\tFive Hour Limit Remaining\t88%\t2026-12-16T23:36:59Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t\n"), [
+    { name: "5-hour", used: 12, resets: Date.parse("2026-12-16T23:36:59Z") },
+    { name: "Week", used: 6, resets: Date.parse("2026-12-22T19:26:09Z") },
+  ]);
+});
 
 test("each tool gets its model and effort in its own words", () => {
   const has = (args, ...want) => assert.ok(args.join(" ").includes(want.join(" ")), `${want.join(" ")} in ${args.join(" ")}`);

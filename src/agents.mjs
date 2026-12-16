@@ -101,21 +101,28 @@ export function codexExtrasOff(home = process.env.CODEX_HOME || path.join(os.hom
 // conversation only, never its sign-in) ends with a "token_count" line: the last step's size and the usable window.
 const rollouts = new Map(); // conversation id → its file
 export function codexContext(thread, home = process.env.CODEX_HOME || path.join(os.homedir(), ".codex")) {
+  const info = codexTokenCount(thread, home);
+  return info ? { context: n(info.info?.last_token_usage?.total_tokens) || null, window: n(info.info?.model_context_window) || null } : {};
+}
+// The last "token_count" line of a Codex conversation's record (the newest conversation's, without an id): how big
+// its last step was, and the plan's limits as Codex last saw them.
+export function codexTokenCount(thread = null, home = process.env.CODEX_HOME || path.join(os.homedir(), ".codex")) {
   try {
-    let file = rollouts.get(thread);
+    let file = thread ? rollouts.get(thread) : null;
     if (!file || !fs.existsSync(file)) {
       file = null;
       const root = path.join(home, "sessions");
       const down = (dir) => fs.readdirSync(dir).filter((x) => /^\d+$/.test(x)).sort().reverse().map((x) => path.join(dir, x));
       outer: for (const y of down(root)) for (const m of down(y)) for (const d of down(m)) {
-        const hit = fs.readdirSync(d).find((f) => f.endsWith(`-${thread}.jsonl`));
+        const all = fs.readdirSync(d).filter((f) => f.startsWith("rollout-") && f.endsWith(".jsonl"));
+        const hit = thread ? all.find((f) => f.endsWith(`-${thread}.jsonl`)) : all.sort().at(-1);
         if (hit) {
           file = path.join(d, hit);
           break outer;
         }
       }
-      if (!file) return {};
-      rollouts.set(thread, file);
+      if (!file) return null;
+      if (thread) rollouts.set(thread, file);
     }
     // (only the end of the file: a long conversation's record gets big)
     const size = fs.statSync(file).size;
@@ -123,12 +130,12 @@ export function codexContext(thread, home = process.env.CODEX_HOME || path.join(
     const buf = Buffer.alloc(Math.min(size, 256 * 1024));
     fs.readSync(fd, buf, 0, buf.length, size - buf.length);
     fs.closeSync(fd);
-    const line = buf.toString("utf8").split("\n").reverse().find((l) => l.includes('"token_count"') && l.includes("last_token_usage"));
-    if (!line) return {};
-    const info = JSON.parse(line).payload?.info ?? JSON.parse(line).info;
-    return { context: n(info?.last_token_usage?.total_tokens) || null, window: n(info?.model_context_window) || null };
+    const line = buf.toString("utf8").split("\n").reverse().find((l) => l.includes('"token_count"'));
+    if (!line) return null;
+    const j = JSON.parse(line);
+    return j.payload ?? j;
   } catch {
-    return {};
+    return null;
   }
 }
 
@@ -453,7 +460,7 @@ export function startTool(exe, args, options = {}) {
 }
 
 // Run a tool to the end: { code, out } (its output and errors together), stopping it after timeoutMs.
-export function runTool(exe, args, { timeoutMs = 60_000, ...options } = {}) {
+export function runTool(exe, args, { timeoutMs = 60_000, input = null, ...options } = {}) {
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -467,6 +474,10 @@ export function runTool(exe, args, { timeoutMs = 60_000, ...options } = {}) {
     };
     child.stdout?.on("data", take);
     child.stderr?.on("data", take);
+    if (input !== null) {
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(input);
+    }
     const timer = setTimeout(() => killTree(child), timeoutMs);
     child.on("error", (e) => {
       clearTimeout(timer);

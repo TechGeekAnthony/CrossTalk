@@ -45,10 +45,15 @@ export function loadRooms(home) {
       choices: data.choices && typeof data.choices === "object" ? data.choices : null,
       // (agent id → { in, out, runs, context, window }: tokens used in this room, and how full its conversation is)
       usage: data.usage && typeof data.usage === "object" ? data.usage : {},
+      // (AIs muted here: they don't hear the chat at all; AIs that answer only when @mentioned; the owner's
+      // instructions for this room)
+      muted: Array.isArray(data.muted) ? data.muted.filter((x) => typeof x === "string") : [],
+      quiet: Array.isArray(data.quiet) ? data.quiet.filter((x) => typeof x === "string") : null,
+      instructions: typeof data.instructions === "string" ? data.instructions : "",
     };
   });
 }
 
-export const saveRoom = (home, room) => writeJson(path.join(home, "rooms", room.id, "chat.json"), { messages: room.messages, sessions: room.sessions, shared: room.shared, choices: room.choices ?? {}, usage: room.usage ?? {} });
+export const saveRoom = (home, room) => writeJson(path.join(home, "rooms", room.id, "chat.json"), { messages: room.messages, sessions: room.sessions, shared: room.shared, choices: room.choices ?? {}, usage: room.usage ?? {}, muted: room.muted ?? [], quiet: room.quiet ?? [], instructions: room.instructions ?? "" });
 export const saveRoomList = (home, rooms) => writeJson(path.join(home, "rooms.json"), rooms.map((r) => Object.fromEntries(META.map((k) => [k, r[k] ?? null]))));
 export const removeRoom = (home, id) => fs.rmSync(path.join(home, "rooms", id), { recursive: true, force: true });

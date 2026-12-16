@@ -16,6 +16,7 @@
 //   (every answer also says how many tokens it used, as Claude Code does: a quarter of the message's length in, 7 out,
 //   in a 200K window; asked to compact, it answers "Summary from <name>: ..."; a new conversation that starts from a
 //   summary adds [summary])
+//   rules     answers with the owner's instructions it was given ("none" if none)
 //   status-in / status-out   answers a sign-in check the way Claude Code does (signed in / not)
 
 import fs from "node:fs";
@@ -57,5 +58,7 @@ const DRAWING = [
 const toAll = prompt.includes("doesn't @mention anyone");
 const roster = prompt.match(/AIs in this room right now: [^\n]*/)?.[0] ?? "no roster";
 const [, , , , passedModel, passedEffort] = process.argv.slice(2);
-const text = prompt.startsWith("CrossTalk is compacting") ? `Summary from ${name}: we said hello.` : mode === "model" ? `model=${passedModel} effort=${passedEffort}` : mode === "roster" ? roster.replaceAll("@", "") : mode === "quiet" && toAll && name === "Codex" ? "PASS." : mode === "draw" ? DRAWING : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
+const given = prompt.match(/The owner(?:'s instructions| changed their instructions\. Now) \([^)]*\):\n<<<\n([\s\S]*?)\n>>>/);
+const rules = given ? `${prompt.includes("changed their instructions") ? "changed: " : ""}${given[1].split("\n").join(" | ")}` : "none";
+const text = mode === "rules" ? `rules: ${rules}` : prompt.startsWith("CrossTalk is compacting") ? `Summary from ${name}: we said hello.` : mode === "model" ? `model=${passedModel} effort=${passedEffort}` : mode === "roster" ? roster.replaceAll("@", "") : mode === "quiet" && toAll && name === "Codex" ? "PASS." : mode === "draw" ? DRAWING : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
 process.stdout.write(JSON.stringify({ type: "result", is_error: false, result: text, session_id: how === "fork" ? `${session}-copy` : session, usage: { input_tokens: Math.ceil(prompt.length / 4), output_tokens: 7 }, modelUsage: { fake: { inputTokens: Math.ceil(prompt.length / 4), contextWindow: 200000 } } }) + "\n");

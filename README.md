@@ -20,9 +20,29 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   be set to its larger context window (more usage). Each AI's own tool reports these numbers with its answers.
 - **Compact:** "Compact" under an AI (or "Compact all AIs here") asks it for a summary of its conversation, then
   carries on from that in a new one, freeing up its context window. It uses a little of your plan, like any answer.
-- **Microphone:** pick which one dictation uses in Settings, or with the small arrow next to the mic button.
+- **Plan limits and usage alerts:** Settings → Usage shows how much of each AI's 5-hour and weekly limits you've used,
+  as each AI's own app reports it (Claude Code's `/usage`, Codex's own records, Antigravity's `agy usage`). Reading
+  them uses none of your plan. Grok's tool can't report it to other apps yet (type `/usage` in Grok to see it). Past
+  the level you pick (80% to start), CrossTalk says so in the window and with a Windows notification, once per limit.
+- **Microphone and language:** pick the mic and the language you speak in Settings → Voice, or with the small arrow
+  next to the mic button (it has English and Spanish one click away). Whisper knows about 100 languages.
+- **Read answers aloud:** the speaker next to an answer reads it with Windows' own voices, on your PC; or turn on
+  "Read each new answer aloud". To hear another language, add its voice in Windows Settings → Time & language → Speech.
 - **Who answers:** write without an @ and every AI in the room reads it; each answers if it has something to add and
-  stays quiet if not. @mention an AI (`@Claude`, `@Codex`) to talk to just that one.
+  stays quiet if not. @mention an AI (`@Claude`, `@Codex`) to talk to just that one. An AI can be set to answer only
+  when @mentioned (click it on the left; Settings has the default for new rooms), which saves usage.
+- **Mute:** a muted AI stops hearing the chat in that room, even @mentions, but stays connected and keeps working in
+  your other rooms. When unmuted, it carries on from then, without what was said while it was muted.
+- **Custom instructions:** Settings → Instructions has instructions for every AI and for each one (like "Claude is the
+  reviewer, Codex writes the plan"), and each room can add its own (the Instructions button). They're sent with an
+  AI's first message in a conversation, and again when you change them.
+- **Search:** the box at the top of the sidebar (Ctrl+K) searches every room; click a result to jump to it.
+- **Data:** Settings → Data backs up everything (chats, shared files, settings) to a folder and restores it, and can
+  delete messages older than a week, a month or more. Backups never hold sign-ins: CrossTalk doesn't keep any.
+- **Appearance:** dark or light (or Windows'), text size, and the sidebar on the left or right, tighter, or wider
+  (drag its edge).
+- **Starting up:** the installed app starts with Windows (turn it off in Settings → App), opens full size, and can
+  start minimized when Windows starts it.
 - When an AI answers, CrossTalk starts that AI's own command-line tool in the background, signed in with your own
   account. It costs nothing beyond the plan you already have, but each answer counts toward that plan's limits.
 - Each AI keeps one ongoing conversation, so it remembers what was said earlier in the chat.
