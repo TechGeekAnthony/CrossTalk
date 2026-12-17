@@ -1090,3 +1090,26 @@ test("the Project panel: changes, a file's diff, commit, branches and GitHub lin
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test("an AI switched to another model is told once, on its next message in that room", async () => {
+  const t = await start("echo");
+  try {
+    await t.send("@Claude one");
+    await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 1);
+    await t.post("/api/agent-choice", { id: "claude", room: "general", model: "haiku", effort: "low" });
+    await t.send("@Claude two");
+    let s = await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 2);
+    assert.match(s.messages.filter((m) => m.from === "claude")[1].text, /\[switched to Haiku \(from Claude's default model\)\]$/);
+    // (only once; an effort change alone isn't a switch)
+    await t.post("/api/agent-choice", { id: "claude", room: "general", model: "haiku", effort: "high" });
+    await t.send("@Claude three");
+    s = await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 3);
+    assert.doesNotMatch(s.messages.filter((m) => m.from === "claude")[2].text, /switched/);
+    await t.post("/api/agent-choice", { id: "claude", room: "general", model: "opus" });
+    await t.send("@Claude four");
+    s = await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 4);
+    assert.match(s.messages.filter((m) => m.from === "claude")[3].text, /\[switched to Opus \(from Haiku\)\]$/);
+  } finally {
+    await t.stop();
+  }
+});

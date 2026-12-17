@@ -9,7 +9,8 @@
 //   fail      exits with an error
 //   where     answers with the folder it was started in
 //   (echo also adds [catch-up] or [rules] when CrossTalk asked for a catch-up or passed on a project's CLAUDE.md, and
-//   a conversation carried on with "fork" answers with a new id, <id>-copy, as Claude does)
+//   a conversation carried on with "fork" answers with a new id, <id>-copy, as Claude does; [switched to ...] when
+//   CrossTalk said the owner switched its model)
 //   quiet     like echo, but Codex says PASS to a message for the whole room (one with no @mention)
 //   roster    answers with the line saying which AIs are in the room
 //   model     answers with the model and effort CrossTalk passed ("-" for none)
@@ -39,7 +40,7 @@ if (mode === "fail") {
 }
 const other = name === "Claude" ? "Codex" : "Claude";
 if (mode === "slow") await new Promise((r) => setTimeout(r, 400));
-const flags = `${prompt.includes("short catch-up") ? " [catch-up]" : ""}${prompt.includes("its CLAUDE.md") ? " [rules]" : ""}${prompt.includes("the summary you wrote") ? " [summary]" : ""}`;
+const flags = `${prompt.includes("short catch-up") ? " [catch-up]" : ""}${prompt.includes("its CLAUDE.md") ? " [rules]" : ""}${prompt.includes("the summary you wrote") ? " [summary]" : ""}${prompt.match(/switched you to ([^.]*?) for this room/) ? ` [switched to ${prompt.match(/switched you to ([^.]*?) for this room/)[1]}]` : ""}`;
 // (draw: answers with a drawing, a 3D model and a file, as file blocks, plus one block that's broken)
 const DRAWING = [
   "Here you go.",

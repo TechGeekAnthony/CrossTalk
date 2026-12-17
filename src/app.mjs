@@ -302,7 +302,12 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       const rulesNow = rules ? digest(rules) : "";
       const mem = memoryText(memory, room.memory);
       const memNow = mem ? digest(mem) : "";
-      const out = await runAgent(agent, prompt(room, agent, fresh, !started, extra, s.summary, rules, started && (s.rules ?? "") !== rulesNow, mem, started && (s.memory ?? "") !== memNow), {
+      // (the owner switched this AI to another model since its last answer here: it's told once, so a conversation
+      // that another model had until now doesn't leave it unsure which model it is)
+      const modelNow = pick.model ?? "";
+      const modelName = pick.model ? (room.choices[id]?.model ? room.choices[id].label.split(" · ")[0] : pick.model) : `${agent.name}'s default model`;
+      const switched = started && s.model != null && s.model !== modelNow ? `Note: the owner just switched you to ${modelName}${s.modelName ? ` (from ${s.modelName})` : ""} for this room. Earlier answers in this conversation may have come from a different model; from now on you're ${modelName}. No need to mention the switch unless the owner asks.\n\n` : "";
+      const out = await runAgent(agent, prompt(room, agent, fresh, !started, extra + switched, s.summary, rules, started && (s.rules ?? "") !== rulesNow, mem, started && (s.memory ?? "") !== memNow), {
         ...pick,
         cwd: workDir(room),
         session: s.session,
@@ -312,7 +317,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         readable: [filesDir, ...(room.folder ? [room.folder] : []), ...room.shared].filter((p) => fs.existsSync(p)),
         onKill: (stop) => stoppers.set(k, stop),
       });
-      room.sessions[id] = { session: out.session ?? s.session, seen: upTo, rules: rulesNow, memory: memNow };
+      room.sessions[id] = { session: out.session ?? s.session, seen: upTo, rules: rulesNow, memory: memNow, model: modelNow, modelName };
       record(room, id, out.usage);
       checkLimits(id, { thread: id === "codex" ? out.session : null });
       activity.delete(k);
