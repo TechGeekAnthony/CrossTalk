@@ -14,6 +14,7 @@ import { cleanUp } from "../src/voice.mjs";
 import { parseAgyModels, parseGrokModels, runChoice, validChoice } from "../src/models.mjs";
 import { parseAgyUsage, parseClaudeUsage, parseCodexLimits } from "../src/limits.mjs";
 import { createApp } from "../src/app.mjs";
+import { NATURAL_VOICES, wav } from "../src/speech.mjs";
 import { AGENTS, claudeAdapter, codexAdapter, isSignedIn, grokAdapter, agyAdapter, runAgent } from "../src/agents.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-agent.mjs");
@@ -153,6 +154,36 @@ test("changing a setting keeps the desktop app's update choice in the same file"
   } finally {
     await t.stop();
   }
+});
+
+test("natural voices: a WAV file comes back for what's read, and the voices are listed", async () => {
+  // (a stand-in for Kokoro: the real one downloads a model)
+  const asked = [];
+  const speech = {
+    state: () => ({ status: "ready", progress: 100, error: null, device: "cpu" }),
+    load: async () => {},
+    speak: async (text, voice, speed) => (asked.push([text, voice, speed]), wav(new Float32Array([0, 0.5, -0.5, 1]), 24000)),
+  };
+  const t = await start("echo", { speech });
+  try {
+    const s = await t.state();
+    assert.equal(s.speech.voices[0].id, "af_heart");
+    assert.ok(s.speech.voices.every((v) => /^[ab][fm]_/.test(v.id)), "English voices only");
+    const res = await t.post("/api/speak", { text: "Hello there.", voice: "bf_emma", speed: 1.15 });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "audio/wav");
+    const bytes = Buffer.from(await res.arrayBuffer());
+    assert.equal(bytes.toString("ascii", 0, 4), "RIFF");
+    assert.equal(bytes.readUInt32LE(24), 24000);
+    assert.equal(bytes.length, 44 + 4 * 2);
+    assert.equal(bytes.readInt16LE(44 + 3 * 2), 32767);
+    assert.deepEqual(asked, [["Hello there.", "bf_emma", 1.15]]);
+    // (only the CrossTalk window can ask)
+    assert.equal((await fetch(`http://127.0.0.1:${t.port}/api/speak`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 403);
+  } finally {
+    await t.stop();
+  }
+  assert.equal(NATURAL_VOICES.length, new Set(NATURAL_VOICES.map((v) => v.id)).size);
 });
 
 test("an @mentioned AI answers in the chat, and carries on the same session next time", async () => {

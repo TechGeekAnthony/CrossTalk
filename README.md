@@ -26,8 +26,10 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   the level you pick (80% to start), CrossTalk says so in the window and with a Windows notification, once per limit.
 - **Microphone and language:** pick the mic and the language you speak in Settings → Voice, or with the small arrow
   next to the mic button (it has English and Spanish one click away). Whisper knows about 100 languages.
-- **Read answers aloud:** the speaker next to an answer reads it with Windows' own voices, on your PC; or turn on
-  "Read each new answer aloud". To hear another language, add its voice in Windows Settings → Time & language → Speech.
+- **Read answers aloud:** the speaker next to an answer reads it aloud, or turn on "Read each new answer aloud". Pick a
+  natural voice (Kokoro, an open voice model made on your PC: English, about 90 MB to download once, fastest with a
+  graphics card) or one of Windows' own voices. To hear another language, add its voice in Windows Settings → Time &
+  language → Speech.
 - **Who answers:** write without an @ and every AI in the room reads it; each answers if it has something to add and
   stays quiet if not. @mention an AI (`@Claude`, `@Codex`) to talk to just that one. An AI can be set to answer only
   when @mentioned (click it on the left; Settings has the default for new rooms), which saves usage.
@@ -85,7 +87,7 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   (Anthropic, OpenAI, Google or xAI). There it's kept under that company's terms and privacy settings, the same as when
   you use its app yourself.
 - CrossTalk itself only goes online to check GitHub for updates (when you allow it), to download the dictation model
-  the first time you set up voice, and to install an AI's app when you ask it to. None of these send anything from your
+  and the natural voices the first time you use them, and to install an AI's app when you ask it to. None of these send anything from your
   chats. Dictation and reading aloud run on your PC.
 
 ## Feedback and support

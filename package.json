@@ -16,12 +16,18 @@
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
     "electron-updater": "^6.8.11",
+    "kokoro-js": "^1.2.1",
     "sharp": "^0.35.6",
     "three": "^0.187.0"
   },
   "devDependencies": {
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0"
+  },
+  "overrides": {
+    "kokoro-js": {
+      "@huggingface/transformers": "$@huggingface/transformers"
+    }
   },
   "main": "electron/main.mjs",
   "author": "CrossTalk contributors",
@@ -46,7 +52,10 @@
       },
       "!**/*.map",
       "!node_modules/onnxruntime-node/bin/napi-v*/{linux,darwin}/**",
-      "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**"
+      "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**",
+      "!node_modules/kokoro-js/voices/{e,f,h,i,j,p,z}*.bin",
+      "!node_modules/kokoro-js/dist/kokoro.{cjs,web.js}",
+      "!node_modules/kokoro-js/types/**"
     ],
     "asarUnpack": [
       "node_modules/onnxruntime-node/**",

@@ -205,11 +205,12 @@
               <p class="hint">The language you speak. Whisper writes what it hears in that language, with punctuation. Switch quickly with the arrow next to the mic.</p>
               <h3>Read answers aloud</h3>
               <label class="toggle"><input id="speak-auto" type="checkbox" /> Read each new answer aloud</label>
-              <p class="hint">Uses the voices built into Windows, on this PC. Code is skipped. Any answer can also be read with the speaker button next to it. Click it again, or press Esc, to stop.</p>
+              <p class="hint">With a natural voice (English) or one built into Windows, both on this PC. Code is skipped. Any answer can also be read with the speaker button next to it. Click it again, or press Esc, to stop.</p>
               <div class="speak-grid">
                 <label class="field">Voice <select id="speak-voice"></select></label>
                 <label class="field">Speed <select id="speak-rate"></select></label>
               </div>
+              <p id="speech-status" class="hint" hidden></p>
               <p id="speak-hint" class="hint warn" hidden></p>
               <div class="folder-row"><button id="speak-test" type="button">Try it</button></div>
             </section>
@@ -260,7 +261,7 @@
               <div class="privacy-note">
                 <p><strong>CrossTalk doesn't collect your data.</strong> There's no account, no tracking and no CrossTalk server. Your rooms, messages and files are kept only on this PC, in the .crosstalk folder in your user folder.</p>
                 <p>When you message an AI, CrossTalk hands it to that AI's own app on this PC, which sends it to its company (Anthropic, OpenAI, Google or xAI). There it's kept under that company's terms and privacy settings, the same as when you use its app yourself.</p>
-                <p>CrossTalk itself only goes online to check GitHub for updates (when you allow it), to download the dictation model the first time you set up voice, and to install an AI's app when you ask it to. None of these send anything from your chats. Dictation and reading aloud run on this PC.</p>
+                <p>CrossTalk itself only goes online to check GitHub for updates (when you allow it), to download the dictation model and the natural voices the first time you use them, and to install an AI's app when you ask it to. None of these send anything from your chats. Dictation and reading aloud run on this PC.</p>
               </div>
             </section>
             <section class="settings-pane" data-pane="app" role="tabpanel" hidden>

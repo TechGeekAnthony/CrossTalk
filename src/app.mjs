@@ -26,6 +26,7 @@ import { runAgent } from "./agents.mjs";
 import { connector as realConnector } from "./connect.mjs";
 import { pickFolder as realPickFolder } from "./folders.mjs";
 import { createVoice, MAX_SECONDS, SAMPLE_RATE } from "./voice.mjs";
+import { createSpeech, NATURAL_VOICES } from "./speech.mjs";
 import { loadRooms, removeRoom, saveRoom, saveRoomList } from "./rooms.mjs";
 import { claudeConversations, projectInstructions } from "./history.mjs";
 import { exportFileName, toHtml, toJson, toMarkdown } from "./export.mjs";
@@ -90,7 +91,7 @@ const VERSION = JSON.parse(fs.readFileSync(path.join(PUBLIC, "..", "package.json
 const tokensText = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M` : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n));
 const sizeText = (n) => (n < 1024 ? `${n} bytes` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
-export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, contextSize = 30, connector = realConnector, pickFolder = realPickFolder, voice: givenVoice, updates = null, desktop = null, version = VERSION, limitsReader = readLimits }) {
+export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, contextSize = 30, connector = realConnector, pickFolder = realPickFolder, voice: givenVoice, speech: givenSpeech, updates = null, desktop = null, version = VERSION, limitsReader = readLimits }) {
   const rooms = loadRooms(home);
   const roomById = (id) => rooms.find((r) => r.id === id);
   // A room's working folder for the AIs: its project folder, or an empty folder of its own.
@@ -130,6 +131,8 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
 
   // Dictation (Whisper on this PC): its state goes to the window with everything else.
   const voice = givenVoice ?? createVoice({ home, onChange: () => broadcast() });
+  // Natural voices for reading answers aloud (Kokoro on this PC), downloaded the first time one is picked.
+  const speech = givenSpeech ?? createSpeech({ home, onChange: () => broadcast() });
   let hearing = Promise.resolve(); // one recording turned into text at a time
 
   const byId = (id) => agents.find((a) => a.id === id);
@@ -146,6 +149,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     paused,
     maxHops,
     voice: voice.state(),
+    speech: { ...speech.state(), voices: NATURAL_VOICES },
     rooms: rooms.map((r) => ({
       id: r.id,
       name: r.name,
@@ -602,7 +606,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   }
   const reply = (res, code, body, type = "text/plain; charset=utf-8") => {
     res.writeHead(code, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
-    res.end(typeof body === "string" ? body : JSON.stringify(body));
+    res.end(typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body));
   };
   function readJson(req, limit = 32_768) {
     return new Promise((resolve, reject) => {
@@ -737,7 +741,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         uploads.set(fid, meta);
         return reply(res, 200, meta, "application/json");
       }
-      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/rooms/create", "/api/rooms/delete", "/api/claude-history", "/api/updates", "/api/export", "/api/models", "/api/agent-choice", "/api/compact", "/api/room-agent", "/api/room-instructions", "/api/settings", "/api/limits", "/api/search", "/api/backup", "/api/restore", "/api/delete-old", "/api/desktop", "/api/quit"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/speech-setup", "/api/speak", "/api/rooms/create", "/api/rooms/delete", "/api/claude-history", "/api/updates", "/api/export", "/api/models", "/api/agent-choice", "/api/compact", "/api/room-agent", "/api/room-instructions", "/api/settings", "/api/limits", "/api/search", "/api/backup", "/api/restore", "/api/delete-old", "/api/desktop", "/api/quit"].includes(url.pathname)) {
         if (!okPage(req)) return reply(res, 403, "Only the CrossTalk window on this PC can do that. Reload it and try again.");
         let body;
         try {
@@ -796,6 +800,18 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
             return reply(res, 200, { restored: true, safety: restore(path.resolve(folder)) }, "application/json");
           } catch (err) {
             return reply(res, 400, err.message);
+          }
+        }
+        if (url.pathname === "/api/speech-setup") {
+          speech.load().catch(() => {}); // (downloads the natural voices the first time; the window follows the progress)
+          return reply(res, 200, { ok: true }, "application/json");
+        }
+        if (url.pathname === "/api/speak") {
+          // (a sentence or two of an answer, in a natural voice, as a WAV file the window plays)
+          try {
+            return reply(res, 200, await speech.speak(body.text, body.voice, body.speed), "audio/wav");
+          } catch (err) {
+            return reply(res, 500, speech.state().error ?? `Couldn't read that aloud: ${String(err.message).split("\n")[0]}`);
           }
         }
         if (url.pathname === "/api/voice-setup") {
