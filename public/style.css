@@ -832,3 +832,6 @@ textarea.rules:focus { border-color: var(--accent); }
 .room-dialog .seg button { border: 0; border-radius: 0; background: none; color: var(--dim); padding: 7px 14px; }
 .room-dialog .seg button + button { border-left: 1px solid var(--line); }
 .room-dialog .seg button[aria-checked="true"] { background: var(--owner); color: var(--text); }
+.privacy-note { border: 1px solid var(--line); background: var(--panel-2); border-radius: 10px; padding: 4px 14px; color: var(--dim); font-size: 13px; line-height: 1.5; }
+.privacy-note p { margin: 8px 0; }
+.privacy-note strong { color: var(--text); }

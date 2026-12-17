@@ -77,6 +77,17 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 - **No endless loops:** AIs can hand the chat to each other only 3 times in a row before CrossTalk waits for you.
   **Pause all AIs** stops everything at once.
 
+## Privacy
+
+- **CrossTalk doesn't collect your data.** There's no account, no tracking and no CrossTalk server. Your rooms,
+  messages and files are kept only on your PC, in `~/.crosstalk`.
+- When you message an AI, CrossTalk hands it to that AI's own app on your PC, which sends it to its company
+  (Anthropic, OpenAI, Google or xAI). There it's kept under that company's terms and privacy settings, the same as when
+  you use its app yourself.
+- CrossTalk itself only goes online to check GitHub for updates (when you allow it), to download the dictation model
+  the first time you set up voice, and to install an AI's app when you ask it to. None of these send anything from your
+  chats. Dictation and reading aloud run on your PC.
+
 ## Getting started
 
 **On Windows:** download `CrossTalk-Setup.exe` from the Releases page and open it. It installs for you only by default (no
