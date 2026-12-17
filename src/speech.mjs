@@ -102,7 +102,14 @@ export function createSpeech({ home, onChange = () => {} }) {
     const job = queue.then(async () => {
       const model = await load();
       if (!t) return wav(new Float32Array(0), 24000);
-      const audio = await model.generate(t, { voice: v, speed: s });
+      // (the 16-bit model now and then makes nothing but invalid numbers, so a piece comes out silent: about 1 piece in
+      // 9, for every voice, depending on the voice and the piece's length (measured 2026-12-17). Made again a touch faster
+      // or slower, it comes out right; the difference can't be heard)
+      let audio;
+      for (const nudge of [1, 1.02, 0.98, 1.05, 0.95, 1.1, 0.9]) {
+        audio = await model.generate(t, { voice: v, speed: Math.min(2, Math.max(0.5, s * nudge)) });
+        if (audio.audio.every(Number.isFinite)) break;
+      }
       return wav(audio.audio, audio.sampling_rate);
     });
     queue = job.catch(() => {});
@@ -115,7 +122,7 @@ export function createSpeech({ home, onChange = () => {} }) {
 // 32-bit float samples → a 16-bit PCM WAV file.
 export function wav(samples, rate) {
   const data = Buffer.alloc(samples.length * 2);
-  for (let i = 0; i < samples.length; i++) data.writeInt16LE(Math.round(Math.max(-1, Math.min(1, samples[i])) * 32767), i * 2);
+  for (let i = 0; i < samples.length; i++) data.writeInt16LE(Number.isFinite(samples[i]) ? Math.round(Math.max(-1, Math.min(1, samples[i])) * 32767) : 0, i * 2);
   const head = Buffer.alloc(44);
   head.write("RIFF", 0);
   head.writeUInt32LE(36 + data.length, 4);
