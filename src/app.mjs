@@ -72,6 +72,8 @@ const PAGE_HEADERS = {
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' data: blob:; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
 const MAX_TEXT = 8000;
+// CrossTalk's GitHub repository: where Feedback opens a new issue
+const GITHUB_REPO = "Whatnah78/CrossTalk";
 const MAX_FILE = 25 * 1024 * 1024; // one picture or file, up to 25 MB
 // Pictures the window shows inline. Anything else (SVG and HTML included) is only ever offered as a download, so a
 // file can't run anything in the CrossTalk window.
@@ -134,6 +136,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   const save = (room) => saveRoom(home, room);
   const view = () => ({
     version,
+    github: GITHUB_REPO,
     settings,
     limits,
     // (the desktop app's start-up settings; null when CrossTalk runs with `npm start`)

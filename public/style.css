@@ -835,3 +835,10 @@ textarea.rules:focus { border-color: var(--accent); }
 .privacy-note { border: 1px solid var(--line); background: var(--panel-2); border-radius: 10px; padding: 4px 14px; color: var(--dim); font-size: 13px; line-height: 1.5; }
 .privacy-note p { margin: 8px 0; }
 .privacy-note strong { color: var(--text); }
+/* Support The Project: Buy Me a Coffee's button (their yellow, black text and outline, rounded) */
+.bmc-button { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; padding: 5px 12px; background: #ffdd00; color: #000; border: 2px solid #000; border-radius: 10px; font-family: "Bree Serif", "Rockwell", "Roboto Slab", Georgia, serif; font-weight: 700; font-size: 14px; white-space: nowrap; text-decoration: none; box-shadow: 0 1px 2px rgba(190, 190, 190, 0.5); transition: transform 0.1s, box-shadow 0.1s; }
+.bmc-button:hover { box-shadow: 0 2px 8px rgba(255, 221, 0, 0.35); transform: translateY(-1px); }
+.bmc-emoji { font-size: 16px; line-height: 1; }
+.room-head .attach { white-space: nowrap; flex-shrink: 0; }
+.room-title { min-width: 60px; }
+@media (max-width: 1100px) { .bmc-more { display: none; } }

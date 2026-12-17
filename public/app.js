@@ -1772,3 +1772,25 @@ $("quit-app").onclick = () => call("/api/quit", {}).catch((err) => alert(err.mes
 
 connect();
 text.focus();
+
+// ---------- feedback (a new issue on CrossTalk's GitHub page, posted by the person with their own account) ----------
+
+$("feedback").onclick = () => {
+  $("feedback-dialog").returnValue = "";
+  $("feedback-dialog").showModal();
+  $("feedback-title").focus();
+};
+$("feedback-dialog").addEventListener("close", () => {
+  if ($("feedback-dialog").returnValue !== "send") return;
+  const kind = $("feedback-kind").value;
+  const title = $("feedback-title").value.trim() || kind;
+  let body = $("feedback-text").value.trim();
+  if ($("feedback-info").checked) {
+    const windows = /Windows NT 10\.0/.test(navigator.userAgent) ? "Windows 10 or 11" : (navigator.userAgent.match(/\(([^;)]+)/)?.[1] ?? "unknown");
+    body += `\n\n---\nCrossTalk ${state.version} · ${windows}`;
+  }
+  const url = `https://github.com/${state.github}/issues/new?title=${encodeURIComponent(`[${kind}] ${title}`)}&body=${encodeURIComponent(body)}`;
+  window.open(url, "_blank", "noopener"); // (the desktop app opens it in the browser)
+  $("feedback-title").value = "";
+  $("feedback-text").value = "";
+});

@@ -43,6 +43,7 @@
           <span id="room-info" class="room-info"></span>
         </div>
         <div class="attach">
+          <button id="feedback" class="delete-room" type="button" title="Share an idea or tell us what went wrong, on GitHub">Feedback</button>
           <button id="room-rules" class="delete-room" type="button" title="Instructions every AI follows in this room">Instructions</button>
           <button id="files-button" class="delete-room" type="button">Files</button>
           <button id="export" class="delete-room" type="button" aria-haspopup="menu">Export chat</button>
@@ -53,6 +54,8 @@
           </div>
         </div>
         <button id="delete-room" class="delete-room" type="button" hidden>Delete room</button>
+        <!-- (Buy Me a Coffee's button, drawn here rather than loaded from their site: opens in the browser) -->
+        <a id="support" class="bmc-button" href="https://buymeacoffee.com/townai" target="_blank" rel="noopener noreferrer" title="Opens Buy Me a Coffee in your browser"><span class="bmc-emoji" aria-hidden="true">🤖</span>Support<span class="bmc-more">&nbsp;The Project</span></a>
       </header>
       <div id="log" class="log" aria-live="polite"></div>
       <div id="typing" class="typing"></div>
@@ -349,6 +352,29 @@
         <div class="dialog-buttons">
           <button type="submit" value="cancel" class="plain">Cancel</button>
           <button type="submit" value="save">Save</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="feedback-dialog" class="room-dialog">
+      <form method="dialog">
+        <h2>Feedback</h2>
+        <p class="hint">Ideas and problems go to CrossTalk's page on GitHub, where everyone working on it reads them. This opens there in your browser, filled in, and you post it with your GitHub account.</p>
+        <label class="field">What kind
+          <select id="feedback-kind">
+            <option value="Idea">An idea</option>
+            <option value="Problem">Something went wrong</option>
+            <option value="Feedback">Something else</option>
+          </select>
+        </label>
+        <label class="field">Title <input id="feedback-title" maxlength="120" placeholder="In a few words" autocomplete="off" /></label>
+        <label class="field">Details
+          <textarea id="feedback-text" class="rules" rows="6" maxlength="5000" placeholder="What would you like, or what happened and what you expected?"></textarea>
+        </label>
+        <label class="toggle"><input id="feedback-info" type="checkbox" checked /> Add CrossTalk's version and Windows version</label>
+        <p class="hint">Posts on GitHub are public. Nothing from your chats is added, only what you write here.</p>
+        <div class="dialog-buttons">
+          <button type="submit" value="cancel" class="plain">Cancel</button>
+          <button type="submit" value="send">Continue on GitHub</button>
         </div>
       </form>
     </dialog>

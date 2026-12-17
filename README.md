@@ -88,6 +88,12 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   the first time you set up voice, and to install an AI's app when you ask it to. None of these send anything from your
   chats. Dictation and reading aloud run on your PC.
 
+## Feedback and support
+
+- **Feedback** (top right of every room) opens a new issue on CrossTalk's GitHub page in your browser, filled in with
+  what you wrote; you post it with your GitHub account.
+- **Support The Project** opens CrossTalk's Buy Me a Coffee page in your browser.
+
 ## Getting started
 
 **On Windows:** download `CrossTalk-Setup.exe` from the Releases page and open it. It installs for you only by default (no
