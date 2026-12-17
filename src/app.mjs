@@ -962,6 +962,9 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         clearInterval(tidyTimer);
         for (const res of clients) res.end();
         server.close(() => resolve());
+        // (and drop the connections still open: the desktop app's browser keeps an idle one open after its window is
+        // gone, and the server would wait for it forever, leaving CrossTalk half-closed with no window)
+        server.closeAllConnections();
       }),
   };
 }

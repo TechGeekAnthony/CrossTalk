@@ -102,6 +102,22 @@ async function start(mode, options = {}) {
   return { port, secret, send, post, state, until, stop, home };
 }
 
+test("closing finishes even while a browser keeps an idle connection open", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
+  const app = createApp({ home, agents: fakeAgents("echo"), limitsReader: async () => ({ unavailable: "test", at: Date.now() }) });
+  const port = await app.listen(0);
+  // (like the desktop app's browser: one request, then the connection is kept open, idle)
+  const agent = new http.Agent({ keepAlive: true });
+  await new Promise((resolve, reject) => http.get({ host: "127.0.0.1", port, path: "/api/state", agent }, (res) => res.resume().on("end", resolve)).on("error", reject));
+  try {
+    const closed = await Promise.race([app.close().then(() => true), new Promise((r) => setTimeout(() => r(false), 3000))]);
+    assert.equal(closed, true, "close() waited on the idle connection");
+  } finally {
+    agent.destroy();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("an @mentioned AI answers in the chat, and carries on the same session next time", async () => {
   const t = await start("echo");
   try {

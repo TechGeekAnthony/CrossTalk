@@ -163,7 +163,9 @@ app.on("before-quit", (e) => {
   if (closing || !crosstalk) return;
   e.preventDefault(); // (stop any AI that's still thinking, then quit)
   closing = true;
-  crosstalk.close().finally(() => app.quit());
+  // (if stopping takes too long, quit anyway: a CrossTalk left running with no window would keep the app from opening)
+  const force = setTimeout(() => app.exit(0), 4000);
+  crosstalk.close().finally(() => (clearTimeout(force), app.quit()));
 });
 
 app.whenReady().then(start).catch((err) => {
