@@ -25,11 +25,16 @@ export function loadSettings(home) {
   };
 }
 
+// (the desktop app keeps "Check for updates automatically" in the same file: what's there besides these is kept)
 export function saveSettings(home, settings) {
   const file = path.join(home, "settings.json");
   fs.mkdirSync(home, { recursive: true });
+  let saved = {};
+  try {
+    saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {}
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(settings, null, 1));
+  fs.writeFileSync(tmp, JSON.stringify({ ...saved, ...settings }, null, 1));
   fs.renameSync(tmp, file);
 }
 

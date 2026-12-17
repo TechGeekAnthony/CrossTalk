@@ -1,7 +1,8 @@
 // Updates for the installed app, from CrossTalk's releases on GitHub (no server of our own). With "Check for updates
 // automatically" on (the default), the app checks a little after it starts and every 6 hours, downloads a new version
-// in the background, and offers to restart into it (it also installs when the app is next closed). With it off,
-// nothing is checked until the user clicks "Check now". The choice is saved in ~/.crosstalk/settings.json.
+// in the background, and Settings' "Check for updates" button turns into "Update" (it also installs when the app is
+// next closed). With it off, nothing is checked until the user clicks that button, which then downloads the update the
+// same way. Updating installs quietly and opens CrossTalk again. The choice is saved in ~/.crosstalk/settings.json.
 
 import { app } from "electron";
 import fs from "node:fs";
@@ -55,14 +56,20 @@ export function createUpdates({ home, onChange }) {
     check,
     setAuto(on) {
       settings.autoUpdate = Boolean(on);
+      // (the chat's own settings share this file: read it again and change only this one)
+      let saved = {};
+      try {
+        saved = JSON.parse(fs.readFileSync(file, "utf8"));
+      } catch {}
       fs.mkdirSync(home, { recursive: true });
-      fs.writeFileSync(file, JSON.stringify(settings, null, 1));
+      fs.writeFileSync(file, JSON.stringify({ ...saved, autoUpdate: settings.autoUpdate }, null, 1));
       autoUpdater.autoInstallOnAppQuit = settings.autoUpdate;
       schedule();
       onChange();
     },
     install() {
-      if (state.status === "ready") setImmediate(() => autoUpdater.quitAndInstall());
+      // (quietly, with no installer windows, and CrossTalk opens again once the new version is in)
+      if (state.status === "ready") setImmediate(() => autoUpdater.quitAndInstall(true, true));
     },
   };
 }

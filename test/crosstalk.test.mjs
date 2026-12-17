@@ -141,6 +141,20 @@ test("desktop settings: the close button setting is saved, and Quit CrossTalk as
   }
 });
 
+test("changing a setting keeps the desktop app's update choice in the same file", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
+  fs.writeFileSync(path.join(home, "settings.json"), JSON.stringify({ autoUpdate: false }));
+  const t = await start("echo", { home });
+  try {
+    assert.equal((await t.post("/api/settings", { alerts: { at: 60 } })).status, 200);
+    const saved = JSON.parse(fs.readFileSync(path.join(home, "settings.json"), "utf8"));
+    assert.equal(saved.autoUpdate, false);
+    assert.equal(saved.alerts.at, 60);
+  } finally {
+    await t.stop();
+  }
+});
+
 test("an @mentioned AI answers in the chat, and carries on the same session next time", async () => {
   const t = await start("echo");
   try {

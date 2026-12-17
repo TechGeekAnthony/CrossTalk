@@ -27,7 +27,7 @@
       </div>
       <div id="update-bar" class="update-bar" hidden>
         <span id="update-text"></span>
-        <button id="update-restart" type="button">Restart to update</button>
+        <button id="update-restart" type="button">Update and restart</button>
       </div>
       <button id="compact-all" class="pause" type="button" hidden title="Ask each AI here for a summary of its conversation, then carry on from that: frees up room in their context windows">Compact all AIs here</button>
       <button id="pause" class="pause" type="button">Pause all AIs</button>
@@ -268,9 +268,9 @@
               </div>
               <h3>Updates</h3>
               <label class="toggle"><input id="auto-update" type="checkbox" /> Check for updates automatically</label>
-              <p class="hint">When this is on, CrossTalk checks its releases on GitHub a little after it opens and every few hours, downloads a new version in the background, and asks you to restart into it. Checking tells GitHub that someone checked, never anything from your chats.</p>
+              <p class="hint">When this is on, CrossTalk checks its releases on GitHub a little after it opens and every few hours, downloads a new version in the background, and the button below turns into Update. With it off, the button checks when you click it. Updating closes CrossTalk, installs the new version, and opens it again. Checking tells GitHub that someone checked, never anything from your chats.</p>
               <div class="folder-row">
-                <button id="check-now" type="button">Check now</button>
+                <button id="check-now" type="button">Check for updates</button>
                 <span id="update-status" class="hint"></span>
               </div>
             </section>

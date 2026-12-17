@@ -623,6 +623,7 @@ a.file:hover {
 .update-bar { display: flex; flex-direction: column; gap: 6px; padding: 10px; margin-bottom: 8px; border: 1px solid var(--accent); border-radius: 10px; font-size: 13px; }
 .update-bar[hidden] { display: none; }
 .update-bar button { background: var(--accent); color: var(--bg); border: 0; border-radius: 8px; padding: 6px 10px; font: inherit; font-weight: 600; cursor: pointer; }
+#check-now.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; }
 .toggle { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; cursor: pointer; }
 .toggle input { width: 16px; height: 16px; accent-color: var(--accent); }
 

@@ -486,19 +486,24 @@ function drawUpdates() {
   const bar = $("update-bar");
   bar.hidden = u?.status !== "ready";
   if (u?.status === "ready") $("update-text").textContent = `CrossTalk ${u.newVersion} is ready.`;
+  // (one button: Check for updates, then Checking… and Downloading…, then Update once the new version is downloaded,
+  // whether that check was automatic or clicked)
+  const ready = u?.status === "ready";
+  $("check-now").textContent = ready ? `Update to ${u.newVersion}` : u?.status === "checking" ? "Checking…" : u?.status === "downloading" ? `Downloading… ${u.progress}%` : "Check for updates";
+  $("check-now").classList.toggle("primary", ready);
   $("auto-update").disabled = !u?.available;
   $("auto-update").checked = Boolean(u?.auto);
-  $("check-now").disabled = !u?.available || ["checking", "downloading", "ready"].includes(u?.status);
+  $("check-now").disabled = !u?.available || ["checking", "downloading"].includes(u?.status);
   $("update-status").textContent = !u
     ? "Updates come with the installed CrossTalk app (this copy was started with npm start)."
     : !u.available
       ? "This copy of CrossTalk wasn't built with a place to get updates from."
       : {
           idle: "",
-          checking: "Checking…",
+          checking: "",
           "up-to-date": "You have the latest version.",
-          downloading: `Downloading ${u.newVersion}: ${u.progress}%`,
-          ready: `${u.newVersion} is ready: restart to update.`,
+          downloading: `Getting version ${u.newVersion}.`,
+          ready: `Version ${u.newVersion} is ready. CrossTalk will close, update, and open again.`,
           error: u.error,
         }[u.status] ?? "";
 }
@@ -717,7 +722,7 @@ function openSettings(tab) {
 }
 
 $("auto-update").onchange = (e) => updates({ action: "auto", on: e.target.checked });
-$("check-now").onclick = () => updates({ action: "check" });
+$("check-now").onclick = () => updates({ action: state.updates?.status === "ready" ? "install" : "check" });
 $("update-restart").onclick = () => updates({ action: "install" });
 
 function connect() {
