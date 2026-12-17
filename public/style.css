@@ -827,6 +827,10 @@ textarea.rules:focus { border-color: var(--accent); }
 .speak.on { color: var(--accent); }
 .speak-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 10px; }
 .speak-grid select { width: 100%; }
+.voice-each { display: flex; flex-direction: column; gap: 8px; }
+.voice-row { display: grid; grid-template-columns: 90px 1fr auto; align-items: center; gap: 10px; }
+.voice-row select { width: 100%; }
+.voice-row .voice-who { font-weight: 600; }
 .mic-menu .menu-sep { border-top: 1px solid var(--line); margin: 4px 0; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; align-self: flex-start; }
 .room-dialog .seg button { border: 0; border-radius: 0; background: none; color: var(--dim); padding: 7px 14px; }

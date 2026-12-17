@@ -139,7 +139,7 @@ function drawMessages() {
       const say = el("button", `speak${speaking === m.id ? " on" : ""}`, speaking === m.id ? "■" : "🔊");
       say.type = "button";
       say.title = speaking === m.id ? "Stop reading" : "Read this aloud";
-      say.onclick = () => (speaking === m.id ? stopSpeaking() : speak([{ id: m.id, text: m.text }]));
+      say.onclick = () => (speaking === m.id ? stopSpeaking() : speak([{ id: m.id, text: m.text, from: m.from }]));
       meta.append(say);
     }
     body.append(meta);
@@ -2023,15 +2023,17 @@ let speakQueue = [];
 const localVoices = () => (window.speechSynthesis?.getVoices() ?? []).filter((v) => v.localService);
 const naturalReady = () => ["ready", "downloaded"].includes(state.speech?.status);
 // (the natural voice picked, if one is; once they're downloaded, Heart unless a Windows voice was picked)
-function pickNatural() {
-  const want = localStorage.getItem("crosstalk-voice");
+// (each AI can have its own voice, "crosstalk-voice-<id>"; with none, the main one)
+const voiceOf = (from) => (from && localStorage.getItem(`crosstalk-voice-${from}`)) || localStorage.getItem("crosstalk-voice");
+function pickNatural(from) {
+  const want = voiceOf(from);
   if (want?.startsWith("kokoro:")) return want.slice(7);
   if (!want && naturalReady()) return state.speech.voices[0]?.id ?? null;
   return null;
 }
-function pickVoice() {
+function pickVoice(from) {
   const voices = localVoices();
-  const want = localStorage.getItem("crosstalk-voice");
+  const want = voiceOf(from);
   return voices.find((v) => v.voiceURI === want) ?? voices.find((v) => v.lang?.toLowerCase().startsWith(dictationLang())) ?? voices.find((v) => v.default) ?? voices[0] ?? null;
 }
 // (what's worth hearing: code and links are named, not read out)
@@ -2053,7 +2055,7 @@ function pieces(s) {
   return out.filter((x) => x.trim());
 }
 function speak(items, withNames = false) {
-  if (!window.speechSynthesis && !pickNatural()) return showError("This window can't read aloud.");
+  if (!window.speechSynthesis && !pickNatural(items[0]?.from)) return showError("This window can't read aloud.");
   if (!withNames) stopSpeaking();
   speakQueue.push(...items);
   if (!speaking) nextSpeech();
@@ -2069,9 +2071,9 @@ function nextSpeech() {
   drawMessages();
   const rate = Number(localStorage.getItem("crosstalk-rate") || "1");
   const parts = pieces(`${item.who ? `${item.who}: ` : ""}${sayable(item.text)}`);
-  const natural = pickNatural();
+  const natural = pickNatural(item.from);
   if (natural && parts.length) return void speakNatural(item.id, parts, natural, rate);
-  const voice = pickVoice();
+  const voice = pickVoice(item.from);
   parts.forEach((p, i) => {
     const u = new SpeechSynthesisUtterance(p);
     if (voice) (u.voice = voice), (u.lang = voice.lang);
@@ -2150,10 +2152,10 @@ function readNew() {
   heard[r.id] = last;
   if (!speakAuto()) return;
   const answers = fresh.filter((m) => m.from !== "owner" && m.from !== "system" && m.text);
-  if (answers.length) speak(answers.map((m) => ({ id: m.id, text: m.text, who: agentById(m.from)?.name })), true);
+  if (answers.length) speak(answers.map((m) => ({ id: m.id, text: m.text, from: m.from, who: agentById(m.from)?.name })), true);
 }
-function drawVoices() {
-  const box = $("speak-voice");
+// (the voices to pick from: the natural ones, then Windows' own)
+function voiceOptions() {
   const voices = localVoices();
   const natural = el("optgroup");
   natural.label = naturalReady() ? "Natural voices (English)" : "Natural voices (English, about 160 MB to download)";
@@ -2161,14 +2163,68 @@ function drawVoices() {
   const windows = el("optgroup");
   windows.label = "Windows voices";
   windows.append(...voices.map((v) => option(v.voiceURI, `${v.name.replace(/^Microsoft\s+/, "").replace(/\s+-\s+/, " · ")}`)));
-  if (!voices.length) windows.append(option("", "No Windows voices found on this PC"));
-  box.replaceChildren(natural, windows);
+  if (!voices.length) windows.append(Object.assign(option("", "No Windows voices found on this PC"), { disabled: true }));
+  return [natural, windows];
+}
+// (a natural voice picked before they're downloaded: asks first, then downloads them. False if the owner says no.)
+function okNatural(v) {
+  if (!v.startsWith("kokoro:") || naturalReady() || state.speech?.status === "downloading" || state.speech?.status === "loading") return true;
+  const ok = confirm("Natural voices are made on this PC by Kokoro, an open voice model, so what's read never leaves it.\n\nThey need a one-time download of about 160 MB. Download them now?");
+  if (ok) call("/api/speech-setup", {}).catch((err) => showError(err.message));
+  return ok;
+}
+// Each AI's own voice (or the main one).
+function drawVoiceEach() {
+  const box = $("voice-each");
+  box.replaceChildren();
+  const ais = state.agents.filter(usable);
+  if (!ais.length) return box.append(el("p", "hint", "Connect an AI first (on the left)."));
+  for (const a of ais) {
+    const row = el("div", "voice-row");
+    const pick = el("select");
+    pick.setAttribute("aria-label", `${a.name}'s voice`);
+    pick.append(option("", "Same as above"), ...voiceOptions());
+    const own = localStorage.getItem(`crosstalk-voice-${a.id}`) ?? "";
+    pick.value = own;
+    if (pick.value !== own) pick.value = ""; // (a Windows voice that's gone from this PC)
+    pick.onchange = () => {
+      if (!okNatural(pick.value)) return drawVoiceEach();
+      if (pick.value) localStorage.setItem(`crosstalk-voice-${a.id}`, pick.value);
+      else localStorage.removeItem(`crosstalk-voice-${a.id}`);
+    };
+    const test = el("button", null, "Try");
+    test.type = "button";
+    test.title = `Hear ${a.name}'s voice`;
+    test.onclick = () => speak([{ id: `test-${a.id}`, text: `Hi, I'm ${a.name}. This is how my answers sound.`, from: a.id }]);
+    const who = el("span", "voice-who", a.name);
+    who.style.color = a.color;
+    row.append(who, pick, test);
+    box.append(row);
+  }
+}
+// A different voice for each AI: natural ones (a mix of women and men, American and British), or Windows' own.
+const MIX = ["am_michael", "af_heart", "bf_emma", "am_fenrir", "af_bella", "bm_george", "af_nicole", "am_puck"];
+$("voice-mix").onclick = () => {
+  const ais = state.agents.filter(usable);
+  const windows = localVoices().map((v) => v.voiceURI);
+  let pool = MIX.filter((id) => state.speech?.voices?.some((v) => v.id === id)).map((id) => `kokoro:${id}`);
+  if (!naturalReady() && windows.length >= Math.min(2, ais.length)) pool = windows;
+  else if (!okNatural(pool[0] ?? "")) return;
+  if (!pool.length) return showError("There are no voices to pick from on this PC yet.");
+  ais.forEach((a, i) => localStorage.setItem(`crosstalk-voice-${a.id}`, pool[i % pool.length]));
+  drawVoiceEach();
+};
+function drawVoices() {
+  const box = $("speak-voice");
+  const voices = localVoices();
+  box.replaceChildren(...voiceOptions());
   const nat = pickNatural();
   box.value = nat ? `kokoro:${nat}` : (pickVoice()?.voiceURI ?? "");
   drawSpeechStatus();
   $("speak-rate").replaceChildren(...[0.8, 0.9, 1, 1.15, 1.3, 1.5, 1.75].map((r) => option(String(r), r === 1 ? "Normal" : `${r}×`)));
   $("speak-rate").value = localStorage.getItem("crosstalk-rate") || "1";
   $("speak-auto").checked = speakAuto();
+  drawVoiceEach();
   // (no Windows voice for the language you speak: say how to add one)
   const lang = dictationLang();
   const missing = !nat && voices.length && !voices.some((v) => v.lang?.toLowerCase().startsWith(lang));
@@ -2199,11 +2255,7 @@ function drawSpeechStatus() {
 window.speechSynthesis?.addEventListener?.("voiceschanged", () => $("settings-dialog").open && drawVoices());
 $("speak-voice").onchange = (e) => {
   const v = e.target.value;
-  if (v.startsWith("kokoro:") && !naturalReady() && state.speech?.status !== "downloading" && state.speech?.status !== "loading") {
-    const ok = confirm("Natural voices are made on this PC by Kokoro, an open voice model, so what's read never leaves it.\n\nThey need a one-time download of about 160 MB. Download them now?");
-    if (!ok) return drawVoices();
-    call("/api/speech-setup", {}).catch((err) => showError(err.message));
-  }
+  if (!okNatural(v)) return drawVoices();
   localStorage.setItem("crosstalk-voice", v);
   drawVoices();
 };
