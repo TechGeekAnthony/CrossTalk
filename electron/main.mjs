@@ -39,9 +39,14 @@ function saveDesktop() {
 }
 // (only the installed app signs itself up to start with Windows: a copy run from the project folder would sign up
 // Electron itself, and a test copy with its own app data would take the installed app's place)
+// The entry in Windows' start-up list always has the same name. (Without a name, Electron names it after the app id
+// of the moment, which changes once the window is made, so turning it off missed an entry made under the old name.)
+const LOGIN_NAME = "CrossTalk";
+const OLD_LOGIN_NAMES = ["electron.app.CrossTalk", "app.crosstalk.desktop"];
 function applyLoginItem() {
   if (!app.isPackaged || process.env.CROSSTALK_USER_DATA) return;
-  app.setLoginItemSettings({ openAtLogin: Boolean(desktopSettings.startWithWindows), args: [AT_LOGIN] });
+  for (const name of OLD_LOGIN_NAMES) app.setLoginItemSettings({ openAtLogin: false, name });
+  app.setLoginItemSettings({ openAtLogin: Boolean(desktopSettings.startWithWindows), args: [AT_LOGIN], name: LOGIN_NAME });
 }
 const desktop = {
   state: () => ({ startWithWindows: Boolean(desktopSettings.startWithWindows), startMinimized: Boolean(desktopSettings.startMinimized), installed: app.isPackaged && !process.env.CROSSTALK_USER_DATA }),
@@ -71,10 +76,8 @@ async function start() {
   Menu.setApplicationMenu(null);
   const updates = createUpdates({ home, onChange: () => crosstalk?.refresh() });
   const agents = await detectAgents();
-  if (desktopSettings.firstRun) {
-    saveDesktop();
-    applyLoginItem(); // (on by default: the first time the app runs, it signs up to start with Windows)
-  }
+  if (desktopSettings.firstRun) saveDesktop(); // (on by default: the first time the app runs, it signs up to start with Windows)
+  applyLoginItem(); // (each start, so Windows' list matches the setting, also after an update moved the app)
   crosstalk = createApp({
     home,
     agents,
