@@ -156,3 +156,19 @@ Your chat is saved in `~/.crosstalk` on your PC.
 ```
 npm test
 ```
+
+## License
+
+Copyright © 2026 TechGeekAnthony.
+
+CrossTalk is free software: you can share it and change your own copy under the terms of the
+[GNU General Public License, version 3](LICENSE) or (at your option) any later version. It comes with no warranty.
+Any copy you share must stay free and open under the same license.
+
+CrossTalk is developed only by its author (with the help of AIs); outside changes aren't taken. To suggest something
+or report a problem, use **Feedback** in the app (it opens an issue here).
+
+CrossTalk includes other open-source parts under their own licenses, among them eSpeak NG (GPL-3.0, inside the
+natural voices' `phonemizer`), Kokoro (Apache-2.0), Whisper (MIT), transformers.js (Apache-2.0), Electron (MIT) and
+three.js (MIT). Claude, Codex, ChatGPT, Gemini and Grok are their companies' names for their own products: CrossTalk
+isn't made or endorsed by Anthropic, OpenAI, Google or xAI, and runs each one's own tool with your own account.
