@@ -45,6 +45,7 @@
         <div class="attach">
           <button id="feedback" class="delete-room" type="button" title="Share an idea or tell us what went wrong, on GitHub">Feedback</button>
           <button id="room-rules" class="delete-room" type="button" title="Instructions every AI follows in this room">Instructions</button>
+          <button id="project-button" class="delete-room" type="button" title="This room's code (what changed, branches, GitHub) and its memory">Project</button>
           <button id="files-button" class="delete-room" type="button">Files</button>
           <button id="export" class="delete-room" type="button" aria-haspopup="menu">Export chat</button>
           <div id="export-menu" class="menu right" role="menu" hidden>
@@ -91,6 +92,34 @@
           </select>
         </div>
         <div id="files-list" class="files-list"></div>
+      </aside>
+      <aside id="project-panel" class="files-panel project-panel" hidden>
+        <div class="files-head">
+          <strong>Project</strong>
+          <span id="project-status" class="hint"></span>
+          <button id="project-refresh" class="unshare" type="button" title="Look again">↻</button>
+          <button id="project-close" class="unshare" type="button" title="Close">×</button>
+        </div>
+        <div class="project-body">
+          <div id="project-code"></div>
+          <section class="p-section">
+            <div class="p-title"><span>Instructions</span><button id="p-rules" class="p-small" type="button">Edit</button></div>
+            <p id="p-rules-text" class="p-hint"></p>
+          </section>
+          <section class="p-section">
+            <div class="p-title"><span>Memory</span><span id="memory-count" class="p-hint"></span></div>
+            <p class="p-hint">Notes every AI gets in each conversation, so you don't have to repeat them. Ask an AI to "remember" something and it saves a note here too.</p>
+            <div id="memory-list" class="memory-list"></div>
+            <form id="memory-form" class="memory-form">
+              <input id="memory-text" maxlength="500" placeholder="Add a note, like: we use tabs, not spaces" autocomplete="off" />
+              <select id="memory-scope" title="Who gets it">
+                <option value="room">This room</option>
+                <option value="all">Every room</option>
+              </select>
+              <button type="submit">Add</button>
+            </form>
+          </section>
+        </div>
       </aside>
       <form id="composer" class="composer">
         <div id="chips" class="chips"></div>
@@ -332,6 +361,32 @@
           <span class="spacer"></span>
           <button type="submit" value="cancel">Cancel</button>
           <button id="agent-save" type="submit" value="save">Save</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="diff-dialog" class="model-dialog diff-dialog">
+      <div class="model-head">
+        <strong id="diff-name"></strong>
+        <span id="diff-note" class="hint"></span>
+        <button id="diff-close" type="button">Close</button>
+      </div>
+      <div id="diff-view" class="diff-view"></div>
+    </dialog>
+    <dialog id="commit-dialog" class="room-dialog">
+      <form id="commit-form" method="dialog">
+        <h2>Commit changes</h2>
+        <p class="hint">Saves the ticked files as a new commit on <strong id="commit-branch"></strong>. Nothing goes to GitHub until you push.</p>
+        <label class="field">Message
+          <textarea id="commit-message" class="rules" rows="3" maxlength="5000" placeholder="What changed, in a line (like: Add the login page)"></textarea>
+        </label>
+        <div class="field">
+          <span>Files <button id="commit-all" class="p-small" type="button">Tick all</button></span>
+          <div id="commit-files" class="commit-files"></div>
+        </div>
+        <div id="commit-error" class="error" hidden></div>
+        <div class="dialog-buttons">
+          <button id="commit-cancel" type="button" class="plain">Cancel</button>
+          <button id="commit-go" type="submit">Commit</button>
         </div>
       </form>
     </dialog>

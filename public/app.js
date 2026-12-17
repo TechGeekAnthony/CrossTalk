@@ -350,6 +350,7 @@ function draw() {
   drawUpdates();
   drawRulesButton();
   if (!$("files-panel").hidden) loadFiles();
+  if (!$("project-panel").hidden) projectFor === room().id ? drawMemory() : loadProject();
   if ($("settings-dialog").open) drawSettingsLive();
   checkAlerts();
   readNew();
@@ -469,14 +470,353 @@ function showInChat(f) {
 }
 
 $("files-button").onclick = () => {
-  const panel = $("files-panel");
-  panel.hidden = !panel.hidden;
-  if (!panel.hidden) $("search-panel").hidden = true;
-  $("files-button").classList.toggle("on", !panel.hidden);
-  if (!panel.hidden) loadFiles();
+  showPanel("files-panel");
+  if (!$("files-panel").hidden) loadFiles();
 };
 $("files-close").onclick = () => $("files-button").click();
 for (const id of ["files-search", "files-type", "files-who", "files-scope"]) $(id).addEventListener("input", drawFiles);
+
+// ---------- the Project panel: the room's code (what changed, branches, GitHub), its instructions and memory ----------
+
+let project = null; // what the server said about the room's folder: { folders, folder, info }
+let projectFor = null; // (the room it's about)
+let projectBranches = [];
+let projectBusy = "";
+let projectFolder = null; // (the folder picked when the room has more than one)
+let projectSeq = 0;
+const KIND = { modified: ["M", "Changed"], added: ["A", "Added"], new: ["N", "New file"], deleted: ["D", "Deleted"], conflict: ["!", "Conflict: needs fixing"] };
+const SECRETISH = /(^|\/)(\.env(\..*)?|.*\.(pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa)|credentials?(\.\w+)?|secrets?(\.\w+)?)$/i;
+
+async function loadProject() {
+  const seq = ++projectSeq;
+  const id = room().id;
+  if (projectFor !== id) (project = null), (projectFolder = null);
+  projectFor = id;
+  $("project-status").textContent = "Looking…";
+  try {
+    const data = await call("/api/project", { room: id, folder: projectFolder });
+    let names = [];
+    if (data.info?.repo) names = (await call("/api/project/branches", { room: id, folder: data.folder }).catch(() => ({ branches: [] }))).branches;
+    if (seq !== projectSeq) return;
+    project = data;
+    projectFolder = data.folder ?? null;
+    projectBranches = names;
+    $("project-status").textContent = "";
+  } catch (err) {
+    if (seq !== projectSeq) return;
+    project = { error: err.message };
+    $("project-status").textContent = "";
+  }
+  drawProject();
+}
+
+// A button's work: shows what's happening, then the panel as it is after.
+async function projectDo(label, route, body, after) {
+  if (projectBusy) return;
+  projectBusy = label;
+  drawProject();
+  try {
+    const out = await call(`/api/project/${route}`, { room: room().id, folder: projectFolder, ...body });
+    if (out.info) project.info = out.info;
+    after?.(out);
+    projectBusy = "";
+    await loadProject();
+  } catch (err) {
+    projectBusy = "";
+    drawProject();
+    alert(err.message);
+  }
+}
+
+const pButton = (label, fn, cls = "p-small") => {
+  const b = el("button", cls, label);
+  b.type = "button";
+  b.onclick = fn;
+  b.disabled = Boolean(projectBusy);
+  return b;
+};
+const pSection = (title, ...right) => {
+  const s = el("section", "p-section");
+  const t = el("div", "p-title");
+  t.append(el("span", null, title), ...right);
+  s.append(t);
+  return s;
+};
+
+function drawProject() {
+  const box = $("project-code");
+  box.replaceChildren();
+  drawMemory();
+  $("project-status").textContent = projectBusy ? `${projectBusy}…` : $("project-status").textContent === "Looking…" ? "Looking…" : "";
+  if (!project) return;
+  if (project.error) return box.append(el("p", "p-note error", project.error));
+  if (!project.folders?.length) {
+    const s = pSection("Code");
+    s.append(el("p", "p-hint", "This room has no project folder. Make a project room (+ New room, then choose a folder), or share a folder here with +. If it's a git repository, its changes, branches and GitHub link show up here."));
+    return box.append(s);
+  }
+
+  // Folder (a pick when the room has more than one)
+  const where = pSection("Folder");
+  if (project.folders.length > 1) {
+    const pick = el("select", "p-select");
+    for (const f of project.folders) pick.append(Object.assign(el("option", null, f.name), { value: f.path, title: f.path }));
+    pick.value = project.folder;
+    pick.onchange = () => {
+      projectFolder = pick.value;
+      loadProject();
+    };
+    where.append(pick);
+  } else where.append(el("div", "p-strong", project.folders[0].name));
+  const info = project.info;
+  where.append(el("div", "p-hint p-path", info?.repo ? info.root : project.folder));
+  box.append(where);
+  if (!info?.repo) {
+    where.append(el("p", "p-hint", "This folder isn't a git repository, so there are no changes or branches to show. (Git keeps track of what changes in a folder: start it there with git init.)"));
+    return;
+  }
+
+  // Branch
+  const br = pSection("Branch");
+  const row = el("div", "p-row");
+  const sel = el("select", "p-select");
+  const names = projectBranches.length ? projectBranches : info.branch ? [info.branch] : [];
+  if (info.detached || !info.branch) sel.append(Object.assign(el("option", null, info.branch ?? "No commits yet"), { value: "" }));
+  for (const n of names) sel.append(Object.assign(el("option", null, n), { value: n }));
+  sel.value = info.detached ? "" : info.branch ?? "";
+  sel.disabled = Boolean(projectBusy) || !info.hasHead;
+  sel.title = "Switch to another branch";
+  sel.onchange = () => {
+    if (!sel.value || sel.value === info.branch) return;
+    projectDo(`Switching to ${sel.value}`, "switch", { branch: sel.value });
+  };
+  const newBranch = pButton("New branch", () => {
+    form.hidden = !form.hidden;
+    if (!form.hidden) input.focus();
+  });
+  newBranch.disabled ||= !info.hasHead;
+  row.append(sel, newBranch);
+  const form = el("form", "p-row");
+  form.hidden = true;
+  const input = el("input", "p-input");
+  input.placeholder = "New branch name, like fix/login";
+  input.maxLength = 120;
+  const make = el("button", "p-small", "Create");
+  make.type = "submit";
+  form.append(input, make);
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const name = input.value.trim();
+    if (name) projectDo(`Making ${name}`, "switch", { branch: name, create: true });
+  };
+  br.append(row, form);
+  const sync = !info.remote ? "" : !info.upstream ? "This branch isn't on GitHub yet." : info.ahead || info.behind ? [info.ahead && `${info.ahead} commit${info.ahead === 1 ? "" : "s"} to push`, info.behind && `${info.behind} to pull`].filter(Boolean).join(" · ") : `Up to date with ${info.upstream} (as of the last push or pull).`;
+  if (sync) br.append(el("p", "p-hint", sync));
+  box.append(br);
+
+  // GitHub
+  const gh = pSection("GitHub");
+  if (info.remote) {
+    const link = el("a", "p-link", info.remote.github ?? info.remote.url);
+    if (info.remote.web) {
+      link.href = info.remote.web;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.title = "Open it in your browser";
+    }
+    const acts = el("div", "p-row");
+    acts.append(
+      pButton(info.ahead ? `Push (${info.ahead})` : "Push", () => projectDo("Pushing", "push", {})),
+      pButton(info.behind ? `Pull (${info.behind})` : "Pull", () => projectDo("Pulling", "pull", {})),
+      pButton("Change link", () => (linkForm.hidden = !linkForm.hidden)),
+    );
+    gh.append(link, acts);
+  } else gh.append(el("p", "p-hint", "Not linked. Make the repository on github.com first (it can be empty), then paste its link here."));
+  const linkForm = el("form", "p-row");
+  linkForm.hidden = Boolean(info.remote);
+  const linkInput = el("input", "p-input");
+  linkInput.placeholder = "https://github.com/you/project or you/project";
+  const linkGo = el("button", "p-small", "Link");
+  linkGo.type = "submit";
+  linkForm.append(linkInput, linkGo);
+  linkForm.onsubmit = (e) => {
+    e.preventDefault();
+    if (linkInput.value.trim()) projectDo("Linking", "link", { url: linkInput.value.trim() });
+  };
+  gh.append(linkForm, el("p", "p-hint", "Push and Pull use git's own GitHub sign-in (it may open a sign-in window the first time). CrossTalk never sees or keeps your GitHub password."));
+  box.append(gh);
+
+  // Changes
+  const counts = el("span", "p-counts");
+  if (info.files.length) counts.append(el("span", "p-add", `+${info.add.toLocaleString()}`), el("span", "p-del", `−${info.del.toLocaleString()}`));
+  const commitButton = pButton("Commit…", openCommit);
+  commitButton.disabled ||= !info.files.length || !info.branch;
+  const ch = pSection("Changes", counts, commitButton);
+  if (!info.files.length) ch.append(el("p", "p-hint", info.hasHead ? "Nothing changed since the last commit." : "No files yet."));
+  const list = el("div", "p-files");
+  for (const f of info.files) {
+    const item = el("button", "p-file");
+    item.type = "button";
+    const [letter, what] = KIND[f.kind];
+    const badge = el("span", `p-kind k-${f.kind}`, letter);
+    badge.title = what;
+    const slash = f.path.lastIndexOf("/");
+    const name = el("span", "p-name");
+    name.append(el("span", "p-dir", f.path.slice(0, slash + 1)), f.path.slice(slash + 1));
+    const nums = el("span", "p-counts");
+    if (f.binary) nums.append(el("span", "p-hint", "binary"));
+    else nums.append(el("span", "p-add", `+${f.add}`), el("span", "p-del", `−${f.del}`));
+    item.append(badge, name, nums);
+    item.title = `${what}: ${f.path}`;
+    item.onclick = () => openDiff(f);
+    list.append(item);
+  }
+  if (info.more) list.append(el("p", "p-hint", `…and ${info.more} more files.`));
+  ch.append(list);
+  box.append(ch);
+}
+
+function drawMemory() {
+  const r = room();
+  $("p-rules-text").textContent = r.instructions?.trim() ? r.instructions.trim() : "None for this room. (Instructions for every AI, and for each one, are in Settings.)";
+  const list = $("memory-list");
+  list.replaceChildren();
+  const groups = [["This room", "room", r.memory ?? []], ["Every room", "all", state.memory ?? []]];
+  let total = 0;
+  for (const [title, scope, notes] of groups) {
+    if (!notes.length) continue;
+    total += notes.length;
+    list.append(el("div", "memory-group", title));
+    for (const n of notes) {
+      const row = el("div", "memory-note");
+      const by = n.by === "owner" ? "You" : agentById(n.by)?.name ?? n.by;
+      const body = el("div", "memory-body");
+      body.append(el("div", null, n.text), el("div", "p-hint", `${by} · ${new Date(n.at).toLocaleDateString([], { dateStyle: "medium" })}`));
+      const x = el("button", "unshare", "×");
+      x.type = "button";
+      x.title = "Remove this note";
+      x.onclick = () => call("/api/memory", { room: r.id, scope, action: "remove", id: n.id }).catch((err) => alert(err.message));
+      row.append(body, x);
+      list.append(row);
+    }
+  }
+  if (!total) list.append(el("p", "p-hint", "No notes yet."));
+  $("memory-count").textContent = total ? `${total} note${total === 1 ? "" : "s"}` : "";
+}
+$("memory-form").onsubmit = (e) => {
+  e.preventDefault();
+  const t = $("memory-text");
+  if (!t.value.trim()) return;
+  call("/api/memory", { room: room().id, scope: $("memory-scope").value, action: "add", text: t.value })
+    .then(() => (t.value = ""))
+    .catch((err) => alert(err.message));
+};
+$("p-rules").onclick = () => $("room-rules").click();
+
+// One file's changes: removed lines in red, added in green, with line numbers on both sides.
+async function openDiff(f) {
+  $("diff-name").textContent = f.path;
+  $("diff-note").textContent = "Loading…";
+  const view = $("diff-view");
+  view.replaceChildren();
+  $("diff-dialog").showModal();
+  let d;
+  try {
+    d = await call("/api/project/diff", { room: room().id, folder: projectFolder, file: f.path });
+  } catch (err) {
+    $("diff-note").textContent = err.message;
+    return;
+  }
+  $("diff-note").textContent = `${KIND[f.kind][1]} · ${f.binary ? "binary" : `+${f.add} −${f.del}`}${d.cut ? " · too long to show it all" : ""}`;
+  let a = 0;
+  let b = 0;
+  const rows = document.createDocumentFragment();
+  for (const line of d.text.replace(/\n$/, "").split("\n")) {
+    const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+    let cls = "ctx";
+    let left = "";
+    let right = "";
+    if (hunk) {
+      a = Number(hunk[1]);
+      b = Number(hunk[2]);
+      cls = "hunk";
+    } else if (/^(\+\+\+|---) |^new file: |^Binary|^\\ No newline/.test(line)) cls = "meta";
+    else if (line.startsWith("+")) (cls = "add"), (right = b++);
+    else if (line.startsWith("-")) (cls = "del"), (left = a++);
+    else (left = a++), (right = b++);
+    const row = el("div", `d-row d-${cls}`);
+    row.append(el("span", "d-num", left === "" ? "" : String(left)), el("span", "d-num", right === "" ? "" : String(right)), el("span", "d-text", cls === "hunk" || cls === "meta" ? line : line.slice(1) || " "));
+    rows.append(row);
+  }
+  view.append(rows);
+}
+$("diff-close").onclick = () => $("diff-dialog").close();
+
+function openCommit() {
+  const info = project?.info;
+  if (!info?.files.length) return;
+  $("commit-branch").textContent = info.branch;
+  $("commit-error").hidden = true;
+  const box = $("commit-files");
+  box.replaceChildren();
+  for (const f of info.files) {
+    const label = el("label", "commit-file");
+    const tick = el("input");
+    tick.type = "checkbox";
+    tick.value = f.path;
+    const secret = SECRETISH.test(f.path);
+    tick.checked = !secret;
+    label.append(tick, el("span", `p-kind k-${f.kind}`, KIND[f.kind][0]), el("span", "p-name", f.path));
+    if (secret) label.append(el("span", "p-warn", "may hold a password or key: left out"));
+    box.append(label);
+  }
+  $("commit-dialog").showModal();
+  $("commit-message").focus();
+}
+$("commit-all").onclick = () => $("commit-files").querySelectorAll("input").forEach((t) => (t.checked = true));
+$("commit-cancel").onclick = () => $("commit-dialog").close();
+$("commit-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const files = [...$("commit-files").querySelectorAll("input:checked")].map((t) => t.value);
+  const message = $("commit-message").value.trim();
+  const err = $("commit-error");
+  err.hidden = true;
+  $("commit-go").disabled = true;
+  try {
+    const out = await call("/api/project/commit", { room: room().id, folder: projectFolder, message, files });
+    $("commit-dialog").close();
+    $("commit-message").value = "";
+    const done = String(out.done ?? "").match(/^\[(\S+)[^\]]*\]\s*(.*)/);
+    toast(done ? `Committed to ${done[1]}: ${done[2]}` : `Committed: ${message.split("\n")[0]}`);
+    project.info = out.info;
+    loadProject();
+  } catch (x) {
+    err.textContent = x.message;
+    err.hidden = false;
+  } finally {
+    $("commit-go").disabled = false;
+  }
+};
+
+function showPanel(which) {
+  for (const [panel, button] of [["files-panel", "files-button"], ["project-panel", "project-button"], ["search-panel", null]]) {
+    const on = panel === which && $(panel).hidden;
+    if (panel === which || !$(panel).hidden) $(panel).hidden = !on;
+    if (button) $(button).classList.toggle("on", !$(panel).hidden);
+  }
+}
+$("project-button").onclick = () => {
+  showPanel("project-panel");
+  if ($("project-panel").hidden) return;
+  drawMemory();
+  loadProject();
+};
+$("project-close").onclick = () => $("project-button").click();
+$("project-refresh").onclick = () => loadProject();
+// (looking again when the window comes back: the owner may have changed files or committed in their editor)
+window.addEventListener("focus", () => {
+  if (!$("project-panel").hidden && !projectBusy) loadProject();
+});
 
 // ---------- settings and updates ----------
 
@@ -1513,8 +1853,10 @@ async function runSearch() {
     $("search-count").textContent = err.message;
   }
   if (seq !== searchSeq) return;
-  $("files-panel").hidden = true;
-  $("files-button").classList.remove("on");
+  for (const [p, b] of [["files-panel", "files-button"], ["project-panel", "project-button"]]) {
+    $(p).hidden = true;
+    $(b).classList.remove("on");
+  }
   panel.hidden = false;
   $("search-count").textContent = `${results.length}${results.length === 200 ? "+" : ""} ${results.length === 1 ? "message" : "messages"}`;
   const list = $("search-list");

@@ -4,6 +4,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { cleanNotes } from "./memory.mjs";
 
 const readJson = (file, fallback) => {
   try {
@@ -50,10 +51,12 @@ export function loadRooms(home) {
       muted: Array.isArray(data.muted) ? data.muted.filter((x) => typeof x === "string") : [],
       quiet: Array.isArray(data.quiet) ? data.quiet.filter((x) => typeof x === "string") : null,
       instructions: typeof data.instructions === "string" ? data.instructions : "",
+      // (this room's memory: notes every AI here gets, see memory.mjs)
+      memory: cleanNotes(data.memory),
     };
   });
 }
 
-export const saveRoom = (home, room) => writeJson(path.join(home, "rooms", room.id, "chat.json"), { messages: room.messages, sessions: room.sessions, shared: room.shared, choices: room.choices ?? {}, usage: room.usage ?? {}, muted: room.muted ?? [], quiet: room.quiet ?? [], instructions: room.instructions ?? "" });
+export const saveRoom = (home, room) => writeJson(path.join(home, "rooms", room.id, "chat.json"), { messages: room.messages, sessions: room.sessions, shared: room.shared, choices: room.choices ?? {}, usage: room.usage ?? {}, muted: room.muted ?? [], quiet: room.quiet ?? [], instructions: room.instructions ?? "", memory: room.memory ?? [] });
 export const saveRoomList = (home, rooms) => writeJson(path.join(home, "rooms.json"), rooms.map((r) => Object.fromEntries(META.map((k) => [k, r[k] ?? null]))));
 export const removeRoom = (home, id) => fs.rmSync(path.join(home, "rooms", id), { recursive: true, force: true });

@@ -15,6 +15,9 @@ import { parseAgyModels, parseGrokModels, runChoice, validChoice } from "../src/
 import { parseAgyUsage, parseClaudeUsage, parseCodexLimits } from "../src/limits.mjs";
 import { createApp } from "../src/app.mjs";
 import { NATURAL_VOICES, wav } from "../src/speech.mjs";
+import { extractMemory } from "../src/memory.mjs";
+import { githubUrl, remoteInfo } from "../src/git.mjs";
+import { execFileSync } from "node:child_process";
 import { AGENTS, claudeAdapter, codexAdapter, isSignedIn, grokAdapter, agyAdapter, runAgent } from "../src/agents.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-agent.mjs");
@@ -997,4 +1000,93 @@ test("each tool gets its model and effort in its own words", () => {
   has(grokAdapter.args({ session: "s", isNew: true, promptFile: "f", model: "grok-4.6", effort: "low" }), "-m", "grok-4.6", "--reasoning-effort", "low");
   has(agyAdapter.args({ model: "gemini-4-neon-low" }), "--model", "gemini-4-neon-low");
   assert.ok(!claudeAdapter.args({ session: "s", isNew: true }).includes("--model"));
+});
+
+test("memory: notes from the owner and from an AI reach every AI, once, and again when they change", async () => {
+  const t = await start("memory");
+  try {
+    assert.deepEqual(extractMemory("Sure.\n```memory\n- one\n2. two\n\n```\nDone."), { text: "Sure.\n\nDone.", notes: ["one", "two"] });
+    await t.post("/api/memory", { scope: "all", action: "add", text: "The owner's name is Sam." });
+    await t.post("/api/memory", { room: "general", action: "add", text: "We use tabs." });
+    await t.send("@Claude hi");
+    let c = await t.until((s) => s.messages.some((m) => m.from === "claude"));
+    assert.equal(c.messages.find((m) => m.from === "claude").text, "memory: - The owner's name is Sam. | For this room: | - We use tabs.");
+    await t.send("@Claude again");
+    c = await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 2);
+    assert.equal(c.messages.filter((m) => m.from === "claude")[1].text, "memory: none");
+    // (Codex saves one: the block is taken out of its answer, and the owner is told)
+    await t.send("@Codex remember the deadline is Friday");
+    c = await t.until((s) => s.messages.some((m) => m.from === "system" && /Codex saved/.test(m.text)));
+    assert.equal(c.messages.find((m) => m.from === "codex").text, "Noted.");
+    const s = await (await fetch(`http://127.0.0.1:${t.port}/api/state`)).json();
+    const notes = s.rooms.find((r) => r.id === "general").memory;
+    assert.deepEqual(notes.map((n) => [n.text, n.by]), [["We use tabs.", "owner"], ["the deadline is Friday", "codex"]]);
+    // (Claude is told about the change; Codex, which saved it, isn't told again)
+    await t.send("@Claude and now");
+    c = await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 3);
+    assert.match(c.messages.filter((m) => m.from === "claude")[2].text, /^memory: changed: .*the deadline is Friday/);
+    await t.send("@Codex next");
+    c = await t.until((s) => s.messages.filter((m) => m.from === "codex").length === 2);
+    assert.equal(c.messages.filter((m) => m.from === "codex")[1].text, "memory: none");
+    // (removing every note: they're told once)
+    for (const n of notes) await t.post("/api/memory", { room: "general", action: "remove", id: n.id });
+    await t.post("/api/memory", { scope: "all", action: "remove", id: s.memory[0].id });
+    await t.send("@Claude last");
+    c = await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 4);
+    assert.equal(c.messages.filter((m) => m.from === "claude")[3].text, "memory: removed");
+    assert.equal((await t.post("/api/memory", { room: "general", action: "remove", id: "nope" })).status, 400);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("the Project panel: changes, a file's diff, commit, branches and GitHub link, only in the room's own folder", async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-repo-"));
+  const git = (...args) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { cwd: repo, encoding: "utf8" });
+  git("init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(repo, "a.txt"), "one\ntwo\n");
+  git("add", "-A");
+  git("commit", "-qm", "first");
+  fs.writeFileSync(path.join(repo, "a.txt"), "one\nTWO\nthree\n");
+  fs.writeFileSync(path.join(repo, "[new].txt"), "x\n");
+  fs.writeFileSync(path.join(repo, ".env"), "KEY=1\n");
+  const t = await start("echo", { pickFolder: async () => repo });
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const { id } = await (await t.post("/api/rooms/create", { name: "Code", folder: picked.path })).json();
+    const p = async (route, body = {}) => {
+      const res = await t.post(`/api/project${route}`, { room: id, ...body });
+      return res.ok ? res.json() : { status: res.status, error: await res.text() };
+    };
+    const { info } = await p("");
+    assert.equal(info.branch, "main");
+    assert.deepEqual(info.files.map((f) => [f.path, f.kind, f.add, f.del]).sort(), [[".env", "new", 1, 0], ["[new].txt", "new", 1, 0], ["a.txt", "modified", 2, 1]]);
+    const d = await p("/diff", { file: "a.txt" });
+    assert.match(d.text, /^-two$/m);
+    assert.match(d.text, /^\+three$/m);
+    assert.equal((await p("/diff", { file: "../outside.txt" })).status, 400);
+    // (a commit takes only the ticked files, even one whose name looks like a pattern)
+    assert.equal((await p("/commit", { message: "", files: ["a.txt"] })).status, 400);
+    const done = await p("/commit", { message: "Change a", files: ["a.txt", "[new].txt"] });
+    assert.deepEqual(done.info.files.map((f) => f.path), [".env"]);
+    assert.equal(git("log", "-1", "--format=%s").trim(), "Change a");
+    // (branches)
+    assert.equal((await p("/switch", { branch: "-f", create: true })).status, 400);
+    assert.equal((await p("/switch", { branch: "fix/one", create: true })).info.branch, "fix/one");
+    assert.deepEqual((await p("/branches")).branches.sort(), ["fix/one", "main"]);
+    assert.equal((await p("/switch", { branch: "main" })).info.branch, "main");
+    assert.equal((await p("/switch", { branch: "nope" })).status, 400);
+    // (GitHub: only a GitHub link; never a password in what's shown)
+    assert.equal((await p("/link", { url: "https://example.com/a/b" })).status, 400);
+    assert.equal((await p("/link", { url: "someone/project" })).info.remote.github, "someone/project");
+    assert.equal(git("remote", "get-url", "origin").trim(), "https://github.com/someone/project.git");
+    assert.equal(remoteInfo("https://me:secret@github.com/a/b.git").url, "https://github.com/a/b.git");
+    assert.equal(githubUrl("git@github.com:a/b.git"), "git@github.com:a/b.git");
+    // (a folder that isn't the room's is never used; a room with no folder has nothing to show)
+    assert.equal((await p("", { folder: os.tmpdir() })).folder, picked.path);
+    assert.deepEqual(await (await t.post("/api/project", { room: "general" })).json(), { folders: [] });
+  } finally {
+    await t.stop();
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
 });

@@ -4,3 +4,6 @@ node_modules/
 .crosstalk/
 dist/
 build/logo-options/
+
+# the teaser video and its source stay on this PC
+teaser/
