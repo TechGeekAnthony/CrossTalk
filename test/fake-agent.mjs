@@ -18,6 +18,7 @@
 //   in a 200K window; asked to compact, it answers "Summary from <name>: ..."; a new conversation that starts from a
 //   summary adds [summary])
 //   rules     answers with the owner's instructions it was given ("none" if none)
+//   code      writes <name>-was-here.txt where it runs and says which folder that was
 //   memory    answers with the memory notes it was given ("none" if none); asked to "remember X", saves X in a
 //             memory block
 //   status-in / status-out   answers a sign-in check the way Claude Code does (signed in / not)
@@ -66,5 +67,11 @@ const rules = given ? `${prompt.includes("changed their instructions") ? "change
 const memo = prompt.match(/CrossTalk's memory(?: changed\. Now)? \([^)]*\):\n<<<\n([\s\S]*?)\n>>>/);
 const remember = lastLine.match(/remember (.+)$/i)?.[1];
 const memory = remember ? `Noted.\n\`\`\`memory\n- ${remember}\n\`\`\`` : `memory: ${memo ? `${prompt.includes("memory changed") ? "changed: " : ""}${memo[1].split("\n").join(" | ")}` : prompt.includes("memory notes were removed") ? "removed" : "none"}`;
-const text = mode === "memory" ? memory : mode === "rules" ? `rules: ${rules}` : prompt.startsWith("CrossTalk is compacting") ? `Summary from ${name}: we said hello.` : mode === "model" ? `model=${passedModel} effort=${passedEffort}` : mode === "roster" ? roster.replaceAll("@", "") : mode === "quiet" && toAll && name === "Codex" ? "PASS." : mode === "draw" ? DRAWING : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
+// (code: writes <name>-was-here.txt in the folder it was started in, as an AI writing code would)
+let coded = "";
+if (mode === "code" && !prompt.startsWith("CrossTalk is compacting")) {
+  fs.writeFileSync(`${name.toLowerCase()}-was-here.txt`, `${name} was here\n`);
+  coded = `I added a file. folder=${process.cwd().split(/[\\/]/).slice(-2).join("/")}${prompt.includes("your own copy of the project at") ? " [coding]" : ""}${prompt.includes("Writing code is off") ? " [off]" : ""}`;
+}
+const text = mode === "code" && coded ? coded : mode === "memory" ? memory : mode === "rules" ? `rules: ${rules}` : prompt.startsWith("CrossTalk is compacting") ? `Summary from ${name}: we said hello.` : mode === "model" ? `model=${passedModel} effort=${passedEffort}` : mode === "roster" ? roster.replaceAll("@", "") : mode === "quiet" && toAll && name === "Codex" ? "PASS." : mode === "draw" ? DRAWING : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
 process.stdout.write(JSON.stringify({ type: "result", is_error: false, result: text, session_id: how === "fork" ? `${session}-copy` : session, usage: { input_tokens: Math.ceil(prompt.length / 4), output_tokens: 7 }, modelUsage: { fake: { inputTokens: Math.ceil(prompt.length / 4), contextWindow: 200000 } } }) + "\n");

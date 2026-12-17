@@ -8,6 +8,13 @@
 //
 // Talk-only: no AI CrossTalk wakes can run commands or edit files on this PC. Each can read the pictures and files the
 // user attached and the folders they shared, so it can look at them.
+//
+// Writing code (a project room where the owner turned it on): an AI that can be kept to one folder gets its own copy of
+// the project (a git worktree on its own branch, see coding.mjs) and may edit files there, and only there: `writable`.
+// Tested 2026-12-17: Claude (edits allowed only under that folder; no commands) and Codex (its workspace-write sandbox:
+// commands and edits only inside that folder, no internet) both refused changes outside it. Gemini's Antigravity can't
+// limit writing to one folder (allowing one folder loses to denying the rest), and Grok couldn't be tested, so those two
+// stay read-only and review.
 
 import { execFile, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -27,6 +34,8 @@ const toolError = (message) => Object.assign(new Error(message), { fromTool: tru
 // CrossTalk's own folders and the shared folders (--add-dir) and ignores the user's own Claude Code settings;
 // --permission-mode dontAsk turns down anything else without asking; --strict-mcp-config skips the user's MCP servers.
 // Secret files Claude is never allowed to read, even inside a shared or project folder (keys, passwords, tokens).
+// A folder in Claude Code's own way of writing it in a permission rule: //c/Users/… on Windows, //home/… elsewhere.
+export const rulePath = (dir) => `//${path.resolve(dir).replace(/\\/g, "/").replace(/^([A-Za-z]):/, (m, d) => d.toLowerCase()).replace(/^\/+/, "")}`;
 // (Codex can't be stopped this way; the window says so.)
 export const SECRET_FILES = ["Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)", "Read(**/*.key)", "Read(**/id_rsa*)", "Read(**/id_ed25519*)", "Read(**/.ssh/**)"];
 
@@ -34,7 +43,7 @@ export const SECRET_FILES = ["Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)
 // the original conversation in Claude Code is never changed. Claude answers with the copy's new id.
 export const claudeAdapter = {
   newSession: () => randomUUID(),
-  args: ({ session, isNew, fork, readable = [], model, effort }) => [
+  args: ({ session, isNew, fork, readable = [], writable = null, model, effort }) => [
     "-p",
     "--output-format",
     "json",
@@ -42,12 +51,15 @@ export const claudeAdapter = {
     ...(effort ? ["--effort", effort] : []),
     "--restricted",
     "--tools",
-    "Read,Glob,Grep",
+    writable ? "Read,Glob,Grep,Edit,Write" : "Read,Glob,Grep",
     "--permission-mode",
     "dontAsk",
     "--strict-mcp-config",
+    // (writing code: editing allowed under its own copy of the project only; everything else stays refused)
+    ...(writable ? ["--allowedTools", `Edit(${rulePath(writable)}/**)`, `Write(${rulePath(writable)}/**)`] : []),
     "--disallowedTools",
     ...SECRET_FILES,
+    ...(writable ? [`Edit(${rulePath(writable)}/.git)`, `Write(${rulePath(writable)}/.git)`] : []),
     ...(readable.length ? ["--add-dir", ...readable] : []),
     ...(isNew ? ["--session-id", session] : fork ? ["--resume", session, "--fork-session"] : ["--resume", session]),
   ],
@@ -141,7 +153,9 @@ export function codexTokenCount(thread = null, home = process.env.CODEX_HOME || 
 
 export const codexAdapter = {
   newSession: null, // Codex makes its own id; CrossTalk reads it from the first answer
-  args: ({ session, outFile, pictures = [], model, effort, context }) => {
+  args: ({ session, outFile, pictures = [], model, effort, context, writable = null }) => {
+    // (writing code: its sandbox lets it change only the folder it runs in, its own copy of the project)
+    const sandbox = writable ? "workspace-write" : "read-only";
     const images = pictures.flatMap((p) => ["--image", p]);
     const off = [
       ...CODEX_OFF.flatMap((name) => ["--disable", name]),
@@ -150,9 +164,11 @@ export const codexAdapter = {
       ...(effort ? ["-c", `model_reasoning_effort=${effort}`] : []),
       ...(Number.isInteger(context) && context > 0 ? ["-c", `model_context_window=${context}`] : []),
     ];
+    // (and it's told which folder that is, so a carried-on conversation can't go back to another one)
+    if (writable) off.push("-C", writable);
     return session
-      ? ["exec", ...off, "--json", "--sandbox", "read-only", "-o", outFile, "resume", ...images, "--skip-git-repo-check", session, "-"]
-      : ["exec", ...off, ...images, "--json", "--sandbox", "read-only", "--skip-git-repo-check", "-o", outFile, "-"];
+      ? ["exec", ...off, "--json", "--sandbox", sandbox, "-o", outFile, "resume", ...images, "--skip-git-repo-check", session, "-"]
+      : ["exec", ...off, ...images, "--json", "--sandbox", sandbox, "--skip-git-repo-check", "-o", outFile, "-"];
   },
   parse(stdout, outText, session) {
     let thread = session ?? null;
@@ -318,6 +334,7 @@ export const AGENTS = [
     handles: ["claude code", "claude"],
     command: "claude",
     adapter: claudeAdapter,
+    codes: true, // (can write code in its own copy of a project: see above)
     reads: "Can only read what you share",
     install: "irm https://claude.ai/install.ps1 | iex",
     login: 'claude auth login   (if "claude" isn\'t found: & "$env:USERPROFILE\\.local\\bin\\claude.exe" auth login)',
@@ -338,6 +355,7 @@ export const AGENTS = [
     handles: ["codex", "chatgpt", "gpt"],
     command: "codex",
     adapter: codexAdapter,
+    codes: true,
     reads: "Can read files on this PC (never change them)",
     install: "npm.cmd install -g @openai/codex",
     login: "codex.cmd login",
@@ -504,14 +522,15 @@ export async function isSignedIn(agent) {
 }
 
 // Wake one AI: send it the prompt, wait for its answer. Resolves to { text, session }.
-export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs = 5 * 60_000, onKill, pictures = [], readable = [], model = null, effort = null, context = null } = {}) {
+export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs = 5 * 60_000, onKill, pictures = [], readable = [], writable = null, model = null, effort = null, context = null } = {}) {
   const isNew = !session;
   if (isNew && agent.adapter.newSession) session = agent.adapter.newSession();
   const outFile = path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}.txt`);
   // (a tool that takes its message from a file gets one only it and CrossTalk use, removed when it's done)
   const promptFile = agent.adapter.promptFile ? path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}-message.txt`) : null;
   if (promptFile) fs.writeFileSync(promptFile, prompt, { mode: 0o600 });
-  const args = agent.adapter.args({ session, isNew, fork, outFile, promptFile, pictures, readable, model, effort, context });
+  if (writable && !agent.codes) throw new Error(`${agent.name} can't write code in CrossTalk.`);
+  const args = agent.adapter.args({ session, isNew, fork, outFile, promptFile, pictures, readable, writable, model, effort, context });
 
   return new Promise((resolve, reject) => {
     let child;

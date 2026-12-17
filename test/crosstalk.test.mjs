@@ -1113,3 +1113,59 @@ test("an AI switched to another model is told once, on its next message in that 
     await t.stop();
   }
 });
+
+test("writing code: each AI edits only its own copy on its own branch; the owner merges and updates", async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-code-"));
+  const git = (...args) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { cwd: repo, encoding: "utf8" });
+  git("init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(repo, "readme.md"), "hi\n");
+  git("add", "-A");
+  git("commit", "-qm", "first");
+  const t = await start("code", { pickFolder: async () => repo });
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const { id } = await (await t.post("/api/rooms/create", { name: "Build", folder: picked.path })).json();
+    const p = async (route, body = {}) => {
+      const res = await t.post(`/api/project${route}`, { room: id, ...body });
+      return res.ok ? res.json() : { status: res.status, error: await res.text() };
+    };
+    // (off at first: an AI works in the owner's folder and is read-only, as always)
+    assert.equal((await p("")).coding.on, false);
+    assert.equal((await p("/merge", { agent: "claude" })).status, 400);
+    assert.equal((await p("/coding", { on: true })).coding.on, true);
+    await t.post("/api/send", { room: id, text: "@Claude @Codex build it" });
+    let s = await t.until((s) => s.messages.filter((m) => /saved its work on crosstalk\//.test(m.text)).length === 2, 15000, id);
+    const said = (who) => s.messages.filter((m) => m.from === who).at(-1).text;
+    assert.equal(said("claude"), "I added a file. folder=code/claude [coding]");
+    assert.equal(said("codex"), "I added a file. folder=code/codex [coding]");
+    // (the owner's folder is untouched; each AI's file is only on its own branch)
+    assert.equal(fs.existsSync(path.join(repo, "claude-was-here.txt")), false);
+    assert.equal(git("show", "crosstalk/claude:claude-was-here.txt").replace(/\r\n/g, "\n"), "Claude was here\n");
+    assert.match(git("log", "-1", "--format=%an|%s", "crosstalk/codex"), /^Codex \(CrossTalk\)\|Codex: I added a file/);
+    let info = await p("");
+    const ai = (who) => info.coding.ais.find((a) => a.id === who);
+    assert.deepEqual(ai("claude").work.files.map((f) => f.path), ["claude-was-here.txt"]);
+    assert.equal(ai("claude").work.ahead, 1);
+    assert.match((await p("/ai-diff", { agent: "claude", file: "claude-was-here.txt" })).text, /^\+Claude was here$/m);
+    // (merging is the owner's click: Claude's work reaches main, Codex's doesn't)
+    await p("/merge", { agent: "claude" });
+    assert.equal(fs.readFileSync(path.join(repo, "claude-was-here.txt"), "utf8").replace(/\r\n/g, "\n"), "Claude was here\n");
+    assert.equal(fs.existsSync(path.join(repo, "codex-was-here.txt")), false);
+    assert.match(git("log", "-1", "--format=%s"), /^Merge Claude's work \(crosstalk\/claude\)/);
+    // (Codex gets it only when the owner updates its copy)
+    info = await p("");
+    assert.equal(ai("codex").work.behind, 2); // (Claude's commit and the merge)
+    await p("/update", { agent: "codex" });
+    info = await p("");
+    assert.equal(ai("codex").work.behind, 0);
+    assert.equal(git("show", "crosstalk/codex:claude-was-here.txt").replace(/\r\n/g, "\n"), "Claude was here\n");
+    // (turned off: back to the owner's folder, read-only, and told so)
+    await p("/coding", { on: false });
+    await t.post("/api/send", { room: id, text: "@Claude still there?" });
+    s = await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 2, 15000, id);
+    assert.match(said("claude"), new RegExp(`folder=${path.basename(path.dirname(repo))}/${path.basename(repo)}`));
+  } finally {
+    await t.stop();
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});

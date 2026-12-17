@@ -230,7 +230,9 @@ function drawAgents() {
       };
     }
     if (usable(a)) who.append(...contextMeter(a, compact));
-    if (usable(a) && a.reads) who.append(el("span", "reads", a.reads));
+    // (in a room where writing code is on, what each one can do there)
+    const reads = room().coding ? (a.codes ? "Writes code in its own copy of this project" : "Reads and reviews the code (can't write it)") : a.reads;
+    if (usable(a) && reads) who.append(el("span", "reads", reads));
     li.append(avatar(a.name, a.color, BUSY.has(here) || here === "compacting" ? "thinking" : here), who);
 
     if (a.status === "soon") li.title = `${a.name} can join in a later version of CrossTalk`;
@@ -518,6 +520,7 @@ async function projectDo(label, route, body, after) {
   try {
     const out = await call(`/api/project/${route}`, { room: room().id, folder: projectFolder, ...body });
     if (out.info) project.info = out.info;
+    if (out.coding) project.coding = out.coding;
     after?.(out);
     projectBusy = "";
     await loadProject();
@@ -674,6 +677,83 @@ function drawProject() {
   if (info.more) list.append(el("p", "p-hint", `…and ${info.more} more files.`));
   ch.append(list);
   box.append(ch);
+  drawCoding(box, info);
+}
+
+// The AIs writing code: on or off, and each AI's branch (what it changed; merge it, or bring your newest work into it).
+const openAi = new Set(); // (AIs whose changed files are shown)
+function drawCoding(box, info) {
+  const c = project.coding;
+  if (!c) return;
+  const sec = pSection("AIs writing code");
+  const names = c.writers.map((w) => w.name).join(" and ");
+  const toggle = el("label", "p-toggle");
+  const tick = el("input");
+  tick.type = "checkbox";
+  tick.checked = c.on;
+  tick.disabled = Boolean(projectBusy) || !c.possible;
+  tick.onchange = () => projectDo(tick.checked ? "Turning it on" : "Turning it off", "coding", { on: tick.checked });
+  toggle.append(tick, el("span", null, `Let ${names} write code here, each on its own branch`));
+  sec.append(toggle);
+  const base = info.branch && !info.detached ? info.branch : null;
+  sec.append(
+    el(
+      "p",
+      "p-hint",
+      !c.possible
+        ? "Make a first commit in this project, then this can be turned on (each AI's copy starts from it)."
+        : `Each gets its own copy of this project and can change only that copy. Nothing reaches ${base ?? "your branch"} until you merge it here. ${c.readers.join(" and ")} can read their work and review it, but can't write code yet (their tools can't be kept to one folder).`,
+    ),
+  );
+  if (c.on && !c.ais.length) sec.append(el("p", "p-hint", "Their copies are made the first time each one answers here."));
+  for (const a of c.ais) {
+    const card = el("div", "ai-card");
+    const head = el("div", "ai-head");
+    const who = el("div", "ai-who");
+    who.append(el("strong", null, a.name), el("span", "p-hint", a.branch));
+    const w = a.work;
+    const counts = el("span", "p-counts");
+    if (w?.files.length) counts.append(el("span", "p-add", `+${w.add}`), el("span", "p-del", `−${w.del}`));
+    head.append(who, counts);
+    card.append(head);
+    const status = a.busy ? `${a.name} is working on it now…` : !w ? "Switch your folder to a branch to compare." : w.ahead ? `${w.ahead} commit${w.ahead === 1 ? "" : "s"}, ${w.files.length} file${w.files.length === 1 ? "" : "s"} changed${w.behind ? ` · ${base} has ${w.behind} newer commit${w.behind === 1 ? "" : "s"} it doesn't have` : ""}` : w.behind ? `Nothing new from ${a.name} · ${base} has ${w.behind} newer commit${w.behind === 1 ? "" : "s"} it doesn't have` : "Nothing new yet.";
+    card.append(el("p", "p-hint", status));
+    const acts = el("div", "p-row p-wrap");
+    const merge = pButton(`Merge into ${base ?? "your branch"}`, () => {
+      if (!confirm(`Merge ${a.name}'s work (${a.branch}: ${w.files.length} file${w.files.length === 1 ? "" : "s"}, +${w.add} −${w.del}) into ${base}?`)) return;
+      projectDo(`Merging ${a.name}'s work`, "merge", { agent: a.id }, () => toast(`Merged ${a.name}'s work into ${base}.`));
+    }, "p-small p-primary");
+    merge.disabled ||= !w?.ahead || a.busy || !base;
+    const update = pButton(`Update from ${base ?? "your branch"}`, () => projectDo(`Updating ${a.name}'s copy`, "update", { agent: a.id }, () => toast(`${a.name}'s copy has your newest work.`)));
+    update.disabled ||= !w?.behind || a.busy || !base;
+    update.title = `Bring ${base ?? "your branch"}'s newest work (like another AI's merged work) into ${a.name}'s copy`;
+    const show = pButton(openAi.has(a.id) ? "Hide changes" : "Changes", () => {
+      openAi.has(a.id) ? openAi.delete(a.id) : openAi.add(a.id);
+      drawProject();
+    });
+    show.disabled ||= !w?.files.length;
+    acts.append(show, merge, update);
+    card.append(acts);
+    if (openAi.has(a.id) && w?.files.length) {
+      const files = el("div", "p-files");
+      for (const f of w.files) {
+        const item = el("button", "p-file");
+        item.type = "button";
+        const slash = f.path.lastIndexOf("/");
+        const name = el("span", "p-name");
+        name.append(el("span", "p-dir", f.path.slice(0, slash + 1)), f.path.slice(slash + 1));
+        const nums = el("span", "p-counts");
+        if (f.binary) nums.append(el("span", "p-hint", "binary"));
+        else nums.append(el("span", "p-add", `+${f.add}`), el("span", "p-del", `−${f.del}`));
+        item.append(name, nums);
+        item.onclick = () => openDiff({ ...f, kind: "modified" }, a);
+        files.append(item);
+      }
+      card.append(files);
+    }
+    sec.append(card);
+  }
+  box.append(sec);
 }
 
 function drawMemory() {
@@ -714,20 +794,20 @@ $("memory-form").onsubmit = (e) => {
 $("p-rules").onclick = () => $("room-rules").click();
 
 // One file's changes: removed lines in red, added in green, with line numbers on both sides.
-async function openDiff(f) {
-  $("diff-name").textContent = f.path;
+async function openDiff(f, ai = null) {
+  $("diff-name").textContent = ai ? `${f.path} · ${ai.name}'s branch` : f.path;
   $("diff-note").textContent = "Loading…";
   const view = $("diff-view");
   view.replaceChildren();
   $("diff-dialog").showModal();
   let d;
   try {
-    d = await call("/api/project/diff", { room: room().id, folder: projectFolder, file: f.path });
+    d = await call(ai ? "/api/project/ai-diff" : "/api/project/diff", { room: room().id, folder: projectFolder, file: f.path, ...(ai ? { agent: ai.id } : {}) });
   } catch (err) {
     $("diff-note").textContent = err.message;
     return;
   }
-  $("diff-note").textContent = `${KIND[f.kind][1]} · ${f.binary ? "binary" : `+${f.add} −${f.del}`}${d.cut ? " · too long to show it all" : ""}`;
+  $("diff-note").textContent = `${ai ? `Compared with ${project.info.branch}` : KIND[f.kind][1]} · ${f.binary ? "binary" : `+${f.add} −${f.del}`}${d.cut ? " · too long to show it all" : ""}`;
   let a = 0;
   let b = 0;
   const rows = document.createDocumentFragment();
