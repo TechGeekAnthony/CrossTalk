@@ -143,7 +143,9 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   let hearing = Promise.resolve(); // one recording turned into text at a time
 
   const byId = (id) => agents.find((a) => a.id === id);
-  const save = (room) => saveRoom(home, room);
+  // (an AI that can answer now: one that isn't set up or signed in just isn't asked, with no notice each time)
+  const ready = (a) => Boolean(a.adapter && a.exe && a.signedIn !== false);
+  const save = (room) => rooms.includes(room) && saveRoom(home, room);
   const view = () => ({
     version,
     github: GITHUB_REPO,
@@ -275,12 +277,27 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   // same thing twice (the first real test: Claude said "go ahead, @Codex" while Codex was writing, and Codex repeated
   // itself). It still sees that message the next time it's woken. The owner's @mentions always wake it.
   const busy = new Map(); // "room|agent" → turns waiting or running
+  // (every answer and compaction running now, with its room: deleting a room or restoring waits for them to stop, as
+  // Windows won't delete a folder an AI is still working in)
+  const running = new Map();
+  const track = (room, p) => {
+    running.set(p, room);
+    p.finally(() => running.delete(p)).catch(() => {});
+    return p;
+  };
+  const settle = (which = () => true, ms = 15_000) =>
+    Promise.race([
+      Promise.allSettled([...running].filter(([, r]) => which(r)).map(([p]) => p)),
+      new Promise((done) => setTimeout(done, ms).unref?.()),
+    ]);
+  // (messages deleted as too old while an answer ran: its place in the chat moves back by as many)
+  const trimmed = new WeakMap();
   function wake(room, id, hop, { byAI = false, extra = "", open = false } = {}) {
     const k = key(room, id);
     if (paused || (byAI && (busy.get(k) ?? 0) > 0)) return;
     busy.set(k, (busy.get(k) ?? 0) + 1);
     const next = (queues.get(k) ?? Promise.resolve())
-      .then(() => turn(room, id, hop, extra, open))
+      .then(() => track(room, turn(room, id, hop, extra, open)))
       .catch(() => {})
       .finally(() => busy.set(k, Math.max(0, (busy.get(k) ?? 0) - 1)));
     queues.set(k, next);
@@ -297,6 +314,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     const s = room.sessions[id] ?? {};
     const started = Boolean(s.session) && !s.fork; // (a conversation carried on from Claude Code starts fresh in CrossTalk)
     const upTo = room.messages.length;
+    const cut0 = trimmed.get(room) ?? 0;
     // (after a compact: the messages since, as far back as a new conversation gets, on top of its summary)
     // (and never anything from while it was muted: `floor`)
     const from = Math.max(s.floor ?? 0, started ? (s.seen ?? 0) : s.summary ? Math.max(s.seen ?? 0, upTo - contextSize) : Math.max(0, upTo - contextSize));
@@ -321,10 +339,14 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       const cwd = code.writable ?? workDir(room);
       // (a conversation can't move to another folder, so one that started elsewhere starts again here, with the recent
       // messages; Claude Code keeps each conversation with the folder it was in)
-      const moved = started && path.resolve(s.cwd ?? workDir(room)) !== path.resolve(cwd);
+      const moved = (started || Boolean(s.fork)) && path.resolve(s.cwd ?? workDir(room)) !== path.resolve(cwd);
       const again = started && !moved;
       const codeNow = code.text ? digest(code.text) : "";
-      const intro = moved ? "You're carrying on in a new conversation in this room (your working folder changed), so here are the recent messages again.\n\n" : "";
+      if (paused || room.muted.includes(id) || !rooms.includes(room)) {
+        activity.delete(k);
+        return broadcast();
+      }
+      const intro = moved && started ? "You're carrying on in a new conversation in this room (your working folder changed), so here are the recent messages again.\n\n" : "";
       const out = await runAgent(agent, prompt(room, agent, moved ? room.messages.slice(Math.max(0, upTo - contextSize), upTo).filter((m) => m.from !== id) : fresh, !again, intro + extra + switched + (again && (s.coding ?? "") !== codeNow ? (code.text ? `${code.text}\n\n` : "Writing code is off in this room now: you can read files again, but not change them.\n\n") : !again && code.text ? `${code.text}\n\n` : ""), s.summary, rules, again && (s.rules ?? "") !== rulesNow, mem, again && (s.memory ?? "") !== memNow), {
         ...pick,
         cwd,
@@ -336,7 +358,11 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         writable: code.writable,
         onKill: (stop) => stoppers.set(k, stop),
       });
-      room.sessions[id] = { session: out.session ?? (moved ? null : s.session), seen: upTo, rules: rulesNow, memory: memNow, model: modelNow, modelName, cwd, coding: codeNow };
+      if (!rooms.includes(room)) {
+        activity.delete(k);
+        return broadcast();
+      }
+      room.sessions[id] = { session: out.session ?? (moved ? null : s.session), seen: Math.max(0, upTo - ((trimmed.get(room) ?? 0) - cut0)), rules: rulesNow, memory: memNow, model: modelNow, modelName, cwd, coding: codeNow };
       record(room, id, out.usage);
       checkLimits(id, { thread: id === "codex" ? out.session : null });
       activity.delete(k);
@@ -368,7 +394,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       }
       for (const c of called) wake(room, c, reply.hop, { byAI: true });
     } catch (err) {
-      if (paused) {
+      if (paused || room.muted.includes(id) || !rooms.includes(room)) {
         activity.delete(k);
         return broadcast();
       }
@@ -470,7 +496,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     const k = key(room, id);
     busy.set(k, (busy.get(k) ?? 0) + 1);
     const next = (queues.get(k) ?? Promise.resolve())
-      .then(() => compactNow(room, id))
+      .then(() => track(room, compactNow(room, id)))
       .catch(() => {})
       .finally(() => busy.set(k, Math.max(0, (busy.get(k) ?? 0) - 1)));
     queues.set(k, next);
@@ -486,6 +512,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     broadcast();
     try {
       const pick = await runChoice(agent, room.choices[id]);
+      if (paused || !rooms.includes(room)) return;
       const out = await runAgent(agent, COMPACT, {
         ...pick,
         cwd: s.cwd && fs.existsSync(s.cwd) ? s.cwd : workDir(room),
@@ -495,6 +522,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         readable: [filesDir, ...(room.folder ? [room.folder] : []), ...room.shared].filter((p) => fs.existsSync(p)),
         onKill: (stop) => stoppers.set(k, stop),
       });
+      if (!rooms.includes(room)) return;
       const summary = out.text.trim().slice(0, 12_000);
       if (!summary) throw new Error("it answered with an empty summary.");
       record(room, id, out.usage ? { ...out.usage, context: null } : null);
@@ -504,7 +532,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       post(room, "system", `${agent.name}'s conversation here was compacted${before ? ` (it was about ${tokensText(before)} tokens)` : ""}. It carries on from its own summary next time.`);
     } catch (err) {
       activity.delete(k);
-      if (!paused) post(room, "system", `Couldn't compact ${agent.name}'s conversation: ${err.message}`);
+      if (!paused && rooms.includes(room)) post(room, "system", `Couldn't compact ${agent.name}'s conversation: ${err.message}`);
     } finally {
       stoppers.delete(k);
       broadcast();
@@ -622,6 +650,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       if (!cut) continue;
       for (const m of r.messages.slice(0, cut)) for (const a of m.attachments ?? []) if (a.id) gone.add(a.id);
       r.messages.splice(0, cut);
+      trimmed.set(r, (trimmed.get(r) ?? 0) + cut);
       // (each AI's place in the chat moves back with it)
       for (const s of Object.values(r.sessions)) {
         if (Number.isInteger(s.seen)) s.seen = Math.max(0, s.seen - cut);
@@ -656,30 +685,37 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     fs.writeFileSync(path.join(dir, "crosstalk-backup.json"), JSON.stringify({ app: "CrossTalk", version, at: new Date().toISOString() }, null, 1));
     return dir;
   }
-  function restore(dir) {
+  async function restore(dir) {
     if (!fs.existsSync(path.join(dir, "crosstalk-backup.json")) || !fs.existsSync(path.join(dir, "rooms.json"))) throw new Error("That folder isn't a CrossTalk backup. Pick the folder named \"CrossTalk backup …\".");
+    const was = paused;
     setPaused(true);
-    // (first, a copy of what's here now, in case the backup was the wrong one)
-    const safety = backup(path.join(home, "before-restore"));
-    for (const name of BACKUP) {
-      fs.rmSync(path.join(home, name), { recursive: true, force: true });
-      const from = path.join(dir, name);
-      if (fs.existsSync(from)) fs.cpSync(from, path.join(home, name), { recursive: true });
+    let safety = null;
+    try {
+      // (the AIs that were answering stop first: Windows won't delete a folder one is still working in)
+      await settle();
+      // (first, a copy of what's here now, in case the backup was the wrong one)
+      safety = backup(path.join(home, "before-restore"));
+      for (const name of BACKUP) {
+        fs.rmSync(path.join(home, name), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+        const from = path.join(dir, name);
+        if (fs.existsSync(from)) fs.cpSync(from, path.join(home, name), { recursive: true });
+      }
+      rooms.splice(0, rooms.length, ...loadRooms(home));
+      for (const k of Object.keys(defaults)) delete defaults[k];
+      Object.assign(defaults, loadChoices(home));
+      settings = loadSettings(home);
+      memory = loadMemory(home);
+      codeRoots.clear();
+      rooms.forEach(fillIn);
+      activity.clear();
+      return safety;
+    } catch (err) {
+      if (safety) err.message += ` What was here before is saved in ${safety}.`;
+      throw err;
+    } finally {
+      setPaused(was);
     }
-    rooms.splice(0, rooms.length, ...loadRooms(home));
-    for (const k of Object.keys(defaults)) delete defaults[k];
-    Object.assign(defaults, loadChoices(home));
-    settings = loadSettings(home);
-    memory = loadMemory(home);
-    rooms.forEach(fillIn);
-    activity.clear();
-    setPaused(false);
-    broadcast();
-    return safety;
   }
-  // (an AI that can answer now: one that isn't set up or signed in just isn't asked, with no notice each time)
-  const ready = (a) => Boolean(a.adapter && a.exe && a.signedIn !== false);
-
   // ---------- rooms ----------
 
   function createRoom({ name, folder, claudeFrom }) {
@@ -701,10 +737,13 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     return room;
   }
 
-  function deleteRoom(room) {
+  async function deleteRoom(room) {
     for (const a of agents) stoppers.get(key(room, a.id))?.();
     rooms.splice(rooms.indexOf(room), 1);
     saveRoomList(home, rooms);
+    codeRoots.delete(room.id);
+    broadcast();
+    await settle((r) => r === room); // (Windows won't delete a folder an AI is still working in)
     removeRoom(home, room.id); // (CrossTalk's copy of the chat; never the project folder itself)
     // (the AIs' copies of the project went with it: git forgets them; their branches stay)
     if (room.folder && Object.keys(room.worktrees ?? {}).length) git(room.folder, ["worktree", "prune"]).catch(() => {});
@@ -1066,7 +1105,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
           if (!folder) return reply(res, 200, { cancelled: true }, "application/json");
           try {
             if (url.pathname === "/api/backup") return reply(res, 200, { saved: backup(path.resolve(folder)) }, "application/json");
-            return reply(res, 200, { restored: true, safety: restore(path.resolve(folder)) }, "application/json");
+            return reply(res, 200, { restored: true, safety: await restore(path.resolve(folder)) }, "application/json");
           } catch (err) {
             return reply(res, 400, err.message);
           }
@@ -1228,7 +1267,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         }
         if (url.pathname === "/api/rooms/delete") {
           if (!room || room.id === "general") return reply(res, 400, "General can't be deleted.");
-          deleteRoom(room);
+          await deleteRoom(room);
           return reply(res, 200, { ok: true }, "application/json");
         }
         if (url.pathname === "/api/connect") {

@@ -6,6 +6,7 @@
 //   pingpong  @mentions the other AI every time (to test the hand-off limit)
 //   nudge     answers "Go ahead, @<the other AI>."
 //   slow      like echo, but takes a moment and leaves out @ signs (so it wakes nobody)
+//   long      like echo, but takes 4 seconds (to stop it, mute it or delete its room while it answers)
 //   fail      exits with an error
 //   where     answers with the folder it was started in
 //   (echo also adds [catch-up] or [rules] when CrossTalk asked for a catch-up or passed on a project's CLAUDE.md, and
@@ -41,6 +42,7 @@ if (mode === "fail") {
 }
 const other = name === "Claude" ? "Codex" : "Claude";
 if (mode === "slow") await new Promise((r) => setTimeout(r, 400));
+if (mode === "long") await new Promise((r) => setTimeout(r, 4000));
 const flags = `${prompt.includes("short catch-up") ? " [catch-up]" : ""}${prompt.includes("its CLAUDE.md") ? " [rules]" : ""}${prompt.includes("the summary you wrote") ? " [summary]" : ""}${prompt.match(/switched you to ([^.]*?) for this room/) ? ` [switched to ${prompt.match(/switched you to ([^.]*?) for this room/)[1]}]` : ""}`;
 // (draw: answers with a drawing, a 3D model and a file, as file blocks, plus one block that's broken)
 const DRAWING = [

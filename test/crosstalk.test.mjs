@@ -95,7 +95,7 @@ async function start(mode, options = {}) {
   };
   const stop = async () => {
     await app.close();
-    fs.rmSync(home, { recursive: true, force: true });
+    if (!options.keepHome) fs.rmSync(home, { recursive: true, force: true });
   };
   const post = (route, body) =>
     fetch(`http://127.0.0.1:${port}${route}`, {
@@ -1167,5 +1167,56 @@ test("writing code: each AI edits only its own copy on its own branch; the owner
   } finally {
     await t.stop();
     fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("starts even when it deletes old messages at start-up", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
+  const t = await start("echo", { home, keepHome: true });
+  await t.send("@Claude hi");
+  await t.until((s) => s.messages.some((m) => m.from === "claude"));
+  await t.post("/api/settings", { keepDays: 30 });
+  await t.stop();
+  // (the messages are now two months old: CrossTalk deletes them as it starts, and the AI that answered still has its
+  // conversation there, which is what used to stop CrossTalk from starting)
+  const file = path.join(home, "rooms", "general", "chat.json");
+  const chat = JSON.parse(fs.readFileSync(file, "utf8"));
+  for (const m of chat.messages) m.at -= 60 * 24 * 3600_000;
+  fs.writeFileSync(file, JSON.stringify(chat));
+  const t2 = await start("echo", { home });
+  try {
+    assert.equal((await t2.state()).messages.length, 0);
+  } finally {
+    await t2.stop();
+  }
+});
+
+test("muting an AI while it answers stops it quietly", async () => {
+  const t = await start("long");
+  try {
+    await t.send("@Claude take your time");
+    await t.until((s) => s.activity.claude === "thinking");
+    assert.equal((await t.post("/api/room-agent", { room: "general", id: "claude", muted: true })).status, 200);
+    const s = await t.until((s) => s.activity.claude !== "thinking", 8000);
+    assert.equal(s.activity.claude, undefined);
+    assert.ok(!s.messages.some((m) => /couldn't answer/.test(m.text)), "no error message");
+    assert.ok(!s.messages.some((m) => m.from === "claude"), "no answer");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("deleting a room while an AI answers in it deletes it for good", async () => {
+  const t = await start("long");
+  try {
+    const { id } = await (await t.post("/api/rooms/create", { name: "Short-lived" })).json();
+    await t.post("/api/send", { room: id, text: "@Claude take your time" });
+    await t.until((s) => s.activity.claude === "thinking", 8000, id);
+    assert.equal((await t.post("/api/rooms/delete", { room: id })).status, 200);
+    await new Promise((r) => setTimeout(r, 1500)); // (anything the stopped answer would still do)
+    assert.equal(fs.existsSync(path.join(t.home, "rooms", id)), false);
+    assert.ok(!(await t.state()).rooms.some((r) => r.id === id));
+  } finally {
+    await t.stop();
   }
 });

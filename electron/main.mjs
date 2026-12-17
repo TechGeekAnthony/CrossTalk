@@ -18,7 +18,10 @@ const PORT = Number(process.env.CROSSTALK_PORT) || 4777;
 
 // (a test copy run from the project folder can keep its own app data, so it runs next to the installed app)
 if (process.env.CROSSTALK_USER_DATA) app.setPath("userData", process.env.CROSSTALK_USER_DATA);
-if (!app.requestSingleInstanceLock()) app.quit(); // (opening it again brings the open window forward instead)
+// (opening it again brings the open window forward instead: this second copy quits without starting anything, so it
+// can't find the first one's port taken and show a wrong message)
+const first = app.requestSingleInstanceLock();
+if (!first) app.quit();
 
 // Start-up and closing settings (~/.crosstalk/desktop.json): start with Windows (on unless turned off) and, when
 // Windows starts it, start minimized (off), otherwise the window opens maximized; and the close button minimizes
@@ -188,7 +191,7 @@ app.on("before-quit", (e) => {
   crosstalk.close().finally(() => (clearTimeout(force), app.quit()));
 });
 
-app.whenReady().then(start).catch((err) => {
+app.whenReady().then(() => first && start()).catch((err) => {
   dialog.showErrorBox("CrossTalk couldn't start", String(err?.stack ?? err));
   app.quit();
 });

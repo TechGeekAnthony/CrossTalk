@@ -456,8 +456,11 @@ export function cleanEnv() {
 // An npm .cmd shim on Windows can only start through cmd.exe, which joins the arguments into one line. CrossTalk only
 // ever passes its own fixed flags, session ids and a temp file path there, so each is checked and quoted; a message
 // never goes on that line.
+// Inside double quotes cmd.exe leaves everything alone but a quote, % (variables), ! (when delayed expansion is on) and
+// line breaks, so those are refused; anything else, like a user folder with an accent, an apostrophe or brackets in
+// its name, is fine. (A trailing \ would escape the closing quote for the program that reads the line.)
 function cmdQuote(a) {
-  if (!/^[\w\-.:\\/ @=]*$/.test(a)) throw new Error(`CrossTalk won't pass "${a}" to cmd.exe.`);
+  if (/["%!\x00-\x1f]|\\$/.test(a)) throw new Error(`CrossTalk won't pass "${a}" to cmd.exe.`);
   return `"${a}"`;
 }
 

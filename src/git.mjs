@@ -45,6 +45,7 @@ export function git(cwd, args, { timeout = 20_000, ok = [0], input = null, netwo
 function explain(raw) {
   const s = String(raw);
   if (/please tell me who you are|unable to auto-detect email/i.test(s)) return "Git doesn't know your name and email yet, which every commit carries. Set them once in a terminal: git config --global user.name \"Your Name\" and git config --global user.email you@example.com";
+  if (/would be overwritten by merge/i.test(s)) return "Merging would change files you've changed and not committed yet. Commit them first (or undo them), then merge.";
   if (/would be overwritten by checkout|would be overwritten by switch|Your local changes to the following files would be overwritten/i.test(s)) return "Switching would overwrite changes you haven't committed. Commit them first (or undo them), then switch.";
   if (/Authentication failed|could not read Username|Permission denied \(publickey\)|403/i.test(s)) return "GitHub didn't accept the sign-in. Sign in to GitHub when git asks (or check you can push to that repository), then try again.";
   if (/Repository not found/i.test(s)) return "GitHub can't find that repository (or this account can't see it). Check the link.";

@@ -17,6 +17,8 @@ export async function ensureWorktree(root, dir, agentId, roomId) {
   if (fs.existsSync(path.join(dir, ".git"))) {
     const branch = (await git(dir, ["symbolic-ref", "--short", "-q", "HEAD"], { ok: [0, 1] })).trim();
     if (branch) return { dir, branch };
+    // (someone checked out a commit in it, or is in the middle of a rebase there: its work is left as it is)
+    throw new Error(`its copy (${dir}) isn't on a branch right now. Put it back on its crosstalk branch (git switch), then it can write code again.`);
   }
   fs.rmSync(dir, { recursive: true, force: true });
   await git(root, ["worktree", "prune"]);

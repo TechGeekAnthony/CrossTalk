@@ -352,7 +352,14 @@ function draw() {
   drawUpdates();
   drawRulesButton();
   if (!$("files-panel").hidden) loadFiles();
-  if (!$("project-panel").hidden) projectFor === room().id ? drawMemory() : loadProject();
+  if (!$("project-panel").hidden) {
+    if (projectFor !== room().id) loadProject();
+    else {
+      drawMemory();
+      // (while AIs write code here, what they've done is looked at again as they answer)
+      if (!projectBusy && projectWatch(room()) !== projectKey) loadProject();
+    }
+  }
   if ($("settings-dialog").open) drawSettingsLive();
   checkAlerts();
   readNew();
@@ -489,9 +496,12 @@ let projectSeq = 0;
 const KIND = { modified: ["M", "Changed"], added: ["A", "Added"], new: ["N", "New file"], deleted: ["D", "Deleted"], conflict: ["!", "Conflict: needs fixing"] };
 const SECRETISH = /(^|\/)(\.env(\..*)?|.*\.(pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa)|credentials?(\.\w+)?|secrets?(\.\w+)?)$/i;
 
+let projectKey = "";
+const projectWatch = (r) => (r.coding ? `${r.id}|${JSON.stringify(r.activity)}|${r.messages.length}` : `${r.id}|off`);
 async function loadProject() {
   const seq = ++projectSeq;
   const id = room().id;
+  projectKey = projectWatch(room());
   if (projectFor !== id) (project = null), (projectFolder = null);
   projectFor = id;
   $("project-status").textContent = "Looking…";
@@ -1297,12 +1307,15 @@ window.addEventListener("drop", (e) => {
   if (files.length) attachFiles(files);
 });
 
+let sending = false; // (Enter pressed again before the first send is done: sent once)
 $("composer").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (sending) return;
   const value = text.value.trim();
   if (pending.some((p) => p.uploading)) return showError("Wait a moment: an attachment is still being added.");
   if (!value && !pending.length) return;
   $("send").disabled = true;
+  sending = true;
   $("error").hidden = true;
   try {
     await call("/api/send", { room: room().id, text: value, attachments: pending.map((p) => (p.kind === "folder" ? { kind: "folder", path: p.path } : { id: p.id })) });
@@ -1316,6 +1329,7 @@ $("composer").addEventListener("submit", async (e) => {
     $("error").textContent = err.message;
     $("error").hidden = false;
   } finally {
+    sending = false;
     $("send").disabled = false;
     text.focus();
   }
@@ -1497,12 +1511,19 @@ async function startRecording() {
   drawMics(); // (now that the mic has been used, the microphones have their names)
   // (the browser turns the mic's sound into the 16 kHz Whisper listens at)
   const context = new AudioContext({ sampleRate: 16000 });
-  await context.audioWorklet.addModule("/mic-worklet.js");
-  const source = context.createMediaStreamSource(stream);
-  const node = new AudioWorkletNode(context, "crosstalk-mic");
   const chunks = [];
-  node.port.onmessage = (e) => chunks.push(e.data);
-  source.connect(node);
+  try {
+    await context.audioWorklet.addModule("/mic-worklet.js");
+    const source = context.createMediaStreamSource(stream);
+    const node = new AudioWorkletNode(context, "crosstalk-mic");
+    node.port.onmessage = (e) => chunks.push(e.data);
+    source.connect(node);
+  } catch (err) {
+    // (the mic is let go, not left on)
+    stream.getTracks().forEach((t) => t.stop());
+    context.close().catch(() => {});
+    return showError(`Dictation couldn't start: ${err.message}`);
+  }
   rec = { stream, context, chunks, started: Date.now() };
   rec.timer = setInterval(() => {
     if (Date.now() - rec.started > 5 * 60 * 1000) stopRecording(true); // (5 minutes at most)
@@ -2119,10 +2140,11 @@ document.addEventListener("keydown", (e) => {
 // New answers in the room on screen, read when "Read each new answer aloud" is on. (Only ones that arrive while
 // CrossTalk is open: never the whole history when it opens or when you switch rooms.)
 const heard = {};
+let heardRoom = null; // (the room whose new answers are being followed: another room's backlog isn't read on return)
 function readNew() {
   const r = room();
   const last = r.messages.at(-1)?.id ?? null;
-  if (!(r.id in heard)) return void (heard[r.id] = last);
+  if (r.id !== heardRoom || !(r.id in heard)) return void ((heardRoom = r.id), (heard[r.id] = last));
   const i = r.messages.findIndex((m) => m.id === heard[r.id]);
   const fresh = i < 0 && heard[r.id] ? [] : r.messages.slice(i + 1);
   heard[r.id] = last;
