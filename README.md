@@ -27,8 +27,9 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 - **Microphone and language:** pick the mic and the language you speak in Settings → Voice, or with the small arrow
   next to the mic button (it has English and Spanish one click away). Whisper knows about 100 languages.
 - **Read answers aloud:** the speaker next to an answer reads it aloud, or turn on "Read each new answer aloud". Pick a
-  natural voice (Kokoro, an open voice model made on your PC: English, about 160 MB to download once) or one of Windows' own voices. To hear another language, add its voice in Windows Settings → Time &
-  language → Speech.
+  natural voice (Kokoro, an open voice model made on your PC: English, about 160 MB to download once) or one of Windows'
+  own voices. Each AI can have its own voice (Settings → Voice → Each AI's voice, or "Give each AI a different voice"),
+  so you can tell who's talking. To hear another language, add its voice in Windows Settings → Time & language → Speech.
 - **Who answers:** write without an @ and every AI in the room reads it; each answers if it has something to add and
   stays quiet if not. @mention an AI (`@Claude`, `@Codex`) to talk to just that one. An AI can be set to answer only
   when @mentioned (click it on the left; Settings has the default for new rooms), which saves usage.
@@ -52,12 +53,28 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 - When an AI answers, CrossTalk starts that AI's own command-line tool in the background, signed in with your own
   account. It costs nothing beyond the plan you already have, but each answer counts toward that plan's limits.
 - Each AI keeps one ongoing conversation, so it remembers what was said earlier in the chat.
-- **Talk-only:** an AI woken by CrossTalk can't run commands or change files.
+- **Talk-only by default:** an AI woken by CrossTalk can't run commands or change files, unless you turn on writing
+  code in a project room (below), and then only in its own copy of the project.
 - **Rooms:** each room is its own chat, with its own history and its own conversation with each AI. A **project
   room** is tied to a folder: the AIs work inside it (they read it, never change it), Codex follows its `AGENTS.md` and
   Claude its `CLAUDE.md`. A project room can also **carry on one of your Claude Code conversations** about that folder:
   Claude continues from a copy (your original isn't changed), remembers everything in it, and starts by catching the
   other AIs up.
+- **Project panel:** the **Project** button shows the project's code the way an editor does: what changed since the
+  last commit (with +/− counts, and each file's changes line by line), a commit button (files that look like they
+  hold passwords or keys are left out unless you tick them), switching and making branches, and a link to the
+  project's GitHub repository with **Push** and **Pull**. Pushing and pulling use git's own GitHub sign-in: CrossTalk
+  never sees your GitHub password.
+- **AIs writing code together:** in a project that's a git repository, turn on "Let Claude and Codex write code here"
+  in the Project panel. Each gets its own copy of the project on its own branch (`crosstalk/claude`,
+  `crosstalk/codex`) and can change only that copy, so they never overwrite each other's work or yours. They agree in
+  the chat who does what. After each answer CrossTalk saves what an AI changed as a commit on its branch. In the Project
+  panel you see each AI's changes and decide: **Merge** them into your branch, or **Update** an AI's copy with your
+  newest work (that's how one AI gets another's merged work). Nothing reaches your branch without your click. Gemini
+  and Grok read and review the work but don't write code yet, as their tools can't be kept to one folder.
+- **Memory:** notes every AI in a room gets with its messages, like "we use tabs, not spaces". Add them in the Project
+  panel (for this room or every room), or an AI saves one when something is worth remembering; you see each one and
+  can remove it.
 - **Secret files:** Claude can't read `.env` files, keys or `.ssh` here, even inside a shared or project folder.
   Codex, Gemini and Grok can't be limited that way, so the window says so (none of them can change anything). CrossTalk also switches off Codex's browser control,
   computer control, plugins and helper servers for its runs (your Codex app keeps its own settings).
@@ -97,7 +114,7 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 
 ## Getting started
 
-**On Windows:** download `CrossTalk-Setup.exe` from the Releases page and open it. It installs for you only by default (no
+**On Windows:** download `CrossTalk-Setup-<version>.exe` from the Releases page and open it. It installs for you only by default (no
 administrator needed); you can pick the folder it installs to. It adds CrossTalk to the Start menu and the desktop. Until CrossTalk's releases are code-signed,
 Windows shows "Windows protected your PC" the first time: click **More info**, then **Run anyway**.
 
