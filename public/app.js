@@ -1697,7 +1697,7 @@ function drawVoices() {
   const box = $("speak-voice");
   const voices = localVoices();
   const natural = el("optgroup");
-  natural.label = naturalReady() ? "Natural voices (English)" : "Natural voices (English, about 90 MB to download)";
+  natural.label = naturalReady() ? "Natural voices (English)" : "Natural voices (English, about 160 MB to download)";
   natural.append(...(state.speech?.voices ?? []).map((v) => option(`kokoro:${v.id}`, `${v.name} · ${v.accent} ${v.who}`)));
   const windows = el("optgroup");
   windows.label = "Windows voices";
@@ -1741,7 +1741,7 @@ window.speechSynthesis?.addEventListener?.("voiceschanged", () => $("settings-di
 $("speak-voice").onchange = (e) => {
   const v = e.target.value;
   if (v.startsWith("kokoro:") && !naturalReady() && state.speech?.status !== "downloading" && state.speech?.status !== "loading") {
-    const ok = confirm("Natural voices are made on this PC by Kokoro, an open voice model, so what's read never leaves it.\n\nThey need a one-time download of about 90 MB. Download them now?");
+    const ok = confirm("Natural voices are made on this PC by Kokoro, an open voice model, so what's read never leaves it.\n\nThey need a one-time download of about 160 MB. Download them now?");
     if (!ok) return drawVoices();
     call("/api/speech-setup", {}).catch((err) => showError(err.message));
   }

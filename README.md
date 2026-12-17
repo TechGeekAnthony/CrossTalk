@@ -27,8 +27,7 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 - **Microphone and language:** pick the mic and the language you speak in Settings → Voice, or with the small arrow
   next to the mic button (it has English and Spanish one click away). Whisper knows about 100 languages.
 - **Read answers aloud:** the speaker next to an answer reads it aloud, or turn on "Read each new answer aloud". Pick a
-  natural voice (Kokoro, an open voice model made on your PC: English, about 90 MB to download once, fastest with a
-  graphics card) or one of Windows' own voices. To hear another language, add its voice in Windows Settings → Time &
+  natural voice (Kokoro, an open voice model made on your PC: English, about 160 MB to download once) or one of Windows' own voices. To hear another language, add its voice in Windows Settings → Time &
   language → Speech.
 - **Who answers:** write without an @ and every AI in the room reads it; each answers if it has something to add and
   stays quiet if not. @mention an AI (`@Claude`, `@Codex`) to talk to just that one. An AI can be set to answer only

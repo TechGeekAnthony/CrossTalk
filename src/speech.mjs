@@ -1,17 +1,21 @@
 // Natural voices for "Read answers aloud": Kokoro, an open voice model (Apache 2.0) running on this PC through
 // kokoro-js and transformers.js, the same way dictation runs Whisper. The text never leaves the computer. The model is
-// downloaded once (about 90 MB, 8-bit weights) from Hugging Face into ~/.crosstalk/models, and works offline after
+// downloaded once (about 160 MB, 16-bit weights) from Hugging Face into ~/.crosstalk/models, and works offline after
 // that. Its voices come with kokoro-js. kokoro-js speaks English only (American and British voices).
 //
-// On the owner's PC the graphics card (DirectML) made 7 seconds of speech in 0.2–1.2 s, the processor in about 6 s, so
-// the graphics card goes first, then the processor. CROSSTALK_SPEECH_DEVICE=cpu (or dml) picks one.
+// It runs on the processor. Measured on the owner's PC (2026-12-17): on the graphics card (DirectML) every version of
+// the model added a steady whistle at 4.8 kHz (and 9.6 kHz) and twice the hiss; on the processor none did. There the
+// 16-bit model makes speech about 5 times faster than it plays (6 s of speech in 1.2 s), as clean as the full 32-bit
+// one at half the download, while the 8-bit one is about 5 times slower. CROSSTALK_SPEECH_DEVICE picks another device.
 
 import fs from "node:fs";
 import path from "node:path";
 
 export const SPEECH_MODEL = "onnx-community/Kokoro-82M-v1.0-ONNX";
-const DTYPE = "q8";
-const DEVICES = process.env.CROSSTALK_SPEECH_DEVICE ? [process.env.CROSSTALK_SPEECH_DEVICE] : process.platform === "win32" ? ["dml", "cpu"] : ["cpu"];
+const DTYPE = "fp16";
+const DEVICES = process.env.CROSSTALK_SPEECH_DEVICE ? [process.env.CROSSTALK_SPEECH_DEVICE] : ["cpu"];
+// (earlier versions of CrossTalk downloaded the 8-bit model: it's deleted once this one is ready)
+const OLD_FILES = ["onnx/model_quantized.onnx"];
 export const MAX_SPEAK = 1000; // characters in one piece (the window sends answers a sentence or two at a time)
 
 // The voices offered: Kokoro's English voices graded C- or better by its makers (best first). The weaker ones are left out.
@@ -37,7 +41,7 @@ const VOICE_IDS = new Set(NATURAL_VOICES.map((v) => v.id));
 
 export function createSpeech({ home, onChange = () => {} }) {
   const cacheDir = path.join(home, "models");
-  const marker = path.join(cacheDir, `${SPEECH_MODEL.replace(/[^\w.-]+/g, "_")}.ready`);
+  const marker = path.join(cacheDir, `${SPEECH_MODEL.replace(/[^\w.-]+/g, "_")}-${DTYPE}.ready`);
   let state = { status: fs.existsSync(marker) ? "downloaded" : "not-downloaded", progress: 0, error: null, device: null };
   let tts = null;
   let loading = null;
@@ -78,6 +82,8 @@ export function createSpeech({ home, onChange = () => {} }) {
       if (!tts) throw lastError;
       fs.mkdirSync(cacheDir, { recursive: true });
       fs.writeFileSync(marker, new Date().toISOString());
+      for (const f of OLD_FILES) fs.rmSync(path.join(cacheDir, ...SPEECH_MODEL.split("/"), ...f.split("/")), { force: true });
+      fs.rmSync(path.join(cacheDir, `${SPEECH_MODEL.replace(/[^\w.-]+/g, "_")}.ready`), { force: true });
       set({ status: "ready", progress: 100 });
       return tts;
     })().catch((err) => {
