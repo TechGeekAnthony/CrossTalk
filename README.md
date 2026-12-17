@@ -47,9 +47,11 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   start minimized when Windows starts it.
 - **Closing:** the close button minimizes CrossTalk to the taskbar, so AIs that are answering carry on. Turn that off
   in Settings → App to have it quit instead; Quit CrossTalk there always closes it completely.
-- **Updates:** the installed app checks for new versions (automatically, or when you click Check for updates in
-  Settings → App). Once one is downloaded, that button turns into Update: CrossTalk closes, installs it, and opens
-  again.
+- **Updates:** the installed app checks CrossTalk's GitHub releases for new versions: shortly after it starts and
+  every 4 hours while it runs, or when you click Check for updates in Settings → App (turn the automatic checks off
+  there). A new version downloads in the background, then a small notice next to Feedback offers **Update now**
+  (CrossTalk closes, installs it and opens again, so an AI that's answering stops). CrossTalk never restarts by
+  itself: if you leave the notice, the update goes in quietly the next time you quit CrossTalk or Windows restarts.
 - When an AI answers, CrossTalk starts that AI's own command-line tool in the background, signed in with your own
   account. It costs nothing beyond the plan you already have, but each answer counts toward that plan's limits.
 - Each AI keeps one ongoing conversation, so it remembers what was said earlier in the chat.

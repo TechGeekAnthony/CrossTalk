@@ -25,10 +25,6 @@
         <div class="label">Shared folders</div>
         <ul id="shared" class="shared"></ul>
       </div>
-      <div id="update-bar" class="update-bar" hidden>
-        <span id="update-text"></span>
-        <button id="update-restart" type="button">Update and restart</button>
-      </div>
       <button id="compact-all" class="pause" type="button" hidden title="Ask each AI here for a summary of its conversation, then carry on from that: frees up room in their context windows">Compact all AIs here</button>
       <button id="pause" class="pause" type="button">Pause all AIs</button>
       <button id="settings" class="settings-button" type="button">Settings</button>
@@ -43,6 +39,11 @@
           <span id="room-info" class="room-info"></span>
         </div>
         <div class="attach">
+          <div id="update-pill" class="update-pill" role="status" hidden>
+            <span id="update-text"></span>
+            <button id="update-restart" type="button">Update now</button>
+            <button id="update-later" class="update-later" type="button" title="Hide this. CrossTalk updates itself the next time you quit it." aria-label="Hide">×</button>
+          </div>
           <button id="feedback" class="delete-room" type="button" title="Share an idea or tell us what went wrong, on GitHub">Feedback</button>
           <button id="room-rules" class="delete-room" type="button" title="Instructions every AI follows in this room">Instructions</button>
           <button id="project-button" class="delete-room" type="button" title="This room's code (what changed, branches, GitHub) and its memory">Project</button>

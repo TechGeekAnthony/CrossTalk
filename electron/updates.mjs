@@ -1,7 +1,8 @@
 // Updates for the installed app, from CrossTalk's releases on GitHub (no server of our own). With "Check for updates
-// automatically" on (the default), the app checks a little after it starts and every 6 hours, downloads a new version
-// in the background, and Settings' "Check for updates" button turns into "Update" (it also installs when the app is
-// next closed). With it off, nothing is checked until the user clicks that button, which then downloads the update the
+// automatically" on (the default), the app checks a little after it starts and every 4 hours, downloads a new version
+// in the background, and a small notice next to Feedback (and Settings' "Check for updates" button) offers to update now.
+// CrossTalk never restarts by itself: a downloaded update installs only when the user clicks Update, or else quietly
+// when they next quit CrossTalk (Quit, or Windows shutting down), and the next start is the new version. With it off, nothing is checked until the user clicks that button, which then downloads the update the
 // same way. Updating installs quietly and opens CrossTalk again. The choice is saved in ~/.crosstalk/settings.json.
 
 import { app } from "electron";
@@ -10,7 +11,7 @@ import path from "node:path";
 import updater from "electron-updater";
 
 const { autoUpdater } = updater;
-const SIX_HOURS = 6 * 60 * 60 * 1000;
+const FOUR_HOURS = 4 * 60 * 60 * 1000;
 
 export function createUpdates({ home, onChange }) {
   const file = path.join(home, "settings.json");
@@ -44,7 +45,7 @@ export function createUpdates({ home, onChange }) {
   }
   function schedule() {
     clearInterval(timer);
-    timer = auto() && configured ? setInterval(check, SIX_HOURS) : null;
+    timer = auto() && configured ? setInterval(check, FOUR_HOURS) : null;
   }
 
   return {
@@ -63,7 +64,6 @@ export function createUpdates({ home, onChange }) {
       } catch {}
       fs.mkdirSync(home, { recursive: true });
       fs.writeFileSync(file, JSON.stringify({ ...saved, autoUpdate: settings.autoUpdate }, null, 1));
-      autoUpdater.autoInstallOnAppQuit = settings.autoUpdate;
       schedule();
       onChange();
     },

@@ -925,12 +925,18 @@ window.addEventListener("focus", () => {
 
 // ---------- settings and updates ----------
 
+let laterFor = null; // (the version whose update notice the user hid, until CrossTalk opens again)
 function drawUpdates() {
   const u = state.updates;
   $("version").textContent = `version ${state.version}`;
-  const bar = $("update-bar");
-  bar.hidden = u?.status !== "ready";
-  if (u?.status === "ready") $("update-text").textContent = `CrossTalk ${u.newVersion} is ready.`;
+  // (a small notice next to Feedback; CrossTalk never restarts by itself: the new version goes in when the user
+  // clicks Update now, or else quietly the next time they quit CrossTalk)
+  const pill = $("update-pill");
+  pill.hidden = u?.status !== "ready" || laterFor === u.newVersion;
+  if (u?.status === "ready") {
+    $("update-text").textContent = `CrossTalk ${u.newVersion} is ready. Updating restarts the app.`;
+    pill.title = `Update now closes CrossTalk, installs version ${u.newVersion} and opens it again: any AI that's answering stops. Or leave it: it updates itself the next time you quit CrossTalk.`;
+  }
   // (one button: Check for updates, then Checking… and Downloading…, then Update once the new version is downloaded,
   // whether that check was automatic or clicked)
   const ready = u?.status === "ready";
@@ -1168,7 +1174,15 @@ function openSettings(tab) {
 
 $("auto-update").onchange = (e) => updates({ action: "auto", on: e.target.checked });
 $("check-now").onclick = () => updates({ action: state.updates?.status === "ready" ? "install" : "check" });
-$("update-restart").onclick = () => updates({ action: "install" });
+$("update-restart").onclick = () => {
+  const answering = state.rooms.some((r) => Object.values(r.activity ?? {}).some((s) => s === "thinking" || s === "compacting"));
+  if (answering && !confirm("An AI is answering right now.\n\nUpdating closes CrossTalk, which stops it. Update anyway?")) return;
+  updates({ action: "install" });
+};
+$("update-later").onclick = () => {
+  laterFor = state.updates?.newVersion ?? null;
+  drawUpdates();
+};
 
 function connect() {
   const events = new EventSource("/api/events");
