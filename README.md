@@ -43,6 +43,8 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   (drag its edge).
 - **Starting up:** the installed app starts with Windows (turn it off in Settings → App), opens full size, and can
   start minimized when Windows starts it.
+- **Closing:** the close button minimizes CrossTalk to the taskbar, so AIs that are answering carry on. Turn that off
+  in Settings → App to have it quit instead; Quit CrossTalk there always closes it completely.
 - When an AI answers, CrossTalk starts that AI's own command-line tool in the background, signed in with your own
   account. It costs nothing beyond the plan you already have, but each answer counts toward that plan's limits.
 - Each AI keeps one ongoing conversation, so it remembers what was said earlier in the chat.

@@ -20,15 +20,17 @@ const PORT = Number(process.env.CROSSTALK_PORT) || 4777;
 if (process.env.CROSSTALK_USER_DATA) app.setPath("userData", process.env.CROSSTALK_USER_DATA);
 if (!app.requestSingleInstanceLock()) app.quit(); // (opening it again brings the open window forward instead)
 
-// Start-up settings (~/.crosstalk/desktop.json): start with Windows (on unless turned off) and, when Windows starts
-// it, start minimized (off). Otherwise the window opens maximized.
+// Start-up and closing settings (~/.crosstalk/desktop.json): start with Windows (on unless turned off) and, when
+// Windows starts it, start minimized (off), otherwise the window opens maximized; and the close button minimizes
+// CrossTalk instead of quitting it (on). Quit CrossTalk in Settings always quits.
 const desktopFile = path.join(home, "desktop.json");
 const AT_LOGIN = "--at-login";
+const DESKTOP_DEFAULTS = { startWithWindows: true, startMinimized: false, closeMinimizes: true };
 function loadDesktop() {
   try {
-    return { startWithWindows: true, startMinimized: false, ...JSON.parse(fs.readFileSync(desktopFile, "utf8")) };
+    return { ...DESKTOP_DEFAULTS, ...JSON.parse(fs.readFileSync(desktopFile, "utf8")) };
   } catch {
-    return { startWithWindows: true, startMinimized: false, firstRun: true };
+    return { ...DESKTOP_DEFAULTS, firstRun: true };
   }
 }
 let desktopSettings = loadDesktop();
@@ -49,16 +51,24 @@ function applyLoginItem() {
   app.setLoginItemSettings({ openAtLogin: Boolean(desktopSettings.startWithWindows), args: [AT_LOGIN], name: LOGIN_NAME });
 }
 const desktop = {
-  state: () => ({ startWithWindows: Boolean(desktopSettings.startWithWindows), startMinimized: Boolean(desktopSettings.startMinimized), installed: app.isPackaged && !process.env.CROSSTALK_USER_DATA }),
+  state: () => ({
+    startWithWindows: Boolean(desktopSettings.startWithWindows),
+    startMinimized: Boolean(desktopSettings.startMinimized),
+    closeMinimizes: Boolean(desktopSettings.closeMinimizes),
+    installed: app.isPackaged && !process.env.CROSSTALK_USER_DATA,
+  }),
   set(change) {
     if (typeof change.startWithWindows === "boolean") desktopSettings.startWithWindows = change.startWithWindows;
     if (typeof change.startMinimized === "boolean") desktopSettings.startMinimized = change.startMinimized;
+    if (typeof change.closeMinimizes === "boolean") desktopSettings.closeMinimizes = change.closeMinimizes;
     saveDesktop();
     applyLoginItem();
   },
+  quit: () => setImmediate(() => app.quit()), // (after the page has its answer)
 };
 
 let win = null;
+let quitting = false; // (set once CrossTalk is really quitting, so the close button stops minimizing it)
 let crosstalk = null;
 let origin = "";
 
@@ -142,6 +152,15 @@ async function start() {
   win.webContents.on("will-navigate", (e, url) => {
     if (!url.startsWith(origin)) e.preventDefault();
   });
+  // (the close button minimizes it when that's on, unless CrossTalk is quitting: Quit CrossTalk, an update
+  // restarting it, or Windows shutting down)
+  win.on("close", (e) => {
+    if (quitting || !desktopSettings.closeMinimizes) return;
+    e.preventDefault();
+    win.minimize();
+  });
+  win.on("query-session-end", () => (quitting = true));
+  win.on("session-end", () => (quitting = true));
   win.on("closed", () => (win = null));
   await win.loadURL(origin);
   // (test copies only: which microphones the page can see)
@@ -160,6 +179,7 @@ app.on("second-instance", () => {
 app.on("window-all-closed", () => app.quit());
 let closing = false;
 app.on("before-quit", (e) => {
+  quitting = true;
   if (closing || !crosstalk) return;
   e.preventDefault(); // (stop any AI that's still thinking, then quit)
   closing = true;

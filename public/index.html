@@ -259,6 +259,13 @@
               <label class="toggle"><input id="start-windows" type="checkbox" /> Start CrossTalk when Windows starts</label>
               <label class="toggle"><input id="start-min" type="checkbox" /> Start it minimized</label>
               <p id="start-hint" class="hint">Minimized only when Windows starts it. Opening CrossTalk yourself always opens it full size.</p>
+              <h3>Closing</h3>
+              <label class="toggle"><input id="close-min" type="checkbox" /> The close button (X) minimizes CrossTalk</label>
+              <p id="close-hint" class="hint">CrossTalk keeps running in the taskbar, and AIs that are answering carry on. Turn this off and the close button quits CrossTalk.</p>
+              <div class="folder-row">
+                <button id="quit-app" type="button">Quit CrossTalk</button>
+                <span class="hint">Closes CrossTalk completely, stopping any AI that's still answering.</span>
+              </div>
               <h3>Updates</h3>
               <label class="toggle"><input id="auto-update" type="checkbox" /> Check for updates automatically</label>
               <p class="hint">When this is on, CrossTalk checks its releases on GitHub a little after it opens and every few hours, downloads a new version in the background, and asks you to restart into it. Checking tells GitHub that someone checked, never anything from your chats.</p>

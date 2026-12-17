@@ -118,6 +118,29 @@ test("closing finishes even while a browser keeps an idle connection open", asyn
   }
 });
 
+test("desktop settings: the close button setting is saved, and Quit CrossTalk asks the app to quit", async () => {
+  let saved = { startWithWindows: true, startMinimized: false, closeMinimizes: true, installed: true };
+  let quits = 0;
+  const desktop = { state: () => saved, set: (c) => (saved = { ...saved, ...c }), quit: () => quits++ };
+  const t = await start("echo", { desktop });
+  try {
+    assert.equal((await t.state()).desktop.closeMinimizes, true);
+    assert.equal((await t.post("/api/desktop", { closeMinimizes: false })).status, 200);
+    assert.equal((await t.state()).desktop.closeMinimizes, false);
+    assert.equal((await t.post("/api/quit", {})).status, 200);
+    assert.equal(quits, 1);
+  } finally {
+    await t.stop();
+  }
+  // (npm start has no desktop app to quit)
+  const plain = await start("echo");
+  try {
+    assert.equal((await plain.post("/api/quit", {})).status, 400);
+  } finally {
+    await plain.stop();
+  }
+});
+
 test("an @mentioned AI answers in the chat, and carries on the same session next time", async () => {
   const t = await start("echo");
   try {

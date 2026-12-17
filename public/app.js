@@ -1375,6 +1375,12 @@ function drawSettingsLive() {
   $("start-min").checked = Boolean(d?.startMinimized);
   $("start-windows").disabled = !d?.installed;
   $("start-min").disabled = !d?.installed || !d?.startWithWindows;
+  $("close-min").checked = Boolean(d?.closeMinimizes);
+  $("close-min").disabled = !d;
+  $("quit-app").disabled = !d;
+  $("close-hint").textContent = !d
+    ? "This comes with the CrossTalk app (this copy was started with npm start)."
+    : "CrossTalk keeps running in the taskbar, and AIs that are answering carry on. Turn this off and the close button quits CrossTalk.";
   $("start-hint").textContent = !d
     ? "These come with the installed CrossTalk app (this copy was started with npm start)."
     : !d.installed
@@ -1756,6 +1762,8 @@ $("keep-days").onchange = async (e) => {
 
 $("start-windows").onchange = (e) => call("/api/desktop", { startWithWindows: e.target.checked }).catch((err) => alert(err.message));
 $("start-min").onchange = (e) => call("/api/desktop", { startMinimized: e.target.checked }).catch((err) => alert(err.message));
+$("close-min").onchange = (e) => call("/api/desktop", { closeMinimizes: e.target.checked }).catch((err) => alert(err.message));
+$("quit-app").onclick = () => call("/api/quit", {}).catch((err) => alert(err.message));
 
 connect();
 text.focus();

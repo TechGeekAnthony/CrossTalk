@@ -734,7 +734,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         uploads.set(fid, meta);
         return reply(res, 200, meta, "application/json");
       }
-      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/rooms/create", "/api/rooms/delete", "/api/claude-history", "/api/updates", "/api/export", "/api/models", "/api/agent-choice", "/api/compact", "/api/room-agent", "/api/room-instructions", "/api/settings", "/api/limits", "/api/search", "/api/backup", "/api/restore", "/api/delete-old", "/api/desktop"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/rooms/create", "/api/rooms/delete", "/api/claude-history", "/api/updates", "/api/export", "/api/models", "/api/agent-choice", "/api/compact", "/api/room-agent", "/api/room-instructions", "/api/settings", "/api/limits", "/api/search", "/api/backup", "/api/restore", "/api/delete-old", "/api/desktop", "/api/quit"].includes(url.pathname)) {
         if (!okPage(req)) return reply(res, 403, "Only the CrossTalk window on this PC can do that. Reload it and try again.");
         let body;
         try {
@@ -762,6 +762,11 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
           desktop.set(body);
           broadcast();
           return reply(res, 200, { ok: true }, "application/json");
+        }
+        if (url.pathname === "/api/quit") {
+          if (!desktop) return reply(res, 400, "Quit CrossTalk comes with the CrossTalk app. Stop npm start in its terminal instead.");
+          reply(res, 200, { ok: true }, "application/json");
+          return desktop.quit();
         }
         if (url.pathname === "/api/limits") {
           await Promise.all(agents.filter(ready).map((a) => checkLimits(a.id, { force: true })));
