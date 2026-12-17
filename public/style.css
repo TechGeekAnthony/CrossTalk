@@ -901,3 +901,13 @@ textarea.rules:focus { border-color: var(--accent); }
 .room-dialog .field > span { display: flex; align-items: center; gap: 8px; }
 :root[data-theme="light"] .d-add { background: #4cc38a26; }
 :root[data-theme="light"] .d-del { background: #e5675f22; }
+
+/* ---------- an open side panel (Files, Project, Search) pushes the chat left instead of covering it ---------- */
+/* (on a narrow window there's no room for both: the panel covers the messages, but stops above the box you type in) */
+@media (max-width: 999px) {
+  .main[data-panel] .files-panel { bottom: var(--composer-h, 0px); border-bottom: 1px solid var(--line); }
+}
+@media (min-width: 1000px) {
+  .main[data-panel] .log, .main[data-panel] .typing, .main[data-panel] .composer { margin-right: var(--panel-w, 420px); }
+  .main[data-panel] .files-panel { box-shadow: none; }
+}

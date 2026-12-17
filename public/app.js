@@ -812,6 +812,21 @@ $("project-button").onclick = () => {
   loadProject();
 };
 $("project-close").onclick = () => $("project-button").click();
+// (while a panel is open, the chat makes room for it, so what's being typed stays in view)
+const PANELS = ["files-panel", "project-panel", "search-panel"];
+function makeRoom() {
+  const open = PANELS.map($).find((p) => !p.hidden);
+  const main = document.querySelector(".main");
+  if (open) {
+    main.dataset.panel = open.id;
+    main.style.setProperty("--panel-w", `${open.offsetWidth}px`);
+    main.style.setProperty("--composer-h", `${$("composer").offsetHeight}px`);
+  } else delete main.dataset.panel;
+}
+const watchPanels = new MutationObserver(makeRoom);
+for (const id of PANELS) watchPanels.observe($(id), { attributes: true, attributeFilter: ["hidden"] });
+window.addEventListener("resize", makeRoom);
+new ResizeObserver(makeRoom).observe($("composer")); // (the box grows as you type more lines)
 $("project-refresh").onclick = () => loadProject();
 // (looking again when the window comes back: the owner may have changed files or committed in their editor)
 window.addEventListener("focus", () => {
