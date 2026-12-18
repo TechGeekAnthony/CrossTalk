@@ -1,6 +1,6 @@
 {
   "name": "crosstalk",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "One chat on your own PC where you and your AIs (Claude, Codex, Gemini, Grok) talk together.",
   "license": "GPL-3.0-or-later",
   "private": true,
