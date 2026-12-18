@@ -20,7 +20,7 @@ import { outOfUsage, outText } from "../src/usage.mjs";
 import { callNames, createListener, saysGoodbye } from "../public/listen.js";
 import { githubUrl, remoteInfo } from "../src/git.mjs";
 import { execFileSync } from "node:child_process";
-import { changeNote, guarded, placeFor, saveInFolder, whyNotWritable } from "../src/access.mjs";
+import { accessOf, changeNote, cleanAccessFor, guarded, placeFor, saveInFolder, whyNotWritable } from "../src/access.mjs";
 import { extractFiles, makeFile } from "../src/outputs.mjs";
 import { officeText } from "../src/office.mjs";
 import { parseMarkdown, parseSheets, plainText } from "../public/markdown.js";
@@ -1637,6 +1637,92 @@ test("where the AIs can write, they answer one at a time and see each other's an
     s = await t.state(id);
     assert.equal(s.rooms.find((r) => r.id === id).access, "read");
     assert.match(s.messages.at(-1).text, /You changed what the AIs can do/);
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a room's folder: each AI can have its own permission", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-each-"));
+  const base = path.basename(dir);
+  const t = await start({ claude: "save", codex: "save" }, { pickFolder: async () => dir });
+  try {
+    fs.writeFileSync(path.join(dir, "mine.txt"), "the owner's");
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const create = (accessFor, more = {}) => t.post("/api/rooms/create", { name: "Each", folder: picked.path, accessFor, ...more });
+    // (one that isn't an AI here, or isn't a permission, is refused)
+    for (const bad of [{ claude: "all" }, { nobody: "both" }, { constructor: "both" }]) assert.equal((await create(bad)).status, 400, JSON.stringify(bad));
+    const { id } = await (await create({ claude: "write" })).json();
+    const room = async () => (await t.state(id)).rooms.find((r) => r.id === id);
+    const notes = (s) => s.messages.filter((m) => m.from === "system").map((m) => m.text);
+    // (an AI that wasn't given one can only read)
+    let r = await room();
+    assert.deepEqual([r.access, r.accessFor.claude, r.accessFor.codex], ["read", "write", "read"]);
+    assert.match((await t.state(id)).messages[0].text, /Claude can add files to it, without reading what's in it\. Codex.* can read it, not change it\./);
+
+    await t.post("/api/send", { room: id, text: "@Claude @Codex save it" });
+    let s = await t.until((s) => notes(s).some((n) => /^Claude added/.test(n)) && notes(s).some((n) => /Codex can't write in this room's folder/.test(n)), 12000, id);
+    assert.ok(notes(s).includes(`Claude added notes/plan.md, mine (2).txt in ${base}.`));
+    assert.ok(!notes(s).some((n) => /^Codex added/.test(n)));
+    assert.equal(fs.readFileSync(path.join(dir, "mine.txt"), "utf8"), "the owner's");
+    assert.match(fs.readFileSync(path.join(dir, "notes", "plan.md"), "utf8"), /by Claude/);
+
+    // swapped: the next answers follow the new choice
+    assert.equal((await t.post("/api/room-access", { room: id, accessFor: { claude: "read", codex: "both" } })).status, 200);
+    assert.match((await t.state(id)).messages.at(-1).text, /Codex can read, add and change files in that folder\. Claude.* can read it, not change it\./);
+    await t.post("/api/send", { room: id, text: "@Claude @Codex again" });
+    s = await t.until((s) => notes(s).some((n) => /^Codex /.test(n)) && notes(s).some((n) => /Claude can't write in this room's folder/.test(n)), 12000, id);
+    assert.equal(fs.readFileSync(path.join(dir, "mine.txt"), "utf8"), "Codex");
+
+    // kept after a restart, and nothing said again when nothing changed
+    const count = (await t.state(id)).messages.length;
+    await t.post("/api/room-access", { room: id, accessFor: { claude: "read", codex: "both" } });
+    assert.equal((await t.state(id)).messages.length, count);
+    const { loadRooms } = await import("../src/rooms.mjs");
+    const kept = loadRooms(t.home).find((x) => x.id === id);
+    assert.deepEqual([accessOf(kept, "claude"), accessOf(kept, "codex"), accessOf(kept, "grok")], ["read", "both", "read"]);
+
+    // back to one for all of them
+    await t.post("/api/room-access", { room: id, access: "read" });
+    r = await room();
+    assert.deepEqual([r.access, r.accessFor], ["read", {}]);
+    // (Claude can't carry on a conversation about a folder it isn't to read)
+    assert.match(await (await create({ claude: "write", codex: "both" }, { claudeSession: "x" })).text(), /only carry on that conversation if it can read/);
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  assert.deepEqual(cleanAccessFor({ claude: "both", codex: "x", "../a": "both", grok: 1 }), { claude: "both" });
+  assert.deepEqual([cleanAccessFor(null), cleanAccessFor(["both"]), cleanAccessFor("both")], [{}, {}, {}]);
+  assert.equal(accessOf({ access: "both" }, "claude"), "both"); // (a room from before each could have its own)
+});
+
+test("each AI is told what it may do, works where it should, and one that only reads doesn't wait", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-told-"));
+  const base = path.basename(dir);
+  const told = await start("may", { pickFolder: async () => dir });
+  try {
+    const picked = await (await told.post("/api/pick-folder", {})).json();
+    const make = async (accessFor) => (await (await told.post("/api/rooms/create", { name: "T", folder: picked.path, accessFor })).json()).id;
+    const hear = async (id) => {
+      await told.post("/api/send", { room: id, text: "@Claude @Codex what may you do?" });
+      const s = await told.until((s) => ["claude", "codex"].every((a) => s.messages.some((m) => m.from === a)), 12000, id);
+      return ["claude", "codex"].map((a) => s.messages.find((m) => m.from === a).text);
+    };
+    assert.deepEqual(await hear(await make({ claude: "both", codex: "read" })), [`may: read and write in this room cwd=${base}`, `may: read, but not change or add files cwd=${base}`]);
+    assert.deepEqual(await hear(await make({ claude: "write", codex: "both" })), ["may: add files to this room cwd=work", `may: read and write in this room cwd=${base}`]);
+    assert.deepEqual(await hear(await make({ claude: "read", codex: "read" })), [`may: not told cwd=${base}`, `may: not told cwd=${base}`]);
+  } finally {
+    await told.stop();
+  }
+  const t = await start({ claude: "slow", codex: "chat" }, { pickFolder: async () => dir });
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const { id } = await (await t.post("/api/rooms/create", { name: "W", folder: picked.path, accessFor: { claude: "both", codex: "read" } })).json();
+    await t.post("/api/send", { room: id, text: "@Claude @Codex go" });
+    const s = await t.until((s) => s.messages.some((m) => m.from === "claude"), 12000, id);
+    assert.deepEqual(s.messages.filter((m) => ["claude", "codex"].includes(m.from)).map((m) => m.from), ["codex", "claude"]);
   } finally {
     await t.stop();
     fs.rmSync(dir, { recursive: true, force: true });

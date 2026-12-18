@@ -12,6 +12,7 @@
 //   chat      answers with the whole chat it was given
 //   docs      answers with one of each kind of document, as file blocks
 //   save      answers with files for the room's folder, as save blocks
+//   may       answers with what it was told it may do in the room's folder, and the folder it runs in
 //   where     answers with the folder it was started in
 //   (echo also adds [catch-up] or [rules] when CrossTalk asked for a catch-up or passed on a project's CLAUDE.md, and
 //   a conversation carried on with "fork" answers with a new id, <id>-copy, as Claude does; [switched to ...] when
@@ -85,5 +86,5 @@ if (mode === "code" && !prompt.startsWith("CrossTalk is compacting")) {
   fs.writeFileSync(`${name.toLowerCase()}-was-here.txt`, `${name} was here\n`);
   coded = `I added a file. folder=${process.cwd().split(/[\\/]/).slice(-2).join("/")}${prompt.includes("your own copy of the project at") ? " [coding]" : ""}${prompt.includes("Writing code is off") ? " [off]" : ""}`;
 }
-const text = mode === "chat" ? chat.replaceAll("@", "") : mode === "code" && coded ? coded : mode === "memory" ? memory : mode === "rules" ? `rules: ${rules}` : prompt.startsWith("CrossTalk is compacting") ? `Summary from ${name}: we said hello.` : mode === "model" ? `model=${passedModel} effort=${passedEffort}` : mode === "roster" ? roster.replaceAll("@", "") : mode === "quiet" && toAll && name === "Codex" ? "PASS." : mode === "draw" ? DRAWING : mode === "docs" ? DOCS : mode === "save" ? SAVES : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
+const text = mode === "chat" ? chat.replaceAll("@", "") : mode === "code" && coded ? coded : mode === "memory" ? memory : mode === "rules" ? `rules: ${rules}` : prompt.startsWith("CrossTalk is compacting") ? `Summary from ${name}: we said hello.` : mode === "model" ? `model=${passedModel} effort=${passedEffort}` : mode === "roster" ? roster.replaceAll("@", "") : mode === "quiet" && toAll && name === "Codex" ? "PASS." : mode === "draw" ? DRAWING : mode === "docs" ? DOCS : mode === "save" ? SAVES : mode === "may" ? `may: ${prompt.match(/the owner lets you ([a-z, ]+)/i)?.[1] ?? "not told"} cwd=${process.cwd().split(/[\\/]/).at(-1)}` : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
 process.stdout.write(JSON.stringify({ type: "result", is_error: false, result: text, session_id: how === "fork" ? `${session}-copy` : session, usage: { input_tokens: Math.ceil(prompt.length / 4), output_tokens: 7 }, modelUsage: { fake: { inputTokens: Math.ceil(prompt.length / 4), contextWindow: 200000 } } }) + "\n");

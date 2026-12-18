@@ -338,7 +338,7 @@ function drawAgents() {
     }
     if (usable(a)) who.append(...contextMeter(a, compact));
     // (in a room where writing code is on, what each one can do there)
-    const reads = room().coding ? (a.codes ? "Writes code in its own copy of this project" : "Reads and reviews the code (can't write it)") : ACCESS_LINE[room().folder ? room().access : "read"] ?? a.reads;
+    const reads = room().coding ? (a.codes ? "Writes code in its own copy of this project" : "Reads and reviews the code (can't write it)") : ACCESS_LINE[room().folder ? accessOf(room(), a.id) : "read"] ?? a.reads;
     if (usable(a) && reads && here !== "out") who.append(el("span", "reads", reads));
     li.append(avatar(a.name, a.color, BUSY.has(here) || here === "compacting" ? "thinking" : here), who);
 
@@ -715,19 +715,19 @@ function drawAccess(box) {
   const s = pSection("What the AIs can do here");
   if (r.coding) s.append(el("p", "p-hint", "While \"AIs writing code\" is on, they work in their own copies and only read this folder."));
   else {
-    const note = el("p", "p-hint", ACCESS_NOTE[r.access]);
-    s.append(
-      accessPicker("access-here", r.access, async (id) => {
-        try {
-          await call("/api/room-access", { room: r.id, access: id });
-          note.textContent = ACCESS_NOTE[id];
-        } catch (err) {
+    const note = el("p", "p-hint", accessNote(r));
+    // (changes go one after another, so two quick ones can't land in the wrong order)
+    let saving = Promise.resolve();
+    const pick = (now) => {
+      saving = saving
+        .then(() => call("/api/room-access", { room: r.id, ...now }))
+        .then(() => (note.textContent = accessNote(now)))
+        .catch((err) => {
           alert(err.message);
-          drawProject();
-        }
-      }),
-      note,
-    );
+          if (room().id === r.id) drawProject();
+        });
+    };
+    s.append(accessChoice("access-here", r, pick, true), note);
   }
   box.append(s);
 }
@@ -2299,7 +2299,7 @@ $("call-skip").onclick = () => stopSpeaking();
 // ---------- rooms: making and deleting ----------
 
 const dialog = $("room-dialog");
-let newRoom = { folder: null, session: null, access: "read", past: [] };
+let newRoom = { folder: null, session: null, access: "read", accessFor: {}, past: [] };
 
 // What the AIs can do in a room's folder: picked here, and changed later in Project.
 const ACCESS = [
@@ -2312,6 +2312,74 @@ const ACCESS_NOTE = {
   write: "The AIs can only replace files they added themselves. Claude can't see what's in the folder; the other AIs are told not to look, but their tools can't be blocked from reading.",
   both: "The AIs can change or replace anything in this folder, and CrossTalk can't undo it: keep a copy of what matters, or use git. Codex can also run commands in it (no internet). Claude is blocked from secret files like .env and keys; the other AIs can't be blocked from reading them, or Codex from changing them (CrossTalk tells you if it does).",
 };
+const accessOf = (r, id) => r.accessFor?.[id] ?? r.access;
+const accessAgents = () => state.agents.filter((a) => a.status !== "soon");
+// What to know about what's picked: one note when it's the same for every AI, or what goes for each.
+function accessNote(now) {
+  if (!Object.keys(now.accessFor ?? {}).length) return ACCESS_NOTE[now.access];
+  const who = (a) => accessAgents().filter((x) => accessOf(now, x.id) === a);
+  const names = (list) => list.map((a) => a.name).join(", ").replace(/, ([^,]+)$/, " and $1");
+  const codexEdits = who("both").some((a) => a.id === "codex");
+  const adds = who("write");
+  const told = adds.filter((a) => a.id !== "claude");
+  return [
+    who("both").length && `${names(who("both"))} can change or replace anything in this folder, and CrossTalk can't undo it: keep a copy of what matters, or use git.`,
+    codexEdits && "Codex can also run commands in it (no internet).",
+    adds.length && `${names(adds)} can only replace files the AIs added.`,
+    told.length && `${names(told)} ${told.length > 1 ? "are" : "is"} told not to look in the folder, but can't be blocked from reading it.`,
+    `Claude is blocked from secret files like .env and keys; the other AIs can't be blocked from reading them${codexEdits ? ", or Codex from changing them (CrossTalk tells you if it does)" : ""}.`,
+  ].filter(Boolean).join(" ");
+}
+
+// Picking it: the same for every AI, or one for each. `pick` gets { access, accessFor }. (`live`: each pick takes
+// effect at once, so going back to "the same for every AI" waits for the owner to say which.)
+function accessChoice(name, given, pick, live = false) {
+  const box = el("div", "access-choice");
+  const agents = accessAgents();
+  let now = { access: given.access, accessFor: { ...given.accessFor } };
+  let each = Object.keys(now.accessFor).length > 0;
+  const same = () => (agents.every((a) => accessOf(now, a.id) === accessOf(now, agents[0]?.id)) ? accessOf(now, agents[0]?.id) : null);
+  const set = (next) => pick((now = next));
+  const draw = () => {
+    const tabs = el("div", "access-tabs");
+    tabs.setAttribute("role", "group");
+    for (const [on, label] of [[false, "Same for every AI"], [true, "Choose for each AI"]]) {
+      const b = el("button", each === on ? "on" : "", label);
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(each === on));
+      b.onclick = () => {
+        if (each === on) return;
+        each = on;
+        if (!live) set(on ? { access: "read", accessFor: Object.fromEntries(agents.map((a) => [a.id, now.access])) } : { access: same() ?? "read", accessFor: {} });
+        draw();
+        box.querySelectorAll(".access-tabs button")[Number(on)].focus();
+      };
+      tabs.append(b);
+    }
+    box.replaceChildren(tabs, each ? perAgent() : accessPicker(name, same(), (id) => set({ access: id, accessFor: {} })));
+  };
+  const perAgent = () => {
+    const list = el("div", "access-list access-each");
+    for (const a of agents) {
+      const row = el("label", "access-one");
+      const menu = el("select");
+      menu.name = `${name}-${a.id}`;
+      for (const [id, label, what] of ACCESS) {
+        const o = el("option", null, label);
+        o.value = id;
+        o.title = what;
+        menu.append(o);
+      }
+      menu.value = accessOf(now, a.id);
+      menu.onchange = () => set({ access: "read", accessFor: { ...Object.fromEntries(agents.map((x) => [x.id, accessOf(now, x.id)])), [a.id]: menu.value } });
+      row.append(avatar(a.name, a.color), el("span", "access-name", a.name), menu);
+      list.append(row);
+    }
+    return list;
+  };
+  draw();
+  return box;
+}
 function accessPicker(name, now, pick) {
   const list = el("div", "access-list");
   list.setAttribute("role", "radiogroup");
@@ -2337,14 +2405,15 @@ function drawDialog(conversations = null) {
   $("room-unpick").hidden = !newRoom.folder;
   $("room-pick").textContent = newRoom.folder ? "Change…" : "Choose…";
   $("room-warning").hidden = !newRoom.folder;
-  $("room-warning").textContent = ACCESS_NOTE[newRoom.access];
+  $("room-warning").textContent = accessNote(newRoom);
   $("access-box").hidden = !newRoom.folder;
   $("access").replaceChildren(
-    accessPicker("access", newRoom.access, (id) => {
-      newRoom.access = id;
-      if (id === "write") newRoom.session = null; // (Claude's earlier conversation read the folder)
-      $("room-warning").textContent = ACCESS_NOTE[id];
-      $("history-box").hidden = id === "write" || !newRoom.past.length;
+    accessChoice("access", newRoom, (now) => {
+      Object.assign(newRoom, now);
+      const blind = accessOf(newRoom, "claude") === "write";
+      if (blind) newRoom.session = null; // (Claude's earlier conversation read the folder)
+      $("room-warning").textContent = accessNote(newRoom);
+      $("history-box").hidden = blind || !newRoom.past.length;
       for (const r of document.getElementsByName("history")) r.checked = r.value === (newRoom.session ?? "");
     }),
   );
@@ -2352,7 +2421,7 @@ function drawDialog(conversations = null) {
   newRoom.past = conversations;
   const list = $("history");
   list.replaceChildren();
-  $("history-box").hidden = !conversations.length || newRoom.access === "write";
+  $("history-box").hidden = !conversations.length || accessOf(newRoom, "claude") === "write";
   const option = (id, title, detail) => {
     const li = el("li");
     const label = el("label");
@@ -2372,7 +2441,7 @@ function drawDialog(conversations = null) {
 }
 
 $("new-room").onclick = () => {
-  newRoom = { folder: null, session: null, access: "read", past: [] };
+  newRoom = { folder: null, session: null, access: "read", accessFor: {}, past: [] };
   $("room-name-input").value = "";
   $("room-error").hidden = true;
   $("history-box").hidden = true;
@@ -2382,7 +2451,7 @@ $("new-room").onclick = () => {
 };
 $("room-cancel").onclick = () => dialog.close();
 $("room-unpick").onclick = () => {
-  newRoom = { folder: null, session: null, access: "read", past: [] };
+  newRoom = { folder: null, session: null, access: "read", accessFor: {}, past: [] };
   $("history-box").hidden = true;
   drawDialog();
 };
@@ -2391,7 +2460,7 @@ $("room-pick").onclick = async () => {
   try {
     const r = await call("/api/pick-folder", {});
     if (r.cancelled) return;
-    newRoom = { folder: r.path, session: null, access: newRoom.access, past: [] };
+    newRoom = { folder: r.path, session: null, access: newRoom.access, accessFor: newRoom.accessFor, past: [] };
     $("history-box").hidden = true;
     drawDialog();
     const { conversations } = await call("/api/claude-history", { folder: r.path });
@@ -2405,7 +2474,7 @@ $("room-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("room-create").disabled = true;
   try {
-    const { id } = await call("/api/rooms/create", { name: $("room-name-input").value, folder: newRoom.folder, claudeSession: newRoom.session, access: newRoom.access });
+    const { id } = await call("/api/rooms/create", { name: $("room-name-input").value, folder: newRoom.folder, claudeSession: newRoom.session, access: newRoom.access, accessFor: newRoom.accessFor });
     dialog.close();
     openRoom(id);
   } catch (err) {

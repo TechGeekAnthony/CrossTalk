@@ -106,7 +106,7 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   preview: click it to open the whole file, or download it. Up to 2 MB each from an AI. The same goes for what you
   attach, plus sound and video; the words in your Word, Excel and PowerPoint files are passed on so every AI can read them.
 - **What the AIs can do in a folder:** pick it when you make a room, or later in **Project**: **Read only** (the usual),
-  **Write only** (add files without reading what's there) or **Read and write**. Claude and Codex edit files in that
+  **Write only** (add files without reading what's there) or **Read and write**, the same for every AI or one for each. Claude and Codex edit files in that
   folder themselves; Gemini and Grok can't be kept to one folder, so they write the file in their answer and CrossTalk
   saves it, only inside that folder. They answer one at a time there, and CrossTalk lists what each one changed. It
   can't undo a change, so keep a copy of what matters or use git.

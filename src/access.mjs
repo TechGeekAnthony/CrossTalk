@@ -12,7 +12,13 @@ import os from "node:os";
 import path from "node:path";
 import { makeFile } from "./outputs.mjs";
 
+//
+// The owner picks one of these for every AI in the room, or one for each AI: `room.access`, unless `room.accessFor` has
+// that AI's own. (With one for each, an AI that isn't in the list can only read.)
 export const ACCESS = ["read", "write", "both"];
+export const accessOf = (room, id) => room.accessFor?.[id] ?? room.access ?? "read";
+// (what was saved or sent as each AI's own, with anything that isn't one left out)
+export const cleanAccessFor = (given) => Object.fromEntries(Object.entries(given && typeof given === "object" && !Array.isArray(given) ? given : {}).filter(([id, a]) => /^[a-z][\w-]*$/.test(id) && id !== "constructor" && ACCESS.includes(a)));
 
 const real = (p) => {
   try {

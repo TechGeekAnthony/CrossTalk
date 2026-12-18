@@ -31,7 +31,7 @@ import { loadRooms, removeRoom, saveRoom, saveRoomList } from "./rooms.mjs";
 import { claudeConversations, projectInstructions } from "./history.mjs";
 import { exportFileName, toHtml, toJson, toMarkdown } from "./export.mjs";
 import { extractFiles, MODELS, readUpload, saveOutputs } from "./outputs.mjs";
-import { ACCESS, changeNote, lookThrough, saveInFolder, whyNotWritable } from "./access.mjs";
+import { ACCESS, accessOf, changeNote, cleanAccessFor, lookThrough, saveInFolder, whyNotWritable } from "./access.mjs";
 import { effortName, listModels, loadChoices, runChoice, saveChoices, validChoice } from "./models.mjs";
 import { readLimits } from "./limits.mjs";
 import { outOfUsage, outText } from "./usage.mjs";
@@ -132,9 +132,9 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   const rooms = loadRooms(home);
   const roomById = (id) => rooms.find((r) => r.id === id);
   // A room's working folder for the AIs: its project folder, or an empty folder of its own.
-  // (nor in its project folder when the owner lets them add files there without reading it)
-  const workDir = (room) => {
-    if (room.folder && room.access !== "write" && fs.existsSync(room.folder)) return room.folder;
+  // (nor in its project folder when the owner lets this AI add files there without reading it)
+  const workDir = (room, id) => {
+    if (room.folder && accessOf(room, id) !== "write" && fs.existsSync(room.folder)) return room.folder;
     const dir = path.join(home, "rooms", room.id, "work");
     fs.mkdirSync(dir, { recursive: true });
     return dir;
@@ -212,6 +212,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       memory: r.memory,
       coding: r.coding,
       access: r.access,
+      accessFor: r.accessFor,
       pins: pinned(r),
       // (which AIs have a conversation here that can be compacted)
       compactable: agents.filter((a) => r.sessions[a.id]?.session && ready(a) && !spent.has(a.id)).map((a) => a.id),
@@ -282,7 +283,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
 
   function prompt(room, agent, fresh, first, extra = "", summary = "", rules = "", rulesChanged = false, mem = "", memChanged = false) {
     const codes = Boolean(room.coding && agent.codes); // (writing code: it edits its own copy, see codingFor)
-    const writes = !room.coding && room.folder && room.access !== "read"; // (the owner lets the AIs write in the room's folder)
+    const writes = !room.coding && room.folder && accessOf(room, agent.id) !== "read"; // (the owner lets this AI write in the room's folder)
     const who = (m) => (m.from === "owner" ? "Owner" : m.from === "system" ? "CrossTalk" : `${byId(m.from)?.name ?? m.from} (AI)`);
     const others = agents.filter((a) => a.id !== agent.id && ready(a) && !spent.has(a.id) && !room.muted.includes(a.id)).map((a) => `@${a.name}`).join(", ");
     // (who's here changes as AIs are connected, so every message says who's here now, not just the first one)
@@ -321,7 +322,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     const chat = fresh.map((m) => `[${who(m)}] ${about(m)}${m.text}${attached(m)}`).join("\n\n");
     const folders = room.shared.length ? `\n\nShared folders you can read: ${room.shared.join("; ")}` : "";
     let project = "";
-    if (room.folder && first && (room.coding || room.access !== "write")) {
+    if (room.folder && first && (room.coding || accessOf(room, agent.id) !== "write")) {
       project = codes
         ? `\n\nThis room is about the project in ${room.folder}. You work in your own copy of it (see below).`
         : `\n\nThis room is about the project in ${room.folder}, and you're working inside that folder: read its files when they help you answer${writes ? "" : " (you can't change them here)"}.`;
@@ -373,11 +374,11 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     owed.set(k, ask);
   }
 
-  // Where the AIs write in the owner's own folder they answer one at a time, so two never change the same file at
-  // once, and each sees what the one before it said and did.
+  // The AIs that write in the owner's own folder answer one at a time, so two never change the same file at once, and
+  // each sees what the one before it said and did. (One that only reads there doesn't wait.)
   const folderTurns = new Map(); // folder → the turn using it
   async function turn(room, id, hop, extra = "", open = false) {
-    if (!room.folder || room.coding || room.access === "read") return answer(room, id, hop, extra, open);
+    if (!room.folder || room.coding || accessOf(room, id) === "read") return answer(room, id, hop, extra, open);
     const k = key(room, id);
     const at = path.resolve(room.folder).toLowerCase();
     const before = folderTurns.get(at);
@@ -431,13 +432,13 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       const switched = started && s.model != null && s.model !== modelNow ? `Note: the owner just switched you to ${modelName}${s.modelName ? ` (from ${s.modelName})` : ""} for this room. Earlier answers in this conversation may have come from a different model; from now on you're ${modelName}. No need to mention the switch unless the owner asks.\n\n` : "";
       // (writing code: an AI that can is given its own copy of the project to work in; see coding.mjs)
       const code = await codingFor(room, agent);
-      const cwd = code.writable ?? workDir(room);
+      const cwd = code.writable ?? workDir(room, id);
       const folder = code.folder; // (the owner's own folder, when the AIs may write in it)
       const before = folder && code.writable ? await lookThrough(folder).catch(() => null) : null;
       const touched = async (saved = []) => folder && changeNote(agent.name, folder, before, before && (await lookThrough(folder).catch(() => null)), saved);
       // (a conversation can't move to another folder, so one that started elsewhere starts again here, with the recent
       // messages; Claude Code keeps each conversation with the folder it was in)
-      const moved = (started || Boolean(s.fork)) && path.resolve(s.cwd ?? workDir(room)) !== path.resolve(cwd);
+      const moved = (started || Boolean(s.fork)) && path.resolve(s.cwd ?? workDir(room, id)) !== path.resolve(cwd);
       const again = started && !moved;
       const codeNow = code.text ? digest(code.text) : "";
       if (paused || room.muted.includes(id) || !rooms.includes(room)) {
@@ -477,7 +478,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       const toSave = blocks.filter((f) => f.save);
       const files = blocks.filter((f) => !f.save);
       const kept = folder && toSave.length && !paused ? await saveInFolder(toSave, folder, (rel) => !code.blind || room.made.includes(rel)) : { saved: [], problems: [] };
-      if (toSave.length && !folder && !paused) kept.problems.push(`${toSave.map((f) => f.name.slice(0, 120)).join(", ")} wasn't saved: the AIs can't write in this room's folder. You can let them in Project.`);
+      if (toSave.length && !folder && !paused) kept.problems.push(`${toSave.map((f) => f.name.slice(0, 120)).join(", ")} wasn't saved: ${agent.name} can't write in this room's folder. You can let it in Project.`);
       if (kept.saved.length) {
         room.made = [...new Set([...room.made, ...kept.saved.filter((f) => !f.replaced).map((f) => f.rel)])].slice(-2000);
         save(room);
@@ -610,20 +611,24 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     return { writable: mine?.dir ?? null, readable: others.map((w) => w.dir), text };
   }
 
-  // What an AI may do in the owner's own folder, as the owner picked for this room (see access.mjs): `writable` when it
+  // What an AI may do in the owner's own folder, as the owner picked for it in this room (see access.mjs): `writable` when it
   // edits files there itself, `folder` when CrossTalk saves files there for it, `blind` when it isn't to read it.
   function folderFor(room, agent) {
     const none = { writable: null, readable: [], text: "", folder: null, blind: false };
-    if (!room.folder || !fs.existsSync(room.folder) || room.access === "read") return none;
-    if (whyNotWritable(room.folder, home)) return none;
+    const mine = accessOf(room, agent.id);
+    if (!room.folder || !fs.existsSync(room.folder)) return none;
+    // (the others may have more: it's told, so it says what it would change instead of trying to)
+    if (mine === "read") return agents.some((a) => a.id !== agent.id && accessOf(room, a.id) !== "read") ? { ...none, text: `In this room's folder, ${room.folder}, the owner lets you read, but not change or add files. Other AIs here may be able to: when something needs changing, say what and why.` } : none;
+    if (whyNotWritable(room.folder, home)) return { ...none, blind: mine === "write" };
+    const own = Object.keys(room.accessFor).length ? " The owner picks this for each AI, so the others here may be able to do more or less than you." : "";
     const block = `put it in your reply as a code block whose first line is \`\`\`save:name.ext (or \`\`\`save:subfolder/name.ext), with the whole file inside, then close it with \`\`\`. CrossTalk saves it in the folder`;
-    const manners = "Change only what the owner asked for, keep everything else as it is, leave git to the owner, and say in your answer what you changed. The AIs here answer one at a time, so you won't write over each other, but look at a file again before you change it: another AI may have changed it since.";
-    if (room.access === "write")
+    const manners = "Change only what the owner asked for, keep everything else as it is, leave git to the owner, and say in your answer what you changed. The AIs that can write here answer one at a time, so you won't write over each other, but look at a file again before you change it: another AI may have changed it since.";
+    if (mine === "write")
       return {
         ...none,
         folder: room.folder,
         blind: true,
-        text: `The owner lets the AIs add files to this room's folder ("${path.basename(room.folder)}"), but not read it: don't open, list or search anything in it. To add a file there, ${block}. A .pdf, .docx, .pptx or .xlsx is made from your Markdown or CSV, as with file: blocks. If a name is taken, CrossTalk adds a number to yours; you can replace only files the AIs here added. Use save: for what the owner wants in the folder and file: for what's only for the chat.`,
+        text: `The owner lets you add files to this room's folder ("${path.basename(room.folder)}"), but not read it: don't open, list or search anything in it. To add a file there, ${block}. A .pdf, .docx, .pptx or .xlsx is made from your Markdown or CSV, as with file: blocks. If a name is taken, CrossTalk adds a number to yours; you can replace only files the AIs here added. Use save: for what the owner wants in the folder and file: for what's only for the chat.${own}`,
       };
     // (a folder whose name has signs the tools read as a pattern can't be named to them safely: CrossTalk saves instead)
     if (agent.codes && !/[()[\]{}*?!%"]/.test(room.folder))
@@ -631,12 +636,12 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         ...none,
         writable: room.folder,
         folder: room.folder,
-        text: `The owner lets the AIs read and write in this room's folder, ${room.folder}. You can add and edit files there with your own tools, and only there. ${agent.id === "codex" ? "You can run commands in it too (no internet). Leave .env files, keys, and settings folders like .git, .claude, .codex and .vscode alone." : "You can't run commands, or delete files."} A .pdf, .docx, .pptx or .xlsx you can't make with your tools: ${block}, made from your Markdown or CSV as with file: blocks. ${manners}`,
+        text: `The owner lets you read and write in this room's folder, ${room.folder}. You can add and edit files there with your own tools, and only there. ${agent.id === "codex" ? "You can run commands in it too (no internet). Leave .env files, keys, and settings folders like .git, .claude, .codex and .vscode alone." : "You can't run commands, or delete files."} A .pdf, .docx, .pptx or .xlsx you can't make with your tools: ${block}, made from your Markdown or CSV as with file: blocks. ${manners}${own}`,
       };
     return {
       ...none,
       folder: room.folder,
-      text: `The owner lets the AIs read and write in this room's folder, ${room.folder}. Your own tools only read, so CrossTalk writes for you: to add or change a file there, ${block}. It replaces the whole file, so to change one, read it first and send all of it, not just the part that changed. ${manners} Use save: for what the owner wants in the folder and file: for what's only for the chat.`,
+      text: `The owner lets you read and write in this room's folder, ${room.folder}. Your own tools only read, so CrossTalk writes for you: to add or change a file there, ${block}. It replaces the whole file, so to change one, read it first and send all of it, not just the part that changed. ${manners} Use save: for what the owner wants in the folder and file: for what's only for the chat.${own}`,
     };
   }
 
@@ -685,11 +690,11 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       if (paused || !rooms.includes(room)) return;
       const out = await runAgent(agent, COMPACT, {
         ...pick,
-        cwd: s.cwd && fs.existsSync(s.cwd) ? s.cwd : workDir(room),
+        cwd: s.cwd && fs.existsSync(s.cwd) ? s.cwd : workDir(room, id),
         session: s.session,
         fork: Boolean(s.fork),
         timeoutMs,
-        readable: [filesDir, ...(room.folder && room.access !== "write" ? [room.folder] : []), ...room.shared].filter((p) => fs.existsSync(p)),
+        readable: [filesDir, ...(room.folder && accessOf(room, id) !== "write" ? [room.folder] : []), ...room.shared.filter((p) => p !== room.folder || accessOf(room, id) !== "write")].filter((p) => fs.existsSync(p)),
         onKill: (stop) => stoppers.set(k, stop),
       });
       if (!rooms.includes(room)) return;
@@ -898,15 +903,39 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   }
   // ---------- rooms ----------
 
-  const accessText = (access) =>
+  // (what the owner picked, in words: the same for every AI, or for each one)
+  const names = (ids) => ids.map((id) => byId(id).name).join(", ").replace(/, ([^,]+)$/, " and $1");
+  const accessText = ({ access, accessFor = {} }) => {
+    if (!Object.keys(accessFor).length) return sameText(access);
+    const who = (a) => agents.filter((x) => accessOf({ access, accessFor }, x.id) === a).map((x) => x.id);
+    const said = [
+      ["both", "can read, add and change files in that folder"],
+      ["write", "can add files to it, without reading what's in it"],
+      ["read", "can read it, not change it"],
+    ].flatMap(([a, what]) => (who(a).length ? [`${names(who(a))} ${what}.`] : []));
+    const writers = who("both").length + who("write").length;
+    return `${said.join(" ")}${writers > 1 ? " The ones that can write answer one at a time." : ""}${writers ? " CrossTalk says which files were changed." : ""} You can change this in Project.`;
+  };
+  // What the owner picked, from the window: { access, accessFor }, or why not.
+  function pickedAccess(body, folder) {
+    const each = body.accessFor && Object.keys(body.accessFor).length > 0;
+    if (each && Object.entries(body.accessFor).some(([id, a]) => !byId(id) || !ACCESS.includes(a))) return { no: "Pick Read only, Write only or Read and write for each AI." };
+    if (!each && !ACCESS.includes(body.access)) return { no: "Pick Read only, Write only or Read and write." };
+    // (one for each: an AI that isn't in the list can only read)
+    const sent = each ? cleanAccessFor(body.accessFor) : {};
+    const now = each ? { access: "read", accessFor: Object.fromEntries(agents.map((a) => [a.id, sent[a.id] ?? "read"])) } : { access: body.access, accessFor: {} };
+    const why = agents.some((a) => accessOf(now, a.id) !== "read") ? whyNotWritable(folder, home) : null;
+    return why ? { no: `The AIs can't write there: ${why}.`, folder: true } : now;
+  }
+  const sameText = (access) =>
     access === "both"
       ? "The AIs here can read, add and change files in that folder, and nowhere else. They answer one at a time, and CrossTalk says which files each one changed. You can change this in Project."
       : access === "write"
         ? "The AIs here can add files to that folder, without reading what's in it. You can change this in Project."
         : "The AIs here work inside that folder: they can read it, not change it. You can change this in Project.";
 
-  function createRoom({ name, folder, claudeFrom, access = "read" }) {
-    const room = { id: randomBytes(6).toString("hex"), name, folder: folder ?? null, createdAt: Date.now(), claudeFrom: claudeFrom ?? null, messages: [], sessions: {}, shared: [], choices: structuredClone(defaults), usage: {}, muted: [], quiet: [...settings.quiet], instructions: "", memory: [], coding: false, access, made: [], pins: [], worktrees: {} };
+  function createRoom({ name, folder, claudeFrom, access = "read", accessFor = {} }) {
+    const room = { id: randomBytes(6).toString("hex"), name, folder: folder ?? null, createdAt: Date.now(), claudeFrom: claudeFrom ?? null, messages: [], sessions: {}, shared: [], choices: structuredClone(defaults), usage: {}, muted: [], quiet: [...settings.quiet], instructions: "", memory: [], coding: false, access, accessFor, made: [], pins: [], worktrees: {} };
     if (claudeFrom) room.sessions.claude = { session: claudeFrom.id, fork: true };
     rooms.push(room);
     saveRoomList(home, rooms);
@@ -914,7 +943,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       room,
       "system",
       folder
-        ? `Project room for ${folder}. ${accessText(access)}${claudeFrom ? ` Claude is carrying on your Claude Code conversation "${claudeFrom.title}".` : ""}`
+        ? `Project room for ${folder}. ${accessText(room)}${claudeFrom ? ` Claude is carrying on your Claude Code conversation "${claudeFrom.title}".` : ""}`
         : "New room. Write to everyone, or @mention an AI to talk to just that one. Share a folder or attach files with +.",
     );
     // Claude, carrying on an earlier conversation, starts by catching the others up.
@@ -1491,28 +1520,29 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
           const name = String(body.name ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 60);
           const folder = body.folder ? String(body.folder) : null;
           if (folder && !picked.has(folder)) return reply(res, 400, "Pick the project folder with the folder picker.");
-          const access = folder && ACCESS.includes(body.access) ? body.access : "read";
-          const no = access === "read" ? null : whyNotWritable(folder, home);
-          if (no) return reply(res, 400, `The AIs can't write there: ${no}. Pick a folder inside it, or choose Read only.`);
+          const can = folder ? pickedAccess({ access: body.access ?? "read", accessFor: body.accessFor }, folder) : { access: "read", accessFor: {} };
+          if (can.no) return reply(res, 400, `${can.no}${can.folder ? " Pick a folder inside it, or choose Read only." : ""}`);
           let claudeFrom = null;
-          if (body.claudeSession && access === "write") return reply(res, 400, "Claude can only carry on that conversation if it can read the folder.");
+          if (body.claudeSession && accessOf(can, "claude") === "write") return reply(res, 400, "Claude can only carry on that conversation if it can read the folder.");
           if (body.claudeSession) {
             claudeFrom = folder ? claudeConversations(folder, { limit: 1000 }).find((c) => c.id === body.claudeSession) : null;
             if (!claudeFrom) return reply(res, 400, "CrossTalk can't find that Claude conversation anymore.");
             claudeFrom = { id: claudeFrom.id, title: claudeFrom.title };
           }
-          const made = createRoom({ name: name || (folder ? path.basename(folder) : "New room"), folder, claudeFrom, access });
+          const made = createRoom({ name: name || (folder ? path.basename(folder) : "New room"), folder, claudeFrom, ...can });
           return reply(res, 200, { ok: true, id: made.id }, "application/json");
         }
         if (url.pathname === "/api/room-access") {
           if (!room?.folder) return reply(res, 400, "This room has no folder of its own.");
-          if (!ACCESS.includes(body.access)) return reply(res, 400, "Pick Read only, Write only or Read and write.");
-          const no = body.access === "read" ? null : whyNotWritable(room.folder, home);
-          if (no) return reply(res, 400, `The AIs can't write there: ${no}.`);
-          if (body.access !== room.access) {
-            room.access = body.access;
-            save(room);
-            post(room, "system", `You changed what the AIs can do in ${room.folder}. ${accessText(room.access)}`.replace(" You can change this in Project.", ""));
+          const can = pickedAccess(body, room.folder);
+          if (can.no) return reply(res, 400, can.no);
+          const was = agents.map((a) => accessOf(room, a.id)).join();
+          room.access = can.access;
+          room.accessFor = can.accessFor;
+          save(room);
+          if (agents.map((a) => accessOf(room, a.id)).join() === was) broadcast();
+          else {
+            post(room, "system", `You changed what the AIs can do in ${room.folder}. ${accessText(room)}`.replace(" You can change this in Project.", ""));
           }
           return reply(res, 200, { ok: true }, "application/json");
         }

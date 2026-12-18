@@ -1054,3 +1054,12 @@ button.file-look:focus-visible { outline: 2px solid var(--accent); outline-offse
 .access-row input { margin: 3px 0 0; width: auto; flex: none; accent-color: var(--accent); }
 .access-row strong { display: block; font-weight: 600; }
 .access-what { display: block; color: var(--dim); font-size: 12.5px; margin-top: 1px; }
+.access-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.access-tabs button { background: none; border: 1px solid var(--line); border-radius: 8px; color: var(--dim); font: inherit; font-size: 13px; padding: 5px 11px; cursor: pointer; }
+.access-tabs button:hover { color: var(--text); }
+.access-tabs button.on { color: var(--text); border-color: var(--accent); background: var(--panel-2); }
+.access-one { display: flex; align-items: center; gap: 10px; padding: 6px 10px; color: var(--text); font-size: 14px; }
+.access-one .avatar { width: 26px; height: 26px; font-size: 12px; flex: none; }
+.access-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.access-one select { width: auto; flex: none; margin: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--text); font: inherit; font-size: 13px; }
+.access-choice .access-list { margin-top: 8px; }
