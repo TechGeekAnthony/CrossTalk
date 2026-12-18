@@ -135,7 +135,8 @@ export function validChoice(models, { model = null, effort = null, context = nul
 }
 
 // What goes on the command line for one run: { model, effort } (null where the tool's own default is fine).
-export async function runChoice(agent, choice = {}, known = null) {
+// (`light`: a quick look, so Gemini and Grok, which think at length over the smallest thing, think as little as they can)
+export async function runChoice(agent, choice = {}, known = null, light = false) {
   let { model = null, effort = null, context = null } = choice ?? {};
   if (agent.id !== "gemini" && agent.id !== "grok") return { model, effort, context: agent.id === "codex" ? context : null };
   let models = known ?? [];
@@ -147,9 +148,9 @@ export async function runChoice(agent, choice = {}, known = null) {
   if (!models.length) return { model: null, effort: null }; // (couldn't list them: the tool decides, as before)
   // (no model picked, or one that's gone: Grok's own default if it's a Grok model, else the first one listed)
   const picked = models.find((m) => m.id === model) ?? models.find((m) => m.isDefault) ?? models[0];
-  if (agent.id === "grok") return { model: picked.id, effort: picked.efforts.includes(effort) ? effort : null };
+  if (agent.id === "grok") return { model: picked.id, effort: light && picked.efforts.includes("low") ? "low" : picked.efforts.includes(effort) ? effort : null };
   // Gemini: the effort is part of the model's name; without one picked, High if it has it (Antigravity's own default)
-  const e = picked.efforts.includes(effort) ? effort : picked.efforts.includes("high") ? "high" : (picked.efforts[0] ?? "");
+  const e = light && picked.efforts.includes("low") ? "low" : picked.efforts.includes(effort) ? effort : picked.efforts.includes("high") ? "high" : (picked.efforts[0] ?? "");
   return { model: picked.ids[e] ?? picked.ids[""] ?? Object.values(picked.ids)[0], effort: null };
 }
 

@@ -109,6 +109,11 @@ async function start() {
       const r = await dialog.showOpenDialog(win, { title: "Choose a folder", properties: ["openDirectory"] });
       return r.canceled ? null : r.filePaths[0];
     },
+    // (a file link in the chat: picked out in File Explorer; only the owner's own folders are opened themselves)
+    showInFolder: async (p, open) => {
+      const problem = open ? await shell.openPath(p) : shell.showItemInFolder(p);
+      if (problem) throw new Error(problem);
+    },
   });
   let port;
   try {

@@ -2027,3 +2027,189 @@ test("Codex is told it can read files by running commands, and the others that t
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---------- teamwork: planning together, quick looks, and working in the folder at the same time ----------
+
+// Stand-ins that keep what they were told (and where they could write) in `dir`, and answer by what it asks of them:
+// `say` is { <agent id>: { plan, wait, look, else } }, each a text or [text, milliseconds it takes].
+function teamAgents(dir, say) {
+  const run = `const fs=require("fs");const p=fs.readFileSync(0,"utf8");const [f,say,w]=process.argv.slice(1);
+    const kind=/This is a quick look/.test(p)?"look":/You write the plan this time/.test(p)?"plan":/writes the plan this time/.test(p)?"wait":"else";
+    const own=JSON.parse(say);const a=[].concat(own[kind]??own.else??"ok");
+    fs.appendFileSync(f,JSON.stringify({kind,w,p,at:Date.now()})+"\\n");
+    setTimeout(()=>{fs.appendFileSync(f+".done",kind+"\\n");console.log(JSON.stringify({type:"result",result:a[0],session_id:"s"}))},a[1]??0);`;
+  return AGENTS.map((a) => (say[a.id] ? { ...a, exe: process.execPath, adapter: { ...claudeAdapter, args: ({ writable }) => ["-e", run, path.join(dir, a.id), JSON.stringify(say[a.id]), writable ?? "-"] } } : { ...a, exe: null }));
+}
+const toldTo = (dir, id) => (fs.existsSync(path.join(dir, id)) ? fs.readFileSync(path.join(dir, id), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+const quietFor = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test("teamwork: one AI plans, the others answer the plan on a look, and then it stops", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-team-"));
+  const t = await start("echo", {
+    lookDelay: 60,
+    agents: teamAgents(dir, {
+      claude: { plan: "The plan: Codex makes the street, Gemini the sky.", look: "PASS", else: "on my own" },
+      codex: { wait: "PASS", look: "I'll make the street.", else: "on my own" },
+      gemini: { wait: "PASS", look: "I'll make the sky.", else: "on my own" },
+    }),
+  });
+  try {
+    const kinds = (id) => toldTo(dir, id).map((x) => x.kind).join(" ");
+    // (off unless the owner turns it on: no plan, no looks)
+    await t.send("make a street together");
+    await t.until((s) => s.messages.filter((m) => m.text === "on my own").length === 3);
+    await quietFor(500);
+    for (const id of ["claude", "codex", "gemini"]) assert.equal(kinds(id), "else", id);
+
+    assert.equal((await t.post("/api/room-team", { room: "general", team: true })).status, 200);
+    assert.match((await t.state()).messages.at(-1).text, /Teamwork is on/);
+    await t.send("make a street together");
+    const s = await t.until((s) => s.messages.some((m) => /make the street\./.test(m.text) && m.from === "codex") && s.messages.some((m) => /make the sky\.$/.test(m.text) && m.from === "gemini"));
+    assert.ok(!s.messages.some((m) => /PASS/.test(m.text)));
+    await quietFor(1200);
+    // (Claude reads their answers once; nobody is asked more than twice, and then nothing runs)
+    assert.equal(kinds("claude"), "else plan look");
+    for (const id of ["codex", "gemini"]) assert.match(kinds(id), /^else wait look( look)?$/, id);
+    const before = ["claude", "codex", "gemini"].map(kinds);
+    await quietFor(600);
+    assert.deepEqual(["claude", "codex", "gemini"].map(kinds), before);
+    const look = toldTo(dir, "codex").find((x) => x.kind === "look");
+    assert.match(look.p, /\[Claude \(AI\)\] The plan: Codex makes the street/);
+    assert.match(toldTo(dir, "codex").find((x) => x.kind === "wait").p, /What the owner says in the chat comes first: if they say to skip the plan/);
+    assert.match(toldTo(dir, "codex").find((x) => x.kind === "wait").p, /At work right now, with nothing to show yet: .*Claude/);
+
+    // (a message for one AI is that AI's alone: no plan, and nobody else looks)
+    const runs = kinds("codex");
+    await t.send("@Claude just you");
+    await t.until((s) => s.messages.at(-1).from === "claude");
+    await quietFor(500);
+    assert.deepEqual([kinds("codex"), toldTo(dir, "claude").at(-1).kind], [runs, "else"]);
+    assert.equal((await t.state()).rooms.find((r) => r.id === "general").team, true);
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("teamwork: an AI that's free looks while another works, changes nothing then, and the owner's message comes first", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-look-"));
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-lookdir-"));
+  const t = await start("echo", {
+    lookDelay: 60,
+    pickFolder: async () => folder,
+    agents: teamAgents(dir, {
+      claude: { plan: "my plan", look: ["```save:sneaky.txt\nhello\n```\nlooked", 1500], else: "to the owner" },
+      codex: { wait: ["codex is done", 4000], look: "PASS", else: "ok" },
+      gemini: { wait: "gemini is done", look: "PASS", else: "ok" },
+    }),
+  });
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const { id } = await (await t.post("/api/rooms/create", { name: "Look", folder: picked.path, access: "both" })).json();
+    await t.post("/api/room-team", { room: id, team: true, sameTime: true });
+    await t.post("/api/send", { room: id, text: "build it" });
+    // Claude is free and looks at Gemini's message while Codex is still at work
+    const s = await t.until((s) => s.rooms.find((r) => r.id === id).progress?.claude?.look === true, 6000, id);
+    assert.equal(s.activity.codex, "thinking");
+    assert.ok(!s.messages.some((m) => m.from === "codex"));
+    assert.equal(toldTo(dir, "claude").find((x) => x.kind === "look").w, "-");
+    // (the owner writes: the look stops, and Claude answers the owner)
+    await t.post("/api/send", { room: id, text: "@Claude a question" });
+    const s2 = await t.until((s) => s.messages.some((m) => m.text === "to the owner"), 3000, id);
+    assert.ok(!s2.messages.some((m) => /looked|couldn't answer/.test(m.text)));
+    // (and the last look: what it tries to save then isn't saved)
+    const s3 = await t.until((s) => s.messages.some((m) => /only having a quick look/.test(m.text)), 9000, id);
+    assert.ok(s3.messages.some((m) => m.from === "claude" && m.text === "looked"));
+    assert.deepEqual(fs.readdirSync(folder), []);
+  } finally {
+    await t.stop();
+    for (const d of [dir, folder]) fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("Claude and Codex can work in the folder at the same time, with CrossTalk saving their files", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-both-"));
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-bothdir-"));
+  const file = (who) => [`Done.\n\`\`\`save:shared.txt\n${who}\n\`\`\``, 700];
+  const agents = teamAgents(dir, { claude: { else: file("Claude") }, codex: { else: file("Codex") } });
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
+  let t = await start("echo", { home, keepHome: true, agents, pickFolder: async () => folder });
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const { id } = await (await t.post("/api/rooms/create", { name: "Both", folder: picked.path, access: "both" })).json();
+    await t.post("/api/room-team", { room: id, sameTime: true });
+    assert.match((await t.state(id)).messages.at(-1).text, /Claude and Codex now work at the same time/);
+    await t.post("/api/send", { room: id, text: "go" });
+    await t.until((s) => s.activity.claude === "thinking" && s.activity.codex === "thinking", 3000, id);
+    const s = await t.until((s) => ["claude", "codex"].every((a) => s.messages.some((m) => m.from === a)), 6000, id);
+    // (neither could write there itself, and both files are kept)
+    for (const a of ["claude", "codex"]) assert.deepEqual([toldTo(dir, a)[0].w, /CrossTalk writes for you/.test(toldTo(dir, a)[0].p)], ["-", true]);
+    assert.match(toldTo(dir, "codex")[0].p, /Your commands can only read here/);
+    assert.deepEqual(fs.readdirSync(folder).map((f) => fs.readFileSync(path.join(folder, f), "utf8").trim()).sort(), ["Claude", "Codex"], JSON.stringify(s.messages.map((m) => m.text)));
+    // (kept after a restart, and taking turns again gives them back their own tools)
+    await t.stop();
+    t = await start("echo", { home, keepHome: true, agents, pickFolder: async () => folder });
+    assert.equal((await t.state(id)).rooms.find((r) => r.id === id).sameTime, true);
+    await t.post("/api/room-team", { room: id, sameTime: false });
+    assert.match((await t.state(id)).messages.at(-1).text, /take turns/);
+    await t.post("/api/send", { room: id, text: "@Claude again" });
+    await t.until((s) => toldTo(dir, "claude").length === 2 && s.messages.at(-1).from !== "owner" && !s.activity.claude, 5000, id);
+    assert.equal(path.resolve(toldTo(dir, "claude")[1].w), path.resolve(folder));
+  } finally {
+    await t.stop();
+    for (const d of [dir, folder, home]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+// ---------- links to files in the chat ----------
+
+test("a file named in the chat can be shown in File Explorer, but only one in this room's own folders", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-links-"));
+  const folder = path.join(base, "my street");
+  const other = path.join(base, "private");
+  fs.mkdirSync(path.join(folder, "houses"), { recursive: true });
+  fs.mkdirSync(other);
+  for (const f of [path.join(folder, "street (2).html"), path.join(folder, "houses", "red.obj"), path.join(other, "secret.txt")]) fs.writeFileSync(f, "x");
+  fs.symlinkSync(other, path.join(folder, "way-out"), "junction");
+  const shown = [];
+  const t = await start("draw", { pickFolder: async () => folder, showInFolder: async (p, open) => shown.push([p, open]) });
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const { id } = await (await t.post("/api/rooms/create", { name: "Links", folder: picked.path })).json();
+    const good = ["street (2).html", "houses/red.obj", "houses\\red.obj", "houses", "houses/red.obj:12", path.join(folder, "houses", "red.obj"), "my street/houses/red.obj", folder];
+    const bad = ["nothing.txt", "../private/secret.txt", path.join(other, "secret.txt"), "way-out/secret.txt", "\\\\server\\share\\a.txt", "street*.html", "", "C:\\Windows\\win.ini", 7, null];
+    if (process.platform !== "win32") good.splice(2, 1);
+    const { found } = await (await t.post("/api/find-files", { room: id, names: [...good, ...bad] })).json();
+    assert.deepEqual(found, good);
+    const at = fs.realpathSync.native(folder);
+    assert.equal((await t.post("/api/show-file", { room: id, name: "houses/red.obj" })).status, 200);
+    assert.equal((await t.post("/api/show-file", { room: id, name: folder })).status, 200);
+    for (const name of bad.filter((n) => typeof n === "string")) assert.equal((await t.post("/api/show-file", { room: id, name })).status, 404, name);
+    // (a room without a folder links nothing, and a page that isn't CrossTalk's can't ask)
+    assert.deepEqual((await (await t.post("/api/find-files", { room: "general", names: good })).json()).found, []);
+    const outside = await fetch(`http://127.0.0.1:${t.port}/api/show-file`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ room: id, name: "houses" }) });
+    assert.equal(outside.status, 403);
+    // (a file shared in the chat: CrossTalk's own copy)
+    await t.post("/api/send", { room: id, text: "@Claude draw" });
+    const s = await t.until((s) => s.messages.some((m) => m.from === "claude" && m.attachments?.length), 8000, id);
+    const a = s.messages.find((m) => m.from === "claude").attachments.find((x) => x.name === "cube.obj");
+    assert.equal((await t.post("/api/show-file", { id: a.id, name: a.name })).status, 200);
+    for (const x of [{ id: a.id, name: "../x" }, { id: "..", name: "settings.json" }, { id: a.id, name: "no.obj" }]) assert.equal((await t.post("/api/show-file", x)).status, 404);
+    assert.deepEqual(shown.slice(0, 2), [[path.join(at, "houses", "red.obj"), false], [at, true]]);
+    assert.deepEqual([shown.length, path.basename(shown[2][0]), shown[2][1]], [3, "cube.obj", false]);
+  } finally {
+    await t.stop();
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("a quick look: Gemini and Grok think as little as they can, whatever the owner picked", async () => {
+  const gemini = [{ id: "g", efforts: ["low", "medium", "high"], ids: { low: "g-low", medium: "g-medium", high: "g-high" } }];
+  const grok = [{ id: "k", efforts: ["low", "high"] }];
+  const choice = { model: "g", effort: "medium" };
+  assert.equal((await runChoice({ id: "gemini" }, choice, gemini)).model, "g-medium");
+  assert.equal((await runChoice({ id: "gemini" }, choice, gemini, true)).model, "g-low");
+  assert.equal((await runChoice({ id: "gemini" }, choice, [{ ...gemini[0], efforts: ["medium", "high"] }], true)).model, "g-medium");
+  assert.equal((await runChoice({ id: "grok" }, { model: "k", effort: "high" }, grok, true)).effort, "low");
+  assert.equal((await runChoice({ id: "claude" }, { model: "opus", effort: "high" }, null, true)).effort, "high");
+});

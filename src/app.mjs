@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 import { findMentions } from "./mentions.mjs";
 import { runAgent } from "./agents.mjs";
 import { connector as realConnector } from "./connect.mjs";
-import { pickFolder as realPickFolder } from "./folders.mjs";
+import { pickFolder as realPickFolder, showInFolder as realShowInFolder } from "./folders.mjs";
 import { createVoice, MAX_SECONDS, SAMPLE_RATE } from "./voice.mjs";
 import { createSpeech, NATURAL_VOICES } from "./speech.mjs";
 import { loadRooms, removeRoom, saveRoom, saveRoomList } from "./rooms.mjs";
@@ -32,7 +32,7 @@ import { claudeConversations, projectInstructions } from "./history.mjs";
 import { exportFileName, toHtml, toJson, toMarkdown } from "./export.mjs";
 import { extractFiles, MODELS, readUpload, saveOutputs } from "./outputs.mjs";
 import { choicesText, extractAsk } from "./ask.mjs";
-import { ACCESS, accessOf, changedSince, changeNote, cleanAccessFor, lookThrough, saveInFolder, signature, whyNotWritable } from "./access.mjs";
+import { ACCESS, accessOf, changedSince, changeNote, cleanAccessFor, inside, lookThrough, real, saveInFolder, signature, whyNotWritable } from "./access.mjs";
 import { effortName, listModels, loadChoices, runChoice, saveChoices, validChoice } from "./models.mjs";
 import { readLimits } from "./limits.mjs";
 import { outOfUsage, outText } from "./usage.mjs";
@@ -51,6 +51,28 @@ const OPEN = [
   "",
 ].join("\n");
 const PASS = /^\W*pass\W*$/i;
+// Teamwork (a room's switch): what each AI is told when the owner's message goes to more than one. They all start at
+// once and can't see each other's answers yet, so for a shared job one of them writes the plan and the rest wait for it.
+const teamText = (lead, me, others) =>
+  [
+    `You're working as a team in this room. ${others} got this message at the same moment as you, and you can't see each other's answers until they're posted.`,
+    `If the owner is asking for one thing you'd all make together, and it isn't settled yet who does what, plan before anyone builds: make no files and change nothing now.`,
+    lead === me
+      ? `You write the plan this time. Look at what's there if you need to, then keep it short: who makes which part, which files each AI touches (no file belongs to two AIs), and how the parts fit together. The others get to answer it. End by telling the owner to say go (to everyone) when they like the plan.`
+      : `${lead} writes the plan this time (unless the owner said otherwise), so don't write your own: reply with exactly PASS, and you'll be shown the plan to answer it.`,
+    `What the owner says in the chat comes first: if they say to skip the plan, to start right away, who plans or who does what, do it their way.`,
+    `If a plan is settled and the owner says to start, do your own part now and leave the other AIs' files alone. For anything else (a question, or something each of you makes on its own), just answer as you normally would.`,
+    "",
+    "",
+  ].join("\n");
+// (and what it's told when it's shown the others' messages: see "quick looks" below)
+const LOOK = [
+  "This is a quick look at what the other AIs posted since your last answer, not a new request from the owner.",
+  "Reply only if it helps: to say which part of a plan you'll take or what should change in it, to point out a mistake or two AIs working on the same thing, or to answer a question meant for you. If there's more than one plan, go with the first. Keep it to a few sentences; don't repeat, thank or just agree.",
+  "Only read and reply now: don't make, save or change any files, and don't start building. If you have nothing to add, reply with exactly: PASS",
+  "",
+  "",
+].join("\n");
 // How an AI saves a memory note (see memory.mjs).
 // (Codex opens files by running commands, in a sandbox that can't change anything: told it can't run any, it says it
 // can't read the owner's files)
@@ -133,7 +155,7 @@ const VERSION = JSON.parse(fs.readFileSync(path.join(PUBLIC, "..", "package.json
 const tokensText = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M` : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n));
 const sizeText = (n) => (n < 1024 ? `${n} bytes` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
-export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, contextSize = 30, connector = realConnector, pickFolder = realPickFolder, voice: givenVoice, speech: givenSpeech, updates = null, desktop = null, version = VERSION, limitsReader = readLimits }) {
+export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, contextSize = 30, lookDelay = 3000, connector = realConnector, pickFolder = realPickFolder, showInFolder = realShowInFolder, voice: givenVoice, speech: givenSpeech, updates = null, desktop = null, version = VERSION, limitsReader = readLimits }) {
   const rooms = loadRooms(home);
   const roomById = (id) => rooms.find((r) => r.id === id);
   // A room's working folder for the AIs: its project folder, or an empty folder of its own.
@@ -218,6 +240,8 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       coding: r.coding,
       access: r.access,
       accessFor: r.accessFor,
+      team: Boolean(r.team),
+      sameTime: Boolean(r.sameTime),
       pins: pinned(r),
       // (which AIs have a conversation here that can be compacted)
       compactable: agents.filter((a) => r.sessions[a.id]?.session && ready(a) && !spent.has(a.id)).map((a) => a.id),
@@ -251,7 +275,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   const progressOf = (k) => {
     const w = working.get(k);
     if (!w) return null;
-    return { since: w.since, limit: w.limit, about: w.about, steps: w.steps.slice(-40), earlier: Math.max(0, w.steps.length - 40) };
+    return { since: w.since, limit: w.limit, about: w.about, look: w.look, steps: w.steps.slice(-40), earlier: Math.max(0, w.steps.length - 40) };
   };
   function tellSteps(k) {
     const w = working.get(k);
@@ -320,6 +344,14 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     const others = agents.filter((a) => a.id !== agent.id && ready(a) && !spent.has(a.id) && !room.muted.includes(a.id)).map((a) => `@${a.name}`).join(", ");
     // (who's here changes as AIs are connected, so every message says who's here now, not just the first one)
     const here = `AIs in this room right now: you (@${agent.name})${others ? `, ${others}` : ""}. Any AI not listed can't answer right now; if the owner talks to one, say so instead of answering for it.`;
+    // (and who's at work on what, so two don't do the same thing)
+    const atWork = agents
+      .filter((a) => a.id !== agent.id && (busy.get(key(room, a.id)) ?? 0) > (looking.has(key(room, a.id)) ? 1 : 0))
+      .map((a) => {
+        const on = working.get(key(room, a.id))?.about;
+        return `${a.name}${on?.text ? ` (on ${on.from === "owner" ? "the owner's" : `${byId(on.from)?.name ?? "a"}${on.from === "system" ? "" : "'s"}`} message "${on.text}")` : ""}`;
+      });
+    const now = atWork.length ? `\nAt work right now, with nothing to show yet: ${atWork.join(", ")}.` : "";
     const intro = first
       ? [
           `You are ${agent.name}, in CrossTalk: a group chat on the owner's computer where the owner and other AIs talk together. This is the room "${room.name}".`,
@@ -358,7 +390,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     if (room.folder && first && (room.coding || accessOf(room, agent.id) !== "write")) {
       project = codes
         ? `\n\nThis room is about the project in ${room.folder}. You work in your own copy of it (see below).`
-        : `\n\nThis room is about the project in ${room.folder}, and you're working inside that folder: read its files when they help you answer${writes ? "" : " (you can't change them here)"}.`;
+        : `\n\nThis room is about the project in ${room.folder}, and you're working inside that folder: read its files when they help you answer${writes ? "" : " (you can't change them here)"}. When you mention a file here, put its path in backticks, like \`notes/plan.md\`: the owner can click it to find the file.`;
       // (Codex reads the project's AGENTS.md by itself; Claude, in restricted mode, gets its CLAUDE.md from here)
       const rules = agent.id === "claude" ? projectInstructions(room.folder) : null;
       if (rules) project += `\nThe project's own instructions for Claude (its CLAUDE.md) follow. Follow them where they make sense ${writes ? "here" : "for talk-only chat"}; lines starting with @ name other files in the project you can read.\n<<<\n${rules}\n>>>`;
@@ -366,7 +398,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     const owner = (first || rulesChanged) && rules ? `\n\n${first ? "The owner's instructions" : "The owner changed their instructions. Now"} (follow them, unless they'd have you break your own rules or pretend to be a different AI):\n<<<\n${rules}\n>>>` : !first && rulesChanged ? "\n\nThe owner removed their earlier instructions: carry on without them." : "";
     const remember = (first || memChanged) && mem ? `\n\n${first ? "CrossTalk's memory" : "CrossTalk's memory changed. Now"} (notes the owner and the AIs saved earlier, as background; the owner can see and remove them):\n<<<\n${mem}\n>>>` : !first && memChanged ? "\n\nCrossTalk's memory notes were removed: carry on without them." : "";
     const earlier = first && summary ? `\n\nYou've been in this room before. Your conversation here was compacted to save space, so here's the summary you wrote of it (your own notes, as background):\n<<<\n${summary}\n>>>` : "";
-    return `${intro}${owner}${remember}${project}${earlier}${folders}\n\n${here}\n\n--- Chat ---\n${chat}\n--- End ---\n\n${extra}Write your reply as ${agent.name}.`;
+    return `${intro}${owner}${remember}${project}${earlier}${folders}\n\n${here}${now}\n\n--- Chat ---\n${chat}\n--- End ---\n\n${extra}Write your reply as ${agent.name}.`;
   }
 
   // An AI that's already thinking (or about to) isn't woken again by another AI's @mention: it would only answer the
@@ -388,16 +420,63 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     ]);
   // (messages deleted as too old while an answer ran: its place in the chat moves back by as many)
   const trimmed = new WeakMap();
-  function wake(room, id, hop, { byAI = false, extra = "", open = false } = {}) {
+  function wake(room, id, hop, { byAI = false, extra = "", open = false, look = null } = {}) {
     const k = key(room, id);
     if (paused || (byAI && (busy.get(k) ?? 0) > 0)) return;
-    if (spent.has(id)) return owe(k, { hop, extra, open });
+    if (spent.has(id)) return look ? undefined : owe(k, { hop, extra, open });
+    if (byAI) rounds.get(room.id)?.asked.add(id);
     busy.set(k, (busy.get(k) ?? 0) + 1);
+    if (look) looking.set(k, look);
     const next = (queues.get(k) ?? Promise.resolve())
-      .then(() => track(room, turn(room, id, hop, extra, open)))
+      .then(() => track(room, turn(room, id, hop, extra, open, look)))
       .catch(() => {})
-      .finally(() => busy.set(k, Math.max(0, (busy.get(k) ?? 0) - 1)));
+      .finally(() => {
+        busy.set(k, Math.max(0, (busy.get(k) ?? 0) - 1));
+        if (look && looking.get(k) === look) looking.delete(k);
+        lookSoon(room);
+      });
     queues.set(k, next);
+  }
+
+  // Quick looks (part of a room's teamwork switch): the AIs the owner's message went to see what the others posted while
+  // some are still at work, and once more when the last one is done. CrossTalk watches the chat, which costs nothing,
+  // and only asks an AI that's free and hasn't read something another AI posted. At most two looks each for one message
+  // from the owner, so they can't keep each other going; with nobody at work and nothing new, nothing runs. On a look an
+  // AI only reads and replies, so it needs no turn in the folder; a new message from the owner stops it.
+  const rounds = new Map(); // room id → { asked: the AIs this message went to, first, last: who had that look }
+  const looking = new Map(); // "room|agent" → { off } while it's on a look
+  const lookTimers = new Map();
+  function newRound(room, ids) {
+    const was = rounds.get(room.id);
+    const still = was && agents.some((a) => (busy.get(key(room, a.id)) ?? 0) > 0);
+    rounds.set(room.id, { asked: new Set([...(still ? was.asked : []), ...ids]), first: new Set(), last: new Set() });
+    for (const id of ids) {
+      const look = looking.get(key(room, id));
+      if (look) (look.off = true), stoppers.get(key(room, id))?.();
+    }
+  }
+  function lookSoon(room) {
+    if (!room.team || !rounds.has(room.id)) return;
+    clearTimeout(lookTimers.get(room.id)); // (messages that come close together share one look)
+    lookTimers.set(room.id, setTimeout(() => (lookTimers.delete(room.id), lookNow(room)), lookDelay));
+    lookTimers.get(room.id).unref?.();
+  }
+  function lookNow(room) {
+    const round = rounds.get(room.id);
+    if (!round || paused || !room.team || !rooms.includes(room)) return;
+    const jobs = (a) => busy.get(key(room, a.id)) ?? 0;
+    const atWork = agents.some((a) => jobs(a) > (looking.has(key(room, a.id)) ? 1 : 0));
+    if (!atWork && agents.some((a) => jobs(a) > 0)) return; // (looks still running: the last one waits for them)
+    const had = atWork ? round.first : round.last;
+    for (const id of round.asked) {
+      const agent = byId(id);
+      const s = room.sessions[id];
+      if (had.has(id) || jobs(agent) || !ready(agent) || spent.has(id) || room.muted.includes(id) || room.quiet.includes(id) || !s?.session || s.fork) continue;
+      const unread = room.messages.slice(Math.max(s.seen ?? 0, s.floor ?? 0)).filter((m) => m.from !== id && byId(m.from));
+      if (!unread.length) continue;
+      had.add(id);
+      wake(room, id, Math.max(...unread.map((m) => m.hop ?? 0)), { open: true, extra: LOOK, look: { off: false } });
+    }
   }
 
   // (asked by name counts over a message for everyone, and catching the others up isn't forgotten)
@@ -434,8 +513,8 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     settled.then(() => folderSaves.get(at) === settled && folderSaves.delete(at));
     return job;
   }
-  async function turn(room, id, hop, extra = "", open = false) {
-    if (!room.folder || room.coding || !byId(id) || !folderFor(room, byId(id)).writable) return answer(room, id, hop, extra, open);
+  async function turn(room, id, hop, extra = "", open = false, look = null) {
+    if (look || !room.folder || room.coding || !byId(id) || !folderFor(room, byId(id)).writable) return answer(room, id, hop, extra, open, look);
     const k = key(room, id);
     const at = folderKey(room.folder);
     const before = folderTurns.get(at);
@@ -455,11 +534,11 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       if (before) broadcast();
     }
   }
-  async function answer(room, id, hop, extra = "", open = false) {
+  async function answer(room, id, hop, extra = "", open = false, look = null) {
     const agent = byId(id);
-    if (paused || !agent || !rooms.includes(room)) return;
+    if (look?.off || paused || !agent || !rooms.includes(room)) return;
     const k = key(room, id);
-    if (spent.has(id)) return owe(k, { hop, extra, open }); // (its plan ran out while this waited)
+    if (spent.has(id)) return look ? undefined : owe(k, { hop, extra, open }); // (its plan ran out while this waited)
     if (!agent.adapter) return post(room, "system", `${agent.name} can't join CrossTalk yet. It's coming in a later version.`);
     if (!agent.exe) return post(room, "system", `${agent.name} isn't set up on this PC yet. Click Connect next to ${agent.name} to add it.`);
     if (agent.signedIn === false) return post(room, "system", `${agent.name} isn't signed in. Click Connect next to ${agent.name} to sign in.`);
@@ -477,7 +556,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     broadcast();
     try {
       const pictures = fresh.flatMap((m) => (m.attachments ?? []).filter((a) => a.kind === "picture").map((a) => path.join(filesDir, a.id, a.name)));
-      const pick = await runChoice(agent, room.choices[id]);
+      const pick = await runChoice(agent, room.choices[id], null, Boolean(look));
       const rules = instructionsFor(room, agent);
       const rulesNow = rules ? digest(rules) : "";
       const mem = memoryText(memory, room.memory);
@@ -486,11 +565,11 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       // that another model had until now doesn't leave it unsure which model it is)
       const modelNow = pick.model ?? "";
       const modelName = pick.model ? (room.choices[id]?.model ? room.choices[id].label.split(" · ")[0] : pick.model) : `${agent.name}'s default model`;
-      const switched = started && s.model != null && s.model !== modelNow ? `Note: the owner just switched you to ${modelName}${s.modelName ? ` (from ${s.modelName})` : ""} for this room. Earlier answers in this conversation may have come from a different model; from now on you're ${modelName}. No need to mention the switch unless the owner asks.\n\n` : "";
+      const switched = !look && started && s.model != null && s.model !== modelNow ? `Note: the owner just switched you to ${modelName}${s.modelName ? ` (from ${s.modelName})` : ""} for this room. Earlier answers in this conversation may have come from a different model; from now on you're ${modelName}. No need to mention the switch unless the owner asks.\n\n` : "";
       // (writing code: an AI that can is given its own copy of the project to work in; see coding.mjs)
       const code = await codingFor(room, agent);
       const cwd = code.writable ?? workDir(room, id);
-      const folder = code.folder; // (the owner's own folder, when the AIs may write in it)
+      const folder = look ? null : code.folder; // (the owner's own folder, when the AIs may write in it)
       const began = Date.now();
       const logged = folder ? (savedThere.get(folderKey(folder))?.length ?? 0) : 0;
       const savedMeanwhile = () => (folder && savedThere.get(folderKey(folder))?.slice(logged)) || []; // (by CrossTalk, for the others)
@@ -511,18 +590,18 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       const moved = (started || Boolean(s.fork)) && path.resolve(s.cwd ?? workDir(room, id)) !== path.resolve(cwd);
       const again = started && !moved;
       const codeNow = code.text ? digest(code.text) : "";
-      if (paused || room.muted.includes(id) || !rooms.includes(room)) {
+      if (look?.off || (look && !again) || paused || room.muted.includes(id) || !rooms.includes(room)) {
         activity.delete(k);
         return broadcast();
       }
       const intro = moved && started ? "You're carrying on in a new conversation in this room (your working folder changed), so here are the recent messages again.\n\n" : "";
-      const limit = code.writable || folder ? Math.max(timeoutMs, 20 * 60_000) : s.fork ? Math.max(timeoutMs, 10 * 60_000) : timeoutMs; // (a long earlier conversation takes a while to load; writing code, or whole files, takes longer)
+      const limit = look ? Math.min(timeoutMs, 3 * 60_000) : code.writable || folder ? Math.max(timeoutMs, 20 * 60_000) : s.fork ? Math.max(timeoutMs, 10 * 60_000) : timeoutMs; // (a long earlier conversation takes a while to load; writing code, or whole files, takes longer)
       const about = fresh.filter((m) => m.from !== "system").at(-1);
       const aboutText = about && ((about.text || (about.attachments ?? []).map((a) => a.name).join(", ")).replace(/\s+/g, " ").trim());
-      const w = { room: room.id, agent: id, since: Date.now(), limit, about: about ? { from: about.from, text: aboutText.length > 80 ? `${aboutText.slice(0, 79)}…` : aboutText } : null, steps: [{ do: "start", what: "", at: Date.now() }], timer: null, told: 0 };
+      const w = { room: room.id, agent: id, since: Date.now(), limit, about: about ? { from: about.from, text: aboutText.length > 80 ? `${aboutText.slice(0, 79)}…` : aboutText } : null, look: Boolean(look), steps: [{ do: "start", what: "", at: Date.now() }], timer: null, told: 0 };
       working.set(k, w);
       tellSteps(k);
-      const run = runAgent(agent, prompt(room, agent, moved ? room.messages.slice(Math.max(0, upTo - contextSize), upTo).filter((m) => m.from !== id) : fresh, !again, intro + extra + switched + (again && (s.coding ?? "") !== codeNow ? (code.text ? `${code.text}\n\n` : "What you may do here changed: you can read files, but not change them.\n\n") : !again && code.text ? `${code.text}\n\n` : ""), s.summary, rules, again && (s.rules ?? "") !== rulesNow, mem, again && (s.memory ?? "") !== memNow), {
+      const run = runAgent(agent, prompt(room, agent, moved ? room.messages.slice(Math.max(0, upTo - contextSize), upTo).filter((m) => m.from !== id) : fresh, !again, intro + extra + switched + (look ? "" : again && (s.coding ?? "") !== codeNow ? (code.text ? `${code.text}\n\n` : "What you may do here changed: you can read files, but not change them.\n\n") : !again && code.text ? `${code.text}\n\n` : ""), s.summary, rules, again && (s.rules ?? "") !== rulesNow, mem, again && (s.memory ?? "") !== memNow), {
         ...pick,
         cwd,
         session: again ? s.session : moved ? null : s.session,
@@ -534,7 +613,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         },
         pictures: pictures.filter((p) => fs.existsSync(p)),
         readable: [filesDir, ...(room.folder && !code.blind ? [room.folder] : []), ...room.shared.filter((p) => !code.blind || p !== room.folder), ...code.readable].filter((p) => fs.existsSync(p)),
-        writable: code.writable,
+        writable: look ? null : code.writable,
         guard: Boolean(folder),
         onKill: (stop) => stoppers.set(k, stop),
       });
@@ -548,8 +627,8 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         activity.delete(k);
         return broadcast();
       }
-      room.sessions[id] = { session: out.session ?? (moved ? null : s.session), seen: Math.max(0, upTo - ((trimmed.get(room) ?? 0) - cut0)), rules: rulesNow, memory: memNow, model: modelNow, modelName, cwd, coding: codeNow };
-      owed.delete(k);
+      room.sessions[id] = { session: out.session ?? (moved ? null : s.session), seen: Math.max(0, upTo - ((trimmed.get(room) ?? 0) - cut0)), rules: rulesNow, memory: memNow, model: modelNow, modelName, cwd, coding: look ? s.coding : codeNow, ...(look ? { model: s.model, modelName: s.modelName } : {}) };
+      if (!look) owed.delete(k);
       record(room, id, out.usage);
       checkLimits(id, { thread: id === "codex" ? out.session : null });
       activity.delete(k);
@@ -559,12 +638,13 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       const files = blocks.filter((f) => !f.save);
       const kept = folder && toSave.length && !paused ? await saveThere(toSave, folder, mayReplace) : { saved: [], problems: [], aside: [] };
       for (const f of kept.aside) kept.problems.push(`${f.rel} changed while ${agent.name} was answering, so its version was saved as ${f.as}.`);
-      if (toSave.length && !folder && !paused) kept.problems.push(`${toSave.map((f) => f.name.slice(0, 120)).join(", ")} wasn't saved: ${agent.name} can't write in this room's folder. You can let it in Project.`);
+      if (toSave.length && look && !paused) kept.problems.push(`${toSave.map((f) => f.name.slice(0, 120)).join(", ")} wasn't saved: ${agent.name} was only having a quick look. Ask it to add that if you want it.`);
+      else if (toSave.length && !folder && !paused) kept.problems.push(`${toSave.map((f) => f.name.slice(0, 120)).join(", ")} wasn't saved: ${agent.name} can't write in this room's folder. You can let it in Project.`);
       if (kept.saved.length) {
         room.made = [...new Set([...room.made, ...kept.saved.filter((f) => !f.replaced).map((f) => f.rel)])].slice(-2000);
         save(room);
       }
-      const workNote = folder ? await touched(kept.saved) : code.writable ? await saveWorkNote(room, agent, out.text) : null;
+      const workNote = look ? null : folder ? await touched(kept.saved) : code.writable ? await saveWorkNote(room, agent, out.text) : null;
       const tellWork = () => {
         const told = workNote && post(room, "system", workNote);
         for (const p of kept.problems) post(room, "system", `From ${agent.name}: ${p}`);
@@ -595,14 +675,14 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       }
       for (const c of called) wake(room, c, reply.hop, { byAI: true });
     } catch (err) {
-      if (paused || room.muted.includes(id) || !rooms.includes(room)) {
+      if (look?.off || paused || room.muted.includes(id) || !rooms.includes(room)) {
         activity.delete(k);
         return broadcast();
       }
       const gone = outOfUsage(err.message);
       if (gone) {
         activity.delete(k);
-        owe(k, { hop, extra, open });
+        if (!look) owe(k, { hop, extra, open });
         return ranOut(room, agent, gone);
       }
       activity.set(k, "error");
@@ -611,6 +691,8 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         activity.delete(k);
         return post(room, "system", `${agent.name} isn't signed in anymore. Click Connect next to ${agent.name} to sign in again.`);
       }
+      // (a look that didn't work out: nobody asked for it, and it reads those messages with the next one)
+      if (look) return activity.delete(k), broadcast();
       post(room, "system", `${agent.name} couldn't answer: ${err.message}`);
     } finally {
       stoppers.delete(k);
@@ -713,7 +795,8 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         text: `The owner lets you add files to this room's folder ("${path.basename(room.folder)}"), but not read it: don't open, list or search anything in it. To add a file there, ${block}. A .pdf, .docx, .pptx or .xlsx is made from your Markdown or CSV, as with file: blocks. If a name is taken, CrossTalk adds a number to yours; you can replace only files the AIs here added. Use save: for what the owner wants in the folder and file: for what's only for the chat.${own}`,
       };
     // (a folder whose name has signs the tools read as a pattern can't be named to them safely: CrossTalk saves instead)
-    if (agent.codes && !/[()[\]{}*?!%"]/.test(room.folder))
+    // (nor when the owner lets Claude and Codex work at the same time: CrossTalk saves, so neither writes over the other)
+    if (agent.codes && !room.sameTime && !/[()[\]{}*?!%"]/.test(room.folder))
       return {
         ...none,
         writable: room.folder,
@@ -723,7 +806,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     return {
       ...none,
       folder: room.folder,
-      text: `The owner lets you read and write in this room's folder, ${room.folder}. Your own tools can only read here (writing a file or running a script with them is blocked, so don't try), and CrossTalk writes for you: to add or change a file there, ${block}. It replaces the whole file, so to change one, read it first and send all of it, not just the part that changed. If it changed while you were answering, yours is saved next to it under a new name. ${manners} Use save: for what the owner wants in the folder and file: for what's only for the chat.${own}`,
+      text: `The owner lets you read and write in this room's folder, ${room.folder}. ${agent.id === "codex" ? "Your commands can only read here (like Get-Content or rg; anything that writes is blocked, so don't try)" : "Your own tools can only read here (writing a file or running a script with them is blocked, so don't try)"}, and CrossTalk writes for you: to add or change a file there, ${block}. It replaces the whole file, so to change one, read it first and send all of it, not just the part that changed. If it changed while you were answering, yours is saved next to it under a new name. ${manners} Use save: for what the owner wants in the folder and file: for what's only for the chat.${own}`,
     };
   }
 
@@ -755,7 +838,10 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     const next = (queues.get(k) ?? Promise.resolve())
       .then(() => track(room, compactNow(room, id)))
       .catch(() => {})
-      .finally(() => busy.set(k, Math.max(0, (busy.get(k) ?? 0) - 1)));
+      .finally(() => {
+        busy.set(k, Math.max(0, (busy.get(k) ?? 0) - 1));
+        lookSoon(room);
+      });
     queues.set(k, next);
     return next;
   }
@@ -840,9 +926,13 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     if (empty.length) post(room, "system", `${empty.join(" and ")} ${empty.length > 1 ? "are" : "is"} out of usage, so ${empty.length > 1 ? "they weren't" : "it wasn't"} asked. Click Try again on the left once there's usage again.`);
     const muted = called.filter((id) => room.muted.includes(id));
     if (muted.length) post(room, "system", `${muted.map((id) => byId(id).name).join(" and ")} ${muted.length > 1 ? "are" : "is"} muted in this room, so ${muted.length > 1 ? "they don't" : "it doesn't"} hear the chat. Click ${muted.length > 1 ? "them" : "it"} on the left to unmute.`);
-    if (called.length) for (const id of called.filter((x) => !muted.includes(x))) wake(room, id, 0);
+    const going = (called.length ? called.filter((x) => !muted.includes(x)) : everyone).filter((id) => ready(byId(id)) && !spent.has(id));
+    newRound(room, going);
+    const team = (id) => (room.team && going.length > 1 && going.includes(id) ? teamText(byId(going[0]).name, byId(id).name, names(going.filter((x) => x !== id))) : "");
+    // (an AI that leaves the plan to another says PASS, also when it was called by name)
+    if (called.length) for (const id of called.filter((x) => !muted.includes(x))) wake(room, id, 0, { open: Boolean(team(id)), extra: team(id) });
     // (a message for the whole room: every AI that's here, not muted, and not set to answer only when @mentioned)
-    else for (const id of everyone) wake(room, id, 0, { open: true, extra: OPEN });
+    else for (const id of everyone) wake(room, id, 0, { open: true, extra: OPEN + team(id) });
   }
 
   // Mute: the AI stops hearing the chat in this room (it's still connected, and still in other rooms). Unmuted, it
@@ -983,12 +1073,38 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       setPaused(was);
     }
   }
+  // ---------- links to files ----------
+  //
+  // A file or folder named in the chat can be clicked to see it in File Explorer. Only what's inside this room's own
+  // folders (its project, the ones shared in it, the AIs' copies of the project): an AI's message can't point anywhere
+  // else on the PC, not through a shortcut to another folder either.
+  const placesIn = (room) => [...new Set([room.folder, ...room.shared, ...Object.values(room.worktrees ?? {}).map((w) => w.dir)])].filter((p) => p && fs.existsSync(p));
+  function placeOf(room, name) {
+    const said = name.trim().replace(/^file:\/\/\//i, "").replace(/(:\d+){1,2}$/, "");
+    if (!said || said.length > 400 || /[\u0000-\u001f"<>|*?]/.test(said) || /^[\\/]{2}/.test(said)) return null;
+    for (const root of placesIn(room)) {
+      const base = real(root);
+      for (const p of path.isAbsolute(said) ? [said] : [path.join(root, said), path.join(path.dirname(root), said)]) {
+        if (!fs.existsSync(p)) continue;
+        const at = real(p);
+        if (inside(base, at)) return at;
+      }
+    }
+    return null;
+  }
+  // (a file shared in the chat: CrossTalk's own copy of it)
+  function sharedFile(id, name) {
+    if (!/^[\w-]+$/.test(id) || !name || path.basename(name) !== name) return null;
+    const p = path.join(filesDir, id, name);
+    return fs.existsSync(p) && inside(real(filesDir), real(p)) ? real(p) : null;
+  }
+
   // ---------- rooms ----------
 
   // (what the owner picked, in words: the same for every AI, or for each one)
   const names = (ids) => ids.map((id) => byId(id).name).join(", ").replace(/, ([^,]+)$/, " and $1");
-  const accessText = ({ access, accessFor = {} }) => {
-    if (!Object.keys(accessFor).length) return sameText(access);
+  const accessText = ({ access, accessFor = {}, sameTime = false }) => {
+    if (!Object.keys(accessFor).length) return sameText(access, sameTime);
     const who = (a) => agents.filter((x) => accessOf({ access, accessFor }, x.id) === a).map((x) => x.id);
     const said = [
       ["both", "can read, add and change files in that folder"],
@@ -997,7 +1113,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     ].flatMap(([a, what]) => (who(a).length ? [`${names(who(a))} ${what}.`] : []));
     const writers = who("both").length + who("write").length;
     const editors = who("both").filter((id) => byId(id).codes);
-    return `${said.join(" ")}${editors.length > 1 ? ` ${names(editors)} take turns, so they don't write over each other.` : ""}${writers ? " CrossTalk says which files were changed." : ""} You can change this in Project.`;
+    return `${said.join(" ")}${editors.length > 1 ? ` ${names(editors)} ${sameTime ? SAME_TIME : TURNS}.` : ""}${writers ? " CrossTalk says which files were changed." : ""} You can change this in Project.`;
   };
   // What the owner picked, from the window: { access, accessFor }, or why not.
   function pickedAccess(body, folder) {
@@ -1010,15 +1126,17 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     const why = agents.some((a) => accessOf(now, a.id) !== "read") ? whyNotWritable(folder, home) : null;
     return why ? { no: `The AIs can't write there: ${why}.`, folder: true } : now;
   }
-  const sameText = (access) =>
+  const TURNS = "take turns, so they don't write over each other";
+  const SAME_TIME = "work at the same time, and CrossTalk saves their files so they don't write over each other";
+  const sameText = (access, sameTime) =>
     access === "both"
-      ? "The AIs here can read, add and change files in that folder, and nowhere else. Claude and Codex take turns, so they don't write over each other, and CrossTalk says which files each one changed. You can change this in Project."
+      ? `The AIs here can read, add and change files in that folder, and nowhere else. Claude and Codex ${sameTime ? SAME_TIME : TURNS}. CrossTalk says which files each one changed. You can change this in Project.`
       : access === "write"
         ? "The AIs here can add files to that folder, without reading what's in it. You can change this in Project."
         : "The AIs here work inside that folder: they can read it, not change it. You can change this in Project.";
 
   function createRoom({ name, folder, claudeFrom, access = "read", accessFor = {} }) {
-    const room = { id: randomBytes(6).toString("hex"), name, folder: folder ?? null, createdAt: Date.now(), claudeFrom: claudeFrom ?? null, messages: [], sessions: {}, shared: [], choices: structuredClone(defaults), usage: {}, muted: [], quiet: [...settings.quiet], instructions: "", memory: [], coding: false, access, accessFor, made: [], pins: [], worktrees: {} };
+    const room = { id: randomBytes(6).toString("hex"), name, folder: folder ?? null, createdAt: Date.now(), claudeFrom: claudeFrom ?? null, messages: [], sessions: {}, shared: [], choices: structuredClone(defaults), usage: {}, muted: [], quiet: [...settings.quiet], instructions: "", memory: [], coding: false, access, accessFor, made: [], pins: [], team: false, sameTime: false, worktrees: {} };
     if (claudeFrom) room.sessions.claude = { session: claudeFrom.id, fork: true };
     rooms.push(room);
     saveRoomList(home, rooms);
@@ -1055,6 +1173,10 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       for (const stop of stoppers.values()) stop();
       queues.clear();
       busy.clear();
+      rounds.clear();
+      looking.clear();
+      for (const t of lookTimers.values()) clearTimeout(t);
+      lookTimers.clear();
       for (const [k, v] of activity) if (v === "thinking" || v === "waiting") activity.delete(k);
     }
     broadcast();
@@ -1371,7 +1493,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         uploads.set(fid, meta);
         return reply(res, 200, meta, "application/json");
       }
-      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/speech-setup", "/api/speak", "/api/rooms/create", "/api/rooms/delete", "/api/room-access", "/api/claude-history", "/api/updates", "/api/export", "/api/models", "/api/agent-choice", "/api/compact", "/api/room-agent", "/api/agent-retry", "/api/pin", "/api/answer", "/api/show-window", "/api/room-instructions", "/api/settings", "/api/limits", "/api/search", "/api/backup", "/api/restore", "/api/delete-old", "/api/desktop", "/api/quit", "/api/memory", "/api/project", "/api/project/diff", "/api/project/branches", "/api/project/switch", "/api/project/commit", "/api/project/link", "/api/project/push", "/api/project/pull", "/api/project/coding", "/api/project/ai-diff", "/api/project/merge", "/api/project/update", "/api/project/remove-copy"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/speech-setup", "/api/speak", "/api/rooms/create", "/api/rooms/delete", "/api/room-access", "/api/room-team", "/api/find-files", "/api/show-file", "/api/claude-history", "/api/updates", "/api/export", "/api/models", "/api/agent-choice", "/api/compact", "/api/room-agent", "/api/agent-retry", "/api/pin", "/api/answer", "/api/show-window", "/api/room-instructions", "/api/settings", "/api/limits", "/api/search", "/api/backup", "/api/restore", "/api/delete-old", "/api/desktop", "/api/quit", "/api/memory", "/api/project", "/api/project/diff", "/api/project/branches", "/api/project/switch", "/api/project/commit", "/api/project/link", "/api/project/push", "/api/project/pull", "/api/project/coding", "/api/project/ai-diff", "/api/project/merge", "/api/project/update", "/api/project/remove-copy"].includes(url.pathname)) {
         if (!okPage(req)) return reply(res, 403, "Only the CrossTalk window on this PC can do that. Reload it and try again.");
         let body;
         try {
@@ -1639,6 +1761,31 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
           if (agents.map((a) => accessOf(room, a.id)).join() === was) broadcast();
           else {
             post(room, "system", `You changed what the AIs can do in ${room.folder}. ${accessText(room)}`.replace(" You can change this in Project.", ""));
+          }
+          return reply(res, 200, { ok: true }, "application/json");
+        }
+        if (url.pathname === "/api/room-team") {
+          // (teamwork, and Claude and Codex working in the folder at the same time)
+          if (!room) return reply(res, 400, "That room isn't there anymore.");
+          const changed = ["team", "sameTime"].filter((f) => typeof body[f] === "boolean" && body[f] !== Boolean(room[f]));
+          for (const f of changed) room[f] = body[f];
+          if (changed.includes("team")) post(room, "system", room.team ? "Teamwork is on: for a job they share, the AIs plan together before anyone builds, and they look at what the others posted while they work on your message." : "Teamwork is off: each AI answers on its own.");
+          if (changed.includes("sameTime")) post(room, "system", `Claude and Codex now ${room.sameTime ? SAME_TIME : TURNS}.`);
+          return reply(res, 200, { ok: true }, "application/json");
+        }
+        if (url.pathname === "/api/find-files") {
+          // (which of the names written in the chat are files or folders in this room, so the window can link them)
+          const found = (Array.isArray(body.names) ? body.names.slice(0, 300) : []).filter((n) => room && typeof n === "string" && placeOf(room, n));
+          return reply(res, 200, { found }, "application/json");
+        }
+        if (url.pathname === "/api/show-file") {
+          // (a link in the chat, or a file shared in it: shown in File Explorer, never opened)
+          const at = body.id ? sharedFile(String(body.id), String(body.name ?? "")) : room && placeOf(room, String(body.name ?? ""));
+          if (!at) return reply(res, 404, "That isn't there anymore. It may have been moved, renamed or deleted.");
+          try {
+            await showInFolder(at, Boolean(room && placesIn(room).some((p) => real(p) === at)));
+          } catch (err) {
+            return reply(res, 500, `Couldn't show it: ${err.message}`);
           }
           return reply(res, 200, { ok: true }, "application/json");
         }

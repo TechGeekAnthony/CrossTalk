@@ -45,12 +45,70 @@ function richText(s) {
       return;
     }
     part.split(/(`[^`\n]+`|@[A-Za-z][\w-]*)/).forEach((bit) => {
-      if (/^`[^`\n]+`$/.test(bit)) box.append(el("code", null, bit.slice(1, -1)));
+      if (/^`[^`\n]+`$/.test(bit)) box.append(fileName(el("code", null, bit.slice(1, -1)), bit.slice(1, -1)));
       else if (/^@/.test(bit) && state.agents.some((a) => a.name.toLowerCase() === bit.slice(1).toLowerCase() || ["everyone", "all", "chatgpt", "gpt"].includes(bit.slice(1).toLowerCase()))) box.append(el("span", "mention", bit));
-      else if (bit) box.append(document.createTextNode(bit));
+      else if (bit) box.append(...withFiles(bit));
     });
   });
   return box;
+}
+
+// Files and folders named in the chat: a click shows them in File Explorer. CrossTalk says which of the names are really
+// in this room's folders, and only those become links.
+const EXPLORER = /mac/i.test(navigator.platform) ? "Finder" : /win/i.test(navigator.platform) ? "File Explorer" : "its folder";
+const isThere = new Map(); // "room|name" → { yes, at }
+let asking = null; // the names being asked about: { room, spots: name → the elements that show it }
+const showFile = (what) => call("/api/show-file", { room: room().id, ...what }).catch((err) => alert(err.message));
+function linkFile(spot, name) {
+  spot.classList.add("file-link");
+  spot.title = `Show in ${EXPLORER}`;
+  spot.tabIndex = 0;
+  spot.setAttribute("role", "button");
+  spot.onclick = (e) => {
+    e.stopPropagation();
+    if (String(getSelection())) return; // (the owner was selecting the name, not clicking it)
+    showFile({ name });
+  };
+  spot.onkeydown = (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    showFile({ name });
+  };
+}
+function fileName(spot, name) {
+  const r = room();
+  if (!(r.folder || r.shared.length) || name.length > 400) return spot;
+  const known = isThere.get(`${r.id}|${name}`);
+  if (known?.yes) return linkFile(spot, name), spot;
+  if (known && Date.now() - known.at < 20_000) return spot;
+  if (asking?.room !== r.id) {
+    const batch = (asking = { room: r.id, spots: new Map() });
+    setTimeout(async () => {
+      if (asking === batch) asking = null;
+      const names = [...batch.spots.keys()].slice(-300);
+      const { found } = await call("/api/find-files", { room: batch.room, names }).catch(() => ({ found: [] }));
+      for (const n of names) isThere.set(`${batch.room}|${n}`, { yes: found.includes(n), at: Date.now() });
+      for (const n of found) for (const s of batch.spots.get(n)) linkFile(s, n);
+    }, 60);
+  }
+  asking.spots.set(name, [...(asking.spots.get(name) ?? []), spot]);
+  return spot;
+}
+// (names in plain words: this room's folders, with what's in them, and anything that looks like a file's name)
+const NAMES = /(?:[A-Za-z]:[\\/])?[\w@~()+-][\w@~()+.-]*(?:[\\/][\w@~()+.-]+)*\.[A-Za-z0-9]{1,8}(?![\w])/;
+const LISTED = /(, | and |; |: | added | changed | deleted | as | in )/; // (how CrossTalk's own notes list files, which may have spaces)
+function withFiles(words, listed = false) {
+  const r = room();
+  if (!(r.folder || r.shared.length)) return [document.createTextNode(words)];
+  const roots = [r.folder, ...r.shared.map((f) => f.path)].filter(Boolean).sort((a, b) => b.length - a.length).map((p) => `${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:[\\\\/][^\\s,;:*?"<>|]*[^\\s,;:*?"<>|.)])?`);
+  const spot = (name) => fileName(el("span", null, name), name);
+  return words.split(new RegExp(`(${roots.join("|")})`, "i")).flatMap((bit, i) => {
+    if (i % 2) return [spot(bit)];
+    return (listed ? bit.split(LISTED) : [bit]).flatMap((part) => {
+      if (listed && /^[^\n]{1,200}\.\w{1,8}\.?$/.test(part)) return part.endsWith(".") ? [spot(part.slice(0, -1)), document.createTextNode(".")] : [spot(part)];
+      return part.split(new RegExp(`(${NAMES.source})`)).map((x, j) => (j % 2 ? spot(x) : document.createTextNode(x)));
+    });
+  });
 }
 
 function avatar(name, color, status) {
@@ -81,6 +139,15 @@ const cardWatch = new IntersectionObserver(
   },
   { root: log, rootMargin: "300px" },
 );
+// (CrossTalk's own copy of a file shared in the chat, in File Explorer)
+function folderButton(a) {
+  const b = el("button", "in-folder", "📂");
+  b.type = "button";
+  b.title = `Show in ${EXPLORER}`;
+  b.setAttribute("aria-label", `Show ${a.name} in ${EXPLORER}`);
+  b.onclick = () => showFile({ id: a.id, name: a.name });
+  return b;
+}
 function fileCard(a, how) {
   if (cards.has(a.id)) return cards.get(a.id);
   const plays = how.as === "audio" || how.as === "video";
@@ -105,7 +172,7 @@ function fileCard(a, how) {
   const save = el("a", "size", "Download");
   save.href = fileUrl(a);
   save.download = a.name;
-  foot.append(save);
+  foot.append(save, folderButton(a));
   card.append(look, foot);
   card.fill = async () => {
     try {
@@ -151,10 +218,11 @@ function attachmentsView(list) {
       view.onclick = () => openModel(a);
       const save = el("a", "size", "Download");
       save.href = fileUrl(a);
-      card.append(view, save);
+      card.append(view, save, folderButton(a));
       box.append(card);
     } else if (a.kind === "folder") {
       const chip = el("span", "file folder", `📁 ${a.name}`);
+      fileName(chip, a.path);
       chip.title = `Shared folder: ${a.path}`;
       box.append(chip);
     } else if (viewers?.showing(a)) {
@@ -261,7 +329,10 @@ function drawMessages() {
   }
   for (const m of messages) {
     if (m.from === "system") {
-      const note = el("div", "msg system", m.text);
+      const note = el("div", "msg system");
+      const words = el("span");
+      words.append(...withFiles(m.text, true));
+      note.append(words);
       note.dataset.id = m.id;
       log.append(note);
       continue;
@@ -347,7 +418,7 @@ function drawRooms() {
   }
   const r = room();
   $("room-name").textContent = r.name;
-  $("room-info").textContent = [r.folder, r.claudeFrom && `Claude carried on "${r.claudeFrom}"`].filter(Boolean).join(" · ");
+  $("room-info").replaceChildren(...(r.folder ? [fileName(el("span", null, r.folder), r.folder)] : []), [r.folder && r.claudeFrom && " · ", r.claudeFrom && `Claude carried on "${r.claudeFrom}"`].filter(Boolean).join(""));
   $("delete-room").hidden = r.id === "general";
 }
 
@@ -404,7 +475,7 @@ function drawWork() {
     const id = `${r.id}|${a.id}`;
     const p = here === "thinking" ? r.progress?.[a.id] : null;
     const line = el(p ? "button" : "div", "work-line");
-    line.append(el("span", `dot ${here}`), el("span", "work-name", a.name), el("span", "work-step", p ? stepText(p.steps.at(-1)) : here === "waiting" ? "Waiting for its turn" : "Thinking"));
+    line.append(el("span", `dot ${here}`), el("span", "work-name", a.name), el("span", "work-step", p?.look ? "Having a quick look at the chat" : p ? stepText(p.steps.at(-1)) : here === "waiting" ? "Waiting for its turn" : "Thinking"));
     const more = r.queued?.[a.id];
     if (more) {
       const q = el("span", "work-more", `+${more} waiting`);
@@ -426,7 +497,7 @@ function drawWork() {
     if (!openWork.has(id)) continue;
     const more2 = el("div", "work-steps");
     more2.dataset.steps = id;
-    if (p.about?.text) more2.append(el("div", "work-about", `Answering ${p.about.from === "owner" ? "you" : nameOf(p.about.from)}: “${p.about.text}”`));
+    if (p.about?.text) more2.append(el("div", "work-about", `${p.look ? "Looking at what came in, up to" : "Answering"} ${p.about.from === "owner" ? "you" : nameOf(p.about.from)}: “${p.about.text}”`));
     if (p.earlier) more2.append(el("div", "work-about", `${p.earlier} earlier step${p.earlier === 1 ? "" : "s"}`));
     p.steps.forEach((s, i) => {
       const next = p.steps[i + 1];
@@ -609,6 +680,7 @@ function draw() {
     if (projectFor !== room().id) loadProject();
     else {
       drawMemory();
+      drawTeam();
       // (while AIs write code here, what they've done is looked at again as they answer)
       if (!projectBusy && projectWatch(room()) !== projectKey) loadProject();
     }
@@ -745,6 +817,7 @@ function drawFiles() {
       a.download = f.name;
       a.click();
     });
+    action(`Show in ${EXPLORER}`, () => showFile(f.kind === "folder" ? { room: f.room, name: f.path } : { id: f.id, name: f.name }));
     action("Show in chat", () => showInChat(f));
     info.append(actions);
     item.append(thumb, info);
@@ -849,7 +922,7 @@ function drawAccess(box) {
   const s = pSection("What the AIs can do here");
   if (r.coding) s.append(el("p", "p-hint", "While \"AIs writing code\" is on, they work in their own copies and only read this folder."));
   else {
-    const note = el("p", "p-hint", accessNote(r));
+    const note = el("p", "p-hint access-note", accessNote(r));
     // (changes go one after another, so two quick ones can't land in the wrong order)
     let saving = Promise.resolve();
     const pick = (now) => {
@@ -866,10 +939,39 @@ function drawAccess(box) {
   box.append(s);
 }
 
+// How the AIs work together in this room: teamwork, and whether Claude and Codex take turns in its folder.
+function drawTeam() {
+  const r = room();
+  const box = $("team-options");
+  const on = document.activeElement?.dataset?.team;
+  const note = document.querySelector("#project-code .access-note");
+  if (note) note.textContent = accessNote(r); // (Codex runs commands only while they take turns)
+  box.replaceChildren();
+  const save = (now) => call("/api/room-team", { room: r.id, ...now }).catch((err) => (alert(err.message), drawTeam()));
+  const option = (id, type, checked, label, hint, pick) => {
+    const row = el("label", "p-toggle");
+    const input = el("input");
+    Object.assign(input, { type, checked, name: `team-${type === "radio" ? "turns" : id}` });
+    input.dataset.team = id;
+    input.onchange = pick;
+    const words = el("span");
+    words.append(label, el("span", "team-what", hint));
+    row.append(input, words);
+    box.append(row);
+    if (on === id) input.focus({ preventScroll: true });
+  };
+  option("team", "checkbox", r.team, "Teamwork", "For a job they share, one AI writes a plan and the others answer it before anyone builds; you say go. They also look at each other's messages while they work, at most twice each per message. This uses more of your plans.", (e) => save({ team: e.target.checked }));
+  if (!r.folder || r.coding || !["claude", "codex"].every((id) => accessOf(r, id) === "both")) return;
+  box.append(el("div", "team-title", "When Claude and Codex both change files here"));
+  option("turns", "radio", !r.sameTime, "Take turns", "One waits while the other works. Best for changing files that are already there.", () => save({ sameTime: false }));
+  option("same", "radio", r.sameTime, "Work at the same time", "Nobody waits. CrossTalk saves their files, so Codex can't run programs here, and big files take longer to change. If a file changed meanwhile, theirs is saved next to it.", () => save({ sameTime: true }));
+}
+
 function drawProject() {
   const box = $("project-code");
   box.replaceChildren();
   drawMemory();
+  drawTeam();
   $("project-status").textContent = projectBusy ? `${projectBusy}…` : $("project-status").textContent === "Looking…" ? "Looking…" : "";
   if (!project) return;
   if (project.error) return box.append(el("p", "p-note error", project.error));
@@ -2470,10 +2572,11 @@ const accessOf = (r, id) => r.accessFor?.[id] ?? r.access;
 const accessAgents = () => state.agents.filter((a) => a.status !== "soon");
 // What to know about what's picked: one note when it's the same for every AI, or what goes for each.
 function accessNote(now) {
-  if (!Object.keys(now.accessFor ?? {}).length) return ACCESS_NOTE[now.access];
+  const runs = !room()?.sameTime || now === newRoom;
+  if (!Object.keys(now.accessFor ?? {}).length) return runs ? ACCESS_NOTE[now.access] : ACCESS_NOTE[now.access].replace(" Codex can also run commands in it (no internet).", "").replace(", or Codex from changing them (CrossTalk tells you if it does)", "");
   const who = (a) => accessAgents().filter((x) => accessOf(now, x.id) === a);
   const names = (list) => list.map((a) => a.name).join(", ").replace(/, ([^,]+)$/, " and $1");
-  const codexEdits = who("both").some((a) => a.id === "codex");
+  const codexEdits = runs && who("both").some((a) => a.id === "codex");
   const adds = who("write");
   const told = adds.filter((a) => a.id !== "claude");
   return [

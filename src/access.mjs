@@ -20,7 +20,7 @@ export const accessOf = (room, id) => room.accessFor?.[id] ?? room.access ?? "re
 // (what was saved or sent as each AI's own, with anything that isn't one left out)
 export const cleanAccessFor = (given) => Object.fromEntries(Object.entries(given && typeof given === "object" && !Array.isArray(given) ? given : {}).filter(([id, a]) => /^[a-z][\w-]*$/.test(id) && id !== "constructor" && ACCESS.includes(a)));
 
-const real = (p) => {
+export const real = (p) => {
   try {
     return fs.realpathSync.native(p);
   } catch {
@@ -28,7 +28,7 @@ const real = (p) => {
   }
 };
 const low = (p) => (process.platform === "linux" ? p : p.toLowerCase());
-const inside = (dir, p) => low(p) === low(dir) || low(p).startsWith(low(dir.endsWith(path.sep) ? dir : dir + path.sep));
+export const inside = (dir, p) => low(p) === low(dir) || low(p).startsWith(low(dir.endsWith(path.sep) ? dir : dir + path.sep));
 
 // Why the AIs can't be let write in this folder (null: they can): it holds far more than a project, or it's where
 // Windows, the programs or CrossTalk itself live.

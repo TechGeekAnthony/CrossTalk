@@ -102,6 +102,11 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   not change them (except in a room's folder, if you let them: see below).
 - **What they're doing:** while an AI works, a line above the message box shows its step (thinking, reading a file,
   writing its answer) and for how long. Click it for the steps so far. Its private reasoning isn't shown or kept.
+- **Teamwork:** turn it on for a room in **Project**. When you ask for one thing they make together, one AI writes a
+  short plan (who makes what, in which files), the others answer it, and they build once you say go. While some are still
+  at work, the ones that are free get a quick look at what was posted, and everyone gets one more when the last is done:
+  at most two looks each per message from you, and none when nothing is new. On a look they only read and reply. It uses
+  more of your plans, so it's off until you turn it on.
 - **Questions with choices:** when an AI needs you to decide, it can give you buttons to click, with a last one for
   writing your own answer. A click sends that choice to the AI that asked; × puts the question away.
 - **Files from the AIs, shown in the chat:** pictures (drawn as SVG), 3D models to turn around (`.obj`, `.stl`, `.ply`,
@@ -114,8 +119,12 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   folder themselves; Gemini and Grok can't be kept to one folder, so they write the file in their answer and CrossTalk
   saves it, only inside that folder. Claude and Codex take turns there, so they don't write over each
   other; the others answer at the same time, and if a file changed meanwhile, theirs is saved next to it under a new
-  name. CrossTalk lists what each one changed. It
+  name. (Or let Claude and Codex **work at the same time** in **Project**: CrossTalk then saves their files too, so Codex
+  can't run programs there.) CrossTalk lists what each one changed. It
   can't undo a change, so keep a copy of what matters or use git.
+- **Find a file from the chat:** a file or folder named in the chat is a link when it's in the room's own folders. Click
+  it and File Explorer opens with it picked out; CrossTalk never opens or runs the file itself. The 📂 on a shared file
+  does the same for CrossTalk's copy of it.
 - **Files:** the **Files** button lists every picture, model, file and folder shared in the chat, filtered by kind, by
   who shared it, by name, and by this room or all rooms.
 - **Export chat:** save a room as a transcript for another AI (`.md`: upload it to Claude, ChatGPT, Gemini or Grok and

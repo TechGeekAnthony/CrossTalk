@@ -60,6 +60,10 @@ export function loadRooms(home) {
       access: ["write", "both"].includes(data.access) ? data.access : "read",
       accessFor: cleanAccessFor(data.accessFor), // (agent id → its own, when the owner picked one for each AI)
       made: Array.isArray(data.made) ? data.made.filter((x) => typeof x === "string") : [],
+      // (teamwork: plan shared jobs first, and quick looks at each other's messages; and Claude and Codex working in the
+      // folder at the same time instead of taking turns; both off unless the owner turns them on, see app.mjs)
+      team: data.team === true,
+      sameTime: data.sameTime === true,
       // (the messages the owner pinned: their ids, in the order they were pinned)
       pins: Array.isArray(data.pins) ? data.pins.filter((x) => typeof x === "string") : [],
       worktrees: data.worktrees && typeof data.worktrees === "object" ? data.worktrees : {},
@@ -67,6 +71,6 @@ export function loadRooms(home) {
   });
 }
 
-export const saveRoom = (home, room) => writeJson(path.join(home, "rooms", room.id, "chat.json"), { messages: room.messages, sessions: room.sessions, shared: room.shared, choices: room.choices ?? {}, usage: room.usage ?? {}, muted: room.muted ?? [], quiet: room.quiet ?? [], instructions: room.instructions ?? "", memory: room.memory ?? [], coding: Boolean(room.coding), access: room.access ?? "read", accessFor: room.accessFor ?? {}, made: room.made ?? [], pins: room.pins ?? [], worktrees: room.worktrees ?? {} });
+export const saveRoom = (home, room) => writeJson(path.join(home, "rooms", room.id, "chat.json"), { messages: room.messages, sessions: room.sessions, shared: room.shared, choices: room.choices ?? {}, usage: room.usage ?? {}, muted: room.muted ?? [], quiet: room.quiet ?? [], instructions: room.instructions ?? "", memory: room.memory ?? [], coding: Boolean(room.coding), access: room.access ?? "read", accessFor: room.accessFor ?? {}, made: room.made ?? [], pins: room.pins ?? [], team: Boolean(room.team), sameTime: Boolean(room.sameTime), worktrees: room.worktrees ?? {} });
 export const saveRoomList = (home, rooms) => writeJson(path.join(home, "rooms.json"), rooms.map((r) => Object.fromEntries(META.map((k) => [k, r[k] ?? null]))));
 export const removeRoom = (home, id) => fs.rmSync(path.join(home, "rooms", id), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
