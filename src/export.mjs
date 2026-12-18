@@ -41,6 +41,7 @@ export function toMarkdown(room, agents, { version } = {}) {
   ];
   for (const m of room.messages) {
     lines.push(``, `**${speaker(m, agents)}** · ${when(m.at)}`, ``);
+    if (m.replyTo) lines.push(`> Replying to ${speaker(m.replyTo, agents)}: ${m.replyTo.text.replace(/\s+/g, " ").slice(0, 200)}`, ``);
     if (m.text) lines.push(m.text);
     for (const a of m.attachments ?? []) lines.push(`- (${attachmentLine(a)})`);
   }
@@ -83,7 +84,7 @@ export function toHtml(room, agents, { version, filesDir } = {}) {
     .map((m) =>
       m.from === "system"
         ? `<div class="system">${escapeHtml(m.text)}</div>`
-        : `<div class="msg${m.from === "owner" ? " owner" : ""}"><div class="who" style="color:${color(m)}">${escapeHtml(speaker(m, agents))} <span>${escapeHtml(when(m.at))}</span></div>${body(m.text)}${(m.attachments ?? [])
+        : `<div class="msg${m.from === "owner" ? " owner" : ""}"><div class="who" style="color:${color(m)}">${escapeHtml(speaker(m, agents))} <span>${escapeHtml(when(m.at))}</span></div>${m.replyTo ? `<div class="quote">${escapeHtml(speaker(m.replyTo, agents))}: ${escapeHtml(m.replyTo.text.replace(/\s+/g, " ").slice(0, 200))}</div>` : ""}${body(m.text)}${(m.attachments ?? [])
             .map((a) => (a.kind === "picture" ? picture(a) : `<div class="file">${escapeHtml(attachmentLine(a))}</div>`))
             .join("")}</div>`,
     )
@@ -103,6 +104,7 @@ p{margin:6px 0;white-space:normal;overflow-wrap:anywhere}
 pre{background:#0b0d12;border:1px solid #262c37;border-radius:8px;padding:10px;overflow:auto;font:13px/1.45 Consolas,monospace}
 img{display:block;max-width:100%;max-height:480px;border-radius:10px;margin:8px 0}
 .file{display:inline-block;background:#1d222b;border:1px solid #262c37;border-radius:8px;padding:4px 10px;margin:6px 6px 0 0;font-size:13px;color:#c9cdd8}
+.quote{border-left:3px solid #3a4366;padding:2px 10px;margin:6px 0;color:#8b93a3;font-size:13px}
 .system{color:#8b93a3;font-size:13px;text-align:center;margin:14px 0}
 </style></head><body><main>
 <h1>${escapeHtml(room.name)}</h1>

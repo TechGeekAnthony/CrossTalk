@@ -10,7 +10,23 @@ export const DEFAULTS = {
   quiet: [], // AIs that answer only when @mentioned, in new rooms (each room keeps its own list)
   instructions: { all: "" }, // the owner's instructions for every AI, and for each one ("claude": "...")
   keepDays: 0, // delete messages older than this many days (0: keep everything)
+  notify: true, // a Windows notification when an AI answers while the owner isn't looking
+  // quick prompts: type / in the message box to put one in
+  prompts: [
+    { name: "review", text: "Review this carefully. Say what's right, what's wrong or missing, and what you'd change." },
+    { name: "plan", text: "Make a step-by-step plan for this before anyone starts. List the open questions first." },
+    { name: "explain", text: "Explain this simply, in plain words, with a short example." },
+    { name: "summary", text: "Summarize where we are: what's decided, what's done, and what's still open." },
+  ],
 };
+export const MAX_PROMPTS = 50;
+// (a name is one word, as it's typed after the /)
+const cleanPrompts = (list) =>
+  list
+    .filter((p) => p && typeof p === "object")
+    .map((p) => ({ name: String(p.name ?? "").trim().toLowerCase().replace(/\s+/g, "-").replace(/[^\p{L}\p{M}\p{N}_-]/gu, "").slice(0, 24), text: String(p.text ?? "").replace(/\r\n/g, "\n").trim().slice(0, 2000) }))
+    .filter((p) => p.name && p.text)
+    .slice(0, MAX_PROMPTS);
 
 export function loadSettings(home) {
   let saved = {};
@@ -22,6 +38,8 @@ export function loadSettings(home) {
     quiet: Array.isArray(saved.quiet) ? saved.quiet.filter((x) => typeof x === "string") : [],
     instructions: { ...DEFAULTS.instructions, ...(saved.instructions && typeof saved.instructions === "object" ? saved.instructions : {}) },
     keepDays: Number.isInteger(saved.keepDays) && saved.keepDays >= 0 ? saved.keepDays : 0,
+    notify: saved.notify !== false,
+    prompts: Array.isArray(saved.prompts) ? cleanPrompts(saved.prompts) : structuredClone(DEFAULTS.prompts),
   };
 }
 
@@ -53,6 +71,8 @@ export function applySettings(settings, change, agentIds) {
       out.instructions[who] = String(text ?? "").replace(/\r\n/g, "\n").slice(0, 4000);
     }
   }
+  if (typeof change.notify === "boolean") out.notify = change.notify;
+  if (Array.isArray(change.prompts)) out.prompts = cleanPrompts(change.prompts);
   if (change.keepDays !== undefined) {
     const d = Number(change.keepDays);
     if (Number.isInteger(d) && d >= 0 && d <= 3650) out.keepDays = d;

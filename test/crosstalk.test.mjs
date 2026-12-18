@@ -16,6 +16,8 @@ import { parseAgyUsage, parseClaudeUsage, parseCodexLimits } from "../src/limits
 import { createApp } from "../src/app.mjs";
 import { NATURAL_VOICES, wav } from "../src/speech.mjs";
 import { extractMemory } from "../src/memory.mjs";
+import { outOfUsage, outText } from "../src/usage.mjs";
+import { callNames, createListener, saysGoodbye } from "../public/listen.js";
 import { githubUrl, remoteInfo } from "../src/git.mjs";
 import { execFileSync } from "node:child_process";
 import { AGENTS, claudeAdapter, codexAdapter, isSignedIn, grokAdapter, agyAdapter, runAgent } from "../src/agents.mjs";
@@ -744,7 +746,7 @@ test("every message tells an AI which AIs are connected right now", async () => 
     await t.send("@Claude who's here?");
     const s = await t.until((s) => s.messages.some((m) => m.from === "claude"));
     const said = s.messages.find((m) => m.from === "claude").text;
-    assert.match(said, /^AIs in this room right now: you \(Claude\), Codex\. Any AI not listed isn't connected yet/);
+    assert.match(said, /^AIs in this room right now: you \(Claude\), Codex\. Any AI not listed can't answer right now/);
     assert.doesNotMatch(said, /Grok|Gemini/);
   } finally {
     await t.stop();
@@ -1219,4 +1221,236 @@ test("deleting a room while an AI answers in it deletes it for good", async () =
   } finally {
     await t.stop();
   }
+});
+
+// ---------- out of usage, replies, pins, quick prompts, hands-free ----------
+
+test("out of usage: each tool's own words are told apart from other errors", () => {
+  assert.deepEqual(outOfUsage('Internal error: { "message": "API error (status 402 Payment Required): Grok Build usage balance exhausted", "http_status": 402 }'), { kind: "credits", resets: null });
+  assert.deepEqual(outOfUsage("You've hit your limit · resets 3pm (America/Chicago)"), { kind: "limit", resets: "3pm" });
+  assert.deepEqual(outOfUsage("You've hit your usage limit. Upgrade to Pro, or try again in 2 hours 5 minutes."), { kind: "limit", resets: "in 2 hours 5 minutes" });
+  assert.equal(outOfUsage("Claude AI usage limit reached|1765990800").kind, "limit");
+  assert.equal(outOfUsage("Individual quota reached. Resets in 3h12m.").resets, "in 3h12m");
+  assert.equal(outOfUsage("Credit balance is too low").kind, "credits");
+  for (const limit of [
+    "You have exhausted your quota on this model.",
+    "You've reached your weekly quota limit. Resets in 3 hours.",
+    "Quota limit reached",
+    "You've reached your free Grok Build usage limit for now. Upgrade for more.",
+    "You hit your spend cap set in your workspace.",
+    "Your org is out of usage · ask your admin",
+    "You've hit your org's monthly usage limit",
+    "You’ve hit your org’s monthly spend limit",
+    "API error (status 429 Too Many Requests): You hit your free usage limit.",
+  ]) assert.equal(outOfUsage(limit)?.kind, "limit", limit);
+  assert.equal(outOfUsage("You've exhausted your capacity on this model. Your quota will reset after 3h12m.").resets, "in 3h12m");
+  for (const other of ["You've reached your rate limit. Try again in 20s.", "The network went away.", "no answer after 10 minutes, so CrossTalk stopped it.", "API Error: 529 Overloaded", "429 Too Many Requests: rate limit reached, requests per minute", "Claude isn't signed in. Please run /login", "The model is at capacity right now. Quota exceeded for requests per minute.", ""]) assert.equal(outOfUsage(other), null, other);
+  assert.match(outText("Grok", { kind: "credits", resets: null }), /^Grok's usage balance ran out\. Top it up in Grok's own app\./);
+});
+
+test("out of usage: said once, not asked again in any room, until Try again", async () => {
+  const mode = { claude: "spent", codex: "slow" };
+  const app = await start(mode);
+  try {
+    await app.send("@Claude hello");
+    let s = await app.until((s) => s.agents[0].out);
+    assert.equal(s.messages.filter((m) => /Claude's usage balance ran out/.test(m.text)).length, 1);
+    assert.ok(!s.messages.some((m) => /402|couldn't answer/.test(m.text)));
+    assert.equal(s.activity.claude, undefined);
+
+    // (a message for everyone: Codex answers, Claude is left alone without a word)
+    const before = s.messages.length;
+    await app.send("hello all");
+    s = await app.until((s) => s.messages.some((m) => m.from === "codex"));
+    assert.deepEqual(s.messages.slice(before).map((m) => m.from), ["owner", "codex"]);
+
+    // (called by name, here and in another room: told, not asked)
+    const { id } = await (await app.post("/api/rooms/create", { name: "Other" })).json();
+    await app.post("/api/send", { room: id, text: "@Claude are you there?" });
+    s = await app.until((s) => s.messages.some((m) => /Claude is out of usage/.test(m.text)), 8000, id);
+    assert.equal(s.activity.claude, undefined);
+
+    // (Try again: it answers what it missed in that room)
+    mode.claude = "slow";
+    assert.equal((await app.post("/api/agent-retry", { id: "claude", room: id })).status, 200);
+    s = await app.until((s) => s.messages.some((m) => m.from === "claude"), 8000, id);
+    assert.equal(s.agents[0].out, null);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("out of usage: Try again also answers another AI that asked", async () => {
+  const mode = { claude: "spent", codex: "nudge" };
+  const app = await start(mode);
+  try {
+    await app.send("@Codex who should do this?");
+    await app.until((s) => s.agents[0].out && s.messages.some((m) => m.from === "codex"));
+    mode.claude = "slow";
+    await app.post("/api/agent-retry", { id: "claude", room: "general" });
+    const s = await app.until((s) => s.messages.some((m) => m.from === "claude"));
+    // (still counted as a hand-off between AIs)
+    assert.equal(s.messages.find((m) => m.from === "claude").hop, 2);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("out of usage: when nobody is left to answer, the owner is told", async () => {
+  const app = await start("spent");
+  try {
+    await app.send("hello");
+    await app.until((s) => s.agents[0].out && s.agents[1].out);
+    await app.send("anyone?");
+    const s = await app.until((s) => s.messages.some((m) => /Claude and Codex are out of usage/.test(m.text)));
+    assert.equal(s.messages.filter((m) => /ran out/.test(m.text)).length, 2);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("replies: the AI gets the message (or the part) the reply is about, and by voice it's told so", async () => {
+  const app = await start({ claude: "chat", codex: "chat" });
+  try {
+    await app.send("@Claude the sky is blue and the sea is green");
+    let s = await app.until((s) => s.messages.some((m) => m.from === "claude"));
+    const first = s.messages.find((m) => m.from === "owner").id;
+    await app.post("/api/send", { room: "general", text: "@Codex is this right?", replyTo: { id: first, part: "the sea is green" }, voice: true });
+    s = await app.until((s) => s.messages.some((m) => m.from === "codex"));
+    const asked = s.messages.find((m) => m.text === "@Codex is this right?");
+    assert.deepEqual(asked.replyTo, { id: first, from: "owner", text: "the sea is green" });
+    assert.equal(asked.voice, true);
+    const got = s.messages.find((m) => m.from === "codex").text;
+    assert.match(got, /replying to this message from [^"]*: "the sea is green"/);
+    assert.match(got, /said out loud, hands-free/);
+    // (its own message: "you"; a message that isn't there: sent without it)
+    const answer = s.messages.find((m) => m.from === "claude");
+    await app.post("/api/send", { room: "general", text: "@Claude sure?", replyTo: { id: answer.id } });
+    s = await app.until((s) => s.messages.filter((m) => m.from === "claude").length === 2);
+    assert.match(s.messages.filter((m) => m.from === "claude")[1].text, /replying to this message from you: /);
+    await app.post("/api/send", { room: "general", text: "@Claude ok", replyTo: { id: "nope" } });
+    s = await app.until((s) => s.messages.filter((m) => m.from === "claude").length === 3);
+    assert.equal(s.messages.find((m) => m.text === "@Claude ok").replyTo, undefined);
+    const md = await (await app.post("/api/export", { room: "general", format: "md" })).text();
+    assert.match(md, /> Replying to [^\n]*the sea is green/);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("replies: a long message goes in full to an AI that isn't getting the message itself", async () => {
+  const app = await start({ claude: "slow", codex: "chat" });
+  try {
+    const long = `${"word ".repeat(700)}the end of it`;
+    await app.send(`@Claude ${long}`);
+    let s = await app.until((s) => s.messages.some((m) => m.from === "claude"));
+    const id = s.messages.find((m) => m.from === "owner").id;
+    // (Codex gets the message and the reply together: quoted by its start)
+    await app.post("/api/send", { room: "general", text: "@Codex one", replyTo: { id } });
+    s = await app.until((s) => s.messages.some((m) => m.from === "codex"));
+    assert.ok(s.messages.find((m) => m.text === "@Codex one").replyTo.text.length < 1600);
+    assert.equal(s.messages.find((m) => m.from === "codex").text.split("the end of it").length - 1, 2); // (the message, and Claude's answer)
+    // (then it's not among the new ones anymore: all of it)
+    await app.post("/api/send", { room: "general", text: "@Codex two", replyTo: { id } });
+    s = await app.until((s) => s.messages.filter((m) => m.from === "codex").length === 2);
+    assert.match(s.messages.filter((m) => m.from === "codex")[1].text, /the end of it"\)/);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("pins: kept with the room, only for messages that are there, and gone when their message is", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
+  let app = await start("slow", { home, keepHome: true });
+  try {
+    await app.send("@Claude remember the plan");
+    let s = await app.until((s) => s.messages.some((m) => m.from === "claude"));
+    const [mine, answer] = [s.messages.find((m) => m.from === "owner").id, s.messages.find((m) => m.from === "claude").id];
+    const pins = (s) => s.rooms.find((r) => r.id === "general").pins;
+    assert.equal((await app.post("/api/pin", { room: "general", id: "nope", on: true })).status, 400);
+    for (const id of [mine, answer, mine]) assert.equal((await app.post("/api/pin", { room: "general", id, on: true })).status, 200);
+    s = await app.state();
+    assert.deepEqual(pins(s).map((p) => [p.id, p.from, p.recent]), [[mine, "owner", true], [answer, "claude", true]]);
+    assert.equal(pins(s)[0].text, "@Claude remember the plan");
+    await app.stop();
+
+    // (after a restart; then its message is deleted as too old)
+    const file = path.join(home, "rooms", "general", "chat.json");
+    const chat = JSON.parse(fs.readFileSync(file, "utf8"));
+    chat.messages.find((m) => m.id === mine).at = Date.now() - 40 * 24 * 3600_000;
+    for (const m of chat.messages.slice(0, chat.messages.findIndex((m) => m.id === mine))) m.at = Date.now() - 41 * 24 * 3600_000;
+    fs.writeFileSync(file, JSON.stringify(chat));
+    app = await start("slow", { home, keepHome: true });
+    assert.equal(pins(await app.state()).length, 2);
+    await app.post("/api/delete-old", { days: 30 });
+    assert.deepEqual(pins(await app.state()).map((p) => p.id), [answer]);
+    await app.post("/api/pin", { room: "general", id: answer, on: false });
+    assert.deepEqual(pins(await app.state()), []);
+  } finally {
+    await app.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("quick prompts and notifications: starting set, names as they're typed, kept in settings", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
+  let app = await start("slow", { home, keepHome: true });
+  try {
+    let { settings } = await app.state();
+    assert.ok(settings.prompts.some((p) => p.name === "review"));
+    assert.equal(settings.notify, true);
+    await app.post("/api/settings", { notify: false, prompts: [{ name: " Explain Simply! ", text: "Explain it simply." }, { name: "", text: "no name" }, { name: "empty", text: "  " }, null] });
+    await app.stop();
+    app = await start("slow", { home, keepHome: true });
+    ({ settings } = await app.state());
+    assert.deepEqual(settings.prompts, [{ name: "explain-simply", text: "Explain it simply." }]);
+    assert.equal(settings.notify, false);
+    await app.post("/api/settings", { prompts: [] });
+    assert.deepEqual((await app.state()).settings.prompts, []);
+  } finally {
+    await app.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("hands-free: hears when the talking starts and stops, and not a quiet or noisy room", () => {
+  // (a voice: loud and changing; a room: a steady low noise)
+  const sound = (seconds, loud) => Float32Array.from({ length: Math.round(seconds * 16000) }, (_, i) => Math.sin(i * 0.21) * loud * (loud > 0.05 ? 0.6 + 0.4 * Math.sin(i / 900) : 1));
+  const feed = (parts, options = {}) => {
+    const said = [];
+    const l = createListener({ ...options, onSpeech: (s) => said.push(s.length / 16000) });
+    for (const p of parts) for (let i = 0; i < p.length; i += 128) l.push(p.subarray(i, i + 128));
+    return said;
+  };
+  assert.deepEqual(feed([sound(20, 0.002)]), []);
+  assert.deepEqual(feed([sound(20, 0.012)]), []);
+  // (two things said, with a short breath inside the first one)
+  const two = feed([sound(1, 0.003), sound(1.5, 0.2), sound(0.6, 0.003), sound(1, 0.2), sound(2, 0.003), sound(1, 0.2), sound(2, 0.003)]);
+  assert.equal(two.length, 2);
+  assert.ok(two[0] > 3 && two[0] < 5.5, `first: ${two[0]}s`);
+  assert.ok(two[1] > 1 && two[1] < 3.2, `second: ${two[1]}s`);
+  // (a click is nothing; a shorter pause splits sooner)
+  assert.deepEqual(feed([sound(1, 0.003), sound(0.06, 0.5), sound(3, 0.003)]), []);
+  assert.equal(feed([sound(1, 0.003), sound(1, 0.2), sound(1.1, 0.003), sound(1, 0.2), sound(2, 0.003)], { pause: 0.9 }).length, 2);
+  // (a fan switched on: not a voice that never stops, and what's said over it is still heard)
+  const hum = (a, b) => a.map((x, i) => x + b[i]);
+  assert.deepEqual(feed([sound(60, 0.003), sound(120, 0.03)]).filter((s) => s > 5), []);
+  const over = feed([sound(30, 0.003), sound(20, 0.02), hum(sound(2, 0.3), sound(2, 0.02)), sound(10, 0.02)]);
+  assert.ok(over.length >= 1 && over.at(-1) > 2 && over.at(-1) < 5, `over a fan: ${over}`);
+  // (it never grows without end)
+  assert.equal(feed([sound(12, 0.2)], { longest: 5 }).length, 2);
+});
+
+test("hands-free: a name called at the start is an @mention; a name talked about isn't", () => {
+  const heard = (t) => callNames(t, AGENTS);
+  assert.equal(heard("Claude, what do you think?"), "@Claude, what do you think?");
+  assert.equal(heard("Hey Codex can you check that?"), "Hey @Codex can you check that?");
+  assert.equal(heard("Claude and Gemini, compare these."), "@Claude and @Gemini, compare these.");
+  assert.equal(heard("Claude, Codex, and Grok: go."), "@Claude, @Codex, and @Grok: go.");
+  assert.equal(heard("Chat GPT, write the plan."), "@Codex, write the plan.");
+  assert.equal(heard("Everyone, say hi."), "@everyone, say hi.");
+  assert.equal(heard("Okay, Claude, go on."), "Okay, @Claude, go on.");
+  for (const same of ["Okay, Claude said the plan is fine. Codex, do you agree?", "Okay Gemini is wrong, so what do we do?", "Okay, everyone agrees with that, right?", "Claude said it was fine.", "I think Claude, or maybe Codex, is right.", "What's the plan?", "Gemini's answer was better.", "Hey Claude's answer was wrong"]) assert.equal(heard(same), same);
+  assert.deepEqual(findMentions(heard("Claude, what did @Codex say?"), AGENTS), ["claude", "codex"]);
+  assert.ok(saysGoodbye("End the call.") && saysGoodbye("hang up") && !saysGoodbye("How do I end the call in my app?"));
 });

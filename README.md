@@ -26,12 +26,26 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   as each AI's own app reports it (Claude Code's `/usage`, Codex's own records, Antigravity's `agy usage`). Reading
   them uses none of your plan. Grok's tool can't report it to other apps yet (type `/usage` in Grok to see it). Past
   the level you pick (80% to start), CrossTalk says so in the window and with a Windows notification, once per limit.
+- **Out of usage:** when an AI's plan or balance runs out, CrossTalk says so once, in plain words, and leaves that AI
+  alone in every room until you click **Try again** next to it. Then it answers what it missed in the room you're in.
+- **Notifications:** a Windows notification when an AI answers while CrossTalk is minimized, behind another window, or
+  showing another room. Click it to go to the answer. Turn them off in Settings → App.
+- **Reply:** put the mouse on a message and click **Reply** to answer that message, or select part of it first to reply
+  to just that part. The AI is told exactly what you mean.
+- **Ask for a review:** on any AI's answer, one click asks another AI (or all of them) to check it.
+- **Pin:** pin the messages you want to find again. **Pinned** at the top of the room lists them and jumps to each one.
+- **Quick prompts:** type `/` in the message box for text you send often, like `/review` or `/plan`. Change them and
+  add your own in Settings → Quick prompts.
+- **Drafts:** a half-written message stays in its room when you open another one or restart CrossTalk.
 - **Microphone and language:** pick the mic and the language you speak in Settings → Voice, or with the small arrow
   next to the mic button (it has English and Spanish one click away). Whisper knows about 100 languages.
 - **Read answers aloud:** the speaker next to an answer reads it aloud, or turn on "Read each new answer aloud". Pick a
   natural voice (Kokoro, an open voice model made on your PC: English, about 160 MB to download once) or one of Windows'
   own voices. Each AI can have its own voice (Settings → Voice → Each AI's voice, or "Give each AI a different voice"),
   so you can tell who's talking. To hear another language, add its voice in Windows Settings → Time & language → Speech.
+- **Hands-free:** the headset button next to the message box. Talk, the AIs answer aloud, then it's your turn again,
+  until you click **End**. Start with a name ("Claude, what do you think?") to talk to just that AI. Your voice is
+  turned into text on your PC.
 - **Who answers:** write without an @ and every AI in the room reads it; each answers if it has something to add and
   stays quiet if not. @mention an AI (`@Claude`, `@Codex`) to talk to just that one. An AI can be set to answer only
   when @mentioned (click it on the left; Settings has the default for new rooms), which saves usage.

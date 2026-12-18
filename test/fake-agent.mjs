@@ -8,6 +8,8 @@
 //   slow      like echo, but takes a moment and leaves out @ signs (so it wakes nobody)
 //   long      like echo, but takes 4 seconds (to stop it, mute it or delete its room while it answers)
 //   fail      exits with an error
+//   spent     exits saying its usage ran out, as Grok does
+//   chat      answers with the whole chat it was given
 //   where     answers with the folder it was started in
 //   (echo also adds [catch-up] or [rules] when CrossTalk asked for a catch-up or passed on a project's CLAUDE.md, and
 //   a conversation carried on with "fork" answers with a new id, <id>-copy, as Claude does; [switched to ...] when
@@ -38,6 +40,10 @@ const lastLine = chat.trim().split("\n").filter(Boolean).at(-1) ?? "";
 
 if (mode === "fail") {
   process.stderr.write("The network went away.\n");
+  process.exit(1);
+}
+if (mode === "spent") {
+  process.stderr.write('Internal error: { "message": "API error (status 402 Payment Required): usage balance exhausted", "http_status": 402 }\n');
   process.exit(1);
 }
 const other = name === "Claude" ? "Codex" : "Claude";
@@ -75,5 +81,5 @@ if (mode === "code" && !prompt.startsWith("CrossTalk is compacting")) {
   fs.writeFileSync(`${name.toLowerCase()}-was-here.txt`, `${name} was here\n`);
   coded = `I added a file. folder=${process.cwd().split(/[\\/]/).slice(-2).join("/")}${prompt.includes("your own copy of the project at") ? " [coding]" : ""}${prompt.includes("Writing code is off") ? " [off]" : ""}`;
 }
-const text = mode === "code" && coded ? coded : mode === "memory" ? memory : mode === "rules" ? `rules: ${rules}` : prompt.startsWith("CrossTalk is compacting") ? `Summary from ${name}: we said hello.` : mode === "model" ? `model=${passedModel} effort=${passedEffort}` : mode === "roster" ? roster.replaceAll("@", "") : mode === "quiet" && toAll && name === "Codex" ? "PASS." : mode === "draw" ? DRAWING : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
+const text = mode === "chat" ? chat.replaceAll("@", "") : mode === "code" && coded ? coded : mode === "memory" ? memory : mode === "rules" ? `rules: ${rules}` : prompt.startsWith("CrossTalk is compacting") ? `Summary from ${name}: we said hello.` : mode === "model" ? `model=${passedModel} effort=${passedEffort}` : mode === "roster" ? roster.replaceAll("@", "") : mode === "quiet" && toAll && name === "Codex" ? "PASS." : mode === "draw" ? DRAWING : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
 process.stdout.write(JSON.stringify({ type: "result", is_error: false, result: text, session_id: how === "fork" ? `${session}-copy` : session, usage: { input_tokens: Math.ceil(prompt.length / 4), output_tokens: 7 }, modelUsage: { fake: { inputTokens: Math.ceil(prompt.length / 4), contextWindow: 200000 } } }) + "\n");

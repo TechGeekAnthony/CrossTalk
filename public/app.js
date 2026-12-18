@@ -110,6 +110,37 @@ function attachmentsView(list) {
   return box;
 }
 
+const oneLine = (s) => s.replace(/\s+/g, " ").trim();
+const nameOf = (from) => (from === "owner" ? "You" : agentById(from)?.name ?? from);
+
+// What a reply is about: click it to go to that message.
+function quoteView(q) {
+  const b = el("button", "quote");
+  b.type = "button";
+  b.title = "Show that message";
+  b.append(el("strong", null, nameOf(q.from)), el("span", null, oneLine(q.text).slice(0, 300)));
+  b.onclick = () => showInChat({ room: room().id, message: q.id });
+  return b;
+}
+
+// The buttons on a message (they show when the mouse is on it): Reply, Ask for a review, Pin.
+function messageActions(m) {
+  const box = el("span", "actions");
+  const action = (label, title, fn) => {
+    const b = el("button", null, label);
+    b.type = "button";
+    b.title = title;
+    b.onmousedown = (e) => e.preventDefault(); // (what's selected in the message stays selected)
+    b.onclick = fn;
+    box.append(b);
+  };
+  action("Reply", "Reply to this message (select part of it first to reply to just that)", () => replyTo(m));
+  if (m.from !== "owner" && reviewers(m).length) action("Ask for a review", "Ask another AI to check this answer", (e) => askReview(m, e.currentTarget));
+  const pinned = room().pins.some((p) => p.id === m.id);
+  action(pinned ? "Unpin" : "Pin", pinned ? "Take this out of Pinned" : "Keep this in the room's Pinned list", () => pin(m.id, !pinned));
+  return box;
+}
+
 function drawMessages() {
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   const messages = room().messages;
@@ -135,6 +166,12 @@ function drawMessages() {
     const name = el("span", "name", a.name);
     if (m.from !== "owner") name.style.color = a.color;
     meta.append(name, el("span", "time", time(m.at)));
+    if (m.voice) meta.append(el("span", "time", "by voice"));
+    if (room().pins.some((p) => p.id === m.id)) {
+      const mark = el("span", "pin-mark", "📌");
+      mark.title = "Pinned";
+      meta.append(mark);
+    }
     if (m.from !== "owner" && m.text) {
       const say = el("button", `speak${speaking === m.id ? " on" : ""}`, speaking === m.id ? "■" : "🔊");
       say.type = "button";
@@ -142,7 +179,9 @@ function drawMessages() {
       say.onclick = () => (speaking === m.id ? stopSpeaking() : speak([{ id: m.id, text: m.text, from: m.from }]));
       meta.append(say);
     }
+    meta.append(messageActions(m));
     body.append(meta);
+    if (m.replyTo) body.append(quoteView(m.replyTo));
     if (m.text) body.append(richText(m.text));
     if (m.attachments?.length) body.append(attachmentsView(m.attachments));
     row.dataset.id = m.id;
@@ -160,6 +199,7 @@ function drawMessages() {
 
 const STATUS = {
   ready: "Ready",
+  out: "Out of usage",
   thinking: "Thinking…",
   compacting: "Compacting…",
   error: "Had a problem",
@@ -175,7 +215,7 @@ const NEEDS_CONNECT = new Set(["missing", "signin"]);
 const usable = (a) => !NEEDS_CONNECT.has(a.status) && !BUSY.has(a.status) && a.status !== "soon";
 
 // An AI's state in the room on screen: thinking or had a problem here, else its own state (ready, needs sign-in…).
-const statusHere = (a) => (a.status === "ready" ? room().activity[a.id] ?? "ready" : a.status);
+const statusHere = (a) => (a.status === "ready" ? room().activity[a.id] ?? (a.out ? "out" : "ready") : a.status);
 
 function drawRooms() {
   const list = $("rooms");
@@ -187,6 +227,11 @@ function drawRooms() {
     const fresh = r.id !== room().id && r.messages.length && seen[r.id] !== r.messages.at(-1).id;
     if (busy) li.append(el("span", "dot thinking"));
     else if (fresh) li.append(el("span", "new-dot"));
+    if (r.id !== room().id && drafts[r.id]?.text?.trim()) {
+      const d = el("span", "draft-mark", "✎");
+      d.title = "You have a message here you haven't sent";
+      li.append(d);
+    }
     li.title = r.folder ?? r.name;
     li.onclick = () => openRoom(r.id);
     list.append(li);
@@ -214,6 +259,7 @@ function drawAgents() {
     const who = el("div", "who");
     const here = statusHere(a);
     who.append(el("span", null, a.name), el("span", "state", `${a.maker} · ${STATUS[here] ?? here}`));
+    if (usable(a) && a.out?.resets) who.append(el("span", "only-at", `Resets ${a.out.resets}`));
     if (usable(a) && !muted && room().quiet?.includes(a.id)) who.append(el("span", "only-at", "Answers only when @mentioned"));
     const high = usable(a) && highest(a.id);
     if (high && high.used >= state.settings.alerts.at) who.append(el("span", "limit-warn", `⚠ ${high.used}% of its ${high.name} limit used`));
@@ -232,7 +278,7 @@ function drawAgents() {
     if (usable(a)) who.append(...contextMeter(a, compact));
     // (in a room where writing code is on, what each one can do there)
     const reads = room().coding ? (a.codes ? "Writes code in its own copy of this project" : "Reads and reviews the code (can't write it)") : a.reads;
-    if (usable(a) && reads) who.append(el("span", "reads", reads));
+    if (usable(a) && reads && here !== "out") who.append(el("span", "reads", reads));
     li.append(avatar(a.name, a.color, BUSY.has(here) || here === "compacting" ? "thinking" : here), who);
 
     if (a.status === "soon") li.title = `${a.name} can join in a later version of CrossTalk`;
@@ -246,6 +292,16 @@ function drawAgents() {
       };
       li.append(b);
     } else if (usable(a)) {
+      if (a.out) {
+        const b = el("button", "connect", "Try again");
+        b.type = "button";
+        b.title = `Ask ${a.name} again once it has usage (it answers what it missed in this room)`;
+        b.onclick = (e) => {
+          e.stopPropagation();
+          call("/api/agent-retry", { id: a.id, room: room().id }).catch((err) => alert(err.message));
+        };
+        li.append(b);
+      }
       li.title = `Click to choose ${a.name}'s model and effort`;
       li.onclick = () => openAgent(a);
     }
@@ -345,12 +401,14 @@ function mention(name) {
 // ---------- live updates and sending ----------
 
 function draw() {
+  if (draftRoom !== room().id) showDraft();
   drawRooms();
   drawAgents();
   drawMessages();
   drawVoice();
   drawUpdates();
   drawRulesButton();
+  drawPins();
   if (!$("files-panel").hidden) loadFiles();
   if (!$("project-panel").hidden) {
     if (projectFor !== room().id) loadProject();
@@ -362,7 +420,9 @@ function draw() {
   }
   if ($("settings-dialog").open) drawSettingsLive();
   checkAlerts();
+  notifyNew();
   readNew();
+  callStep();
 }
 
 // ---------- the 3D viewer ----------
@@ -889,7 +949,7 @@ $("commit-form").onsubmit = async (e) => {
 };
 
 function showPanel(which) {
-  for (const [panel, button] of [["files-panel", "files-button"], ["project-panel", "project-button"], ["search-panel", null]]) {
+  for (const [panel, button] of [["files-panel", "files-button"], ["project-panel", "project-button"], ["pins-panel", "pins-button"], ["search-panel", null]]) {
     const on = panel === which && $(panel).hidden;
     if (panel === which || !$(panel).hidden) $(panel).hidden = !on;
     if (button) $(button).classList.toggle("on", !$(panel).hidden);
@@ -903,20 +963,23 @@ $("project-button").onclick = () => {
 };
 $("project-close").onclick = () => $("project-button").click();
 // (while a panel is open, the chat makes room for it, so what's being typed stays in view)
-const PANELS = ["files-panel", "project-panel", "search-panel"];
+const PANELS = ["files-panel", "project-panel", "pins-panel", "search-panel"];
 function makeRoom() {
   const open = PANELS.map($).find((p) => !p.hidden);
   const main = document.querySelector(".main");
   if (open) {
     main.dataset.panel = open.id;
     main.style.setProperty("--panel-w", `${open.offsetWidth}px`);
+    main.style.setProperty("--head-h", `${document.querySelector(".room-head").offsetHeight}px`);
     main.style.setProperty("--composer-h", `${$("composer").offsetHeight}px`);
   } else delete main.dataset.panel;
 }
 const watchPanels = new MutationObserver(makeRoom);
 for (const id of PANELS) watchPanels.observe($(id), { attributes: true, attributeFilter: ["hidden"] });
 window.addEventListener("resize", makeRoom);
-new ResizeObserver(makeRoom).observe($("composer")); // (the box grows as you type more lines)
+const sizes = new ResizeObserver(makeRoom);
+sizes.observe($("composer")); // (the box grows as you type more lines)
+sizes.observe(document.querySelector(".room-head"));
 $("project-refresh").onclick = () => loadProject();
 // (looking again when the window comes back: the owner may have changed files or committed in their editor)
 window.addEventListener("focus", () => {
@@ -1165,6 +1228,7 @@ function openSettings(tab) {
   drawDefaultModels();
   drawDefaultOpen();
   drawRules();
+  drawPrompts();
   drawMics();
   drawLanguages();
   drawVoices();
@@ -1200,11 +1264,302 @@ function connect() {
 function grow() {
   text.style.height = "auto";
   text.style.height = `${Math.min(text.scrollHeight, 220)}px`;
+  keepDraft(); // (called whenever what's in the box changes)
 }
+
+// ---------- drafts: what's half-written in each room ----------
+//
+// Kept as you type, so switching rooms or restarting CrossTalk doesn't lose it: the text and the message it replies to
+// on this PC, and what's attached for as long as the window is open.
+
+const PLACEHOLDER = "Message everyone, or @mention one AI";
+const DRAFTS = "crosstalk-drafts";
+let drafts = {}; // room id → { text, reply }
+try {
+  drafts = JSON.parse(localStorage.getItem(DRAFTS) || "{}") ?? {};
+} catch {}
+const attachedIn = {}; // room id → what's attached there
+let draftRoom = null; // (the room whose draft is in the box)
+let reply = null; // what the message being written replies to: { id, from, text, part, at } (at: the @mention it put in the box)
+
+function keepDraft() {
+  if (!draftRoom) return;
+  if (text.value || reply) drafts[draftRoom] = { text: text.value, reply };
+  else delete drafts[draftRoom];
+  // (rooms that are gone don't leave theirs behind)
+  for (const id of Object.keys(drafts)) if (!state.rooms.some((r) => r.id === id)) delete drafts[id];
+  try {
+    localStorage.setItem(DRAFTS, JSON.stringify(drafts));
+  } catch {} // (full: the draft still stays while the window is open)
+}
+// (another room is on screen: its own draft comes into the box)
+function showDraft() {
+  if (draftRoom) attachedIn[draftRoom] = pending;
+  draftRoom = room().id;
+  pending = attachedIn[draftRoom] ?? [];
+  const d = drafts[draftRoom];
+  text.value = d?.text ?? "";
+  reply = d?.reply ?? null;
+  text.placeholder = PLACEHOLDER;
+  $("error").hidden = true;
+  closePrompts();
+  drawReply();
+  drawTray();
+  grow();
+}
+
+// ---------- replying to a message, and asking another AI to review an answer ----------
+
+function replyTo(m) {
+  // (part of the message selected: the reply is about that part)
+  const picked = getSelection();
+  const row = log.querySelector(`[data-id="${m.id}"] .text`);
+  const part = row && !picked.isCollapsed && row.contains(picked.anchorNode) && row.contains(picked.focusNode) ? picked.toString().trim() : "";
+  clearAt();
+  reply = { id: m.id, from: m.from, text: oneLine(part || m.text || (m.attachments ?? []).map((a) => a.name).join(", ")).slice(0, 300), part: part.slice(0, 1500) };
+  // (an AI's answer: the reply goes to that AI, unless something is written already)
+  if (m.from !== "owner" && !text.value.trim()) {
+    mention(nameOf(m.from));
+    reply.at = text.value;
+  }
+  drawReply();
+  keepDraft();
+  text.focus();
+}
+function drawReply() {
+  $("reply-bar").hidden = !reply;
+  if (!reply) return;
+  $("reply-who").textContent = `Replying to ${reply.from === "owner" ? "your message" : nameOf(reply.from)}`;
+  $("reply-text").textContent = reply.text;
+}
+// (the @mention a reply put in the box goes when the reply does, unless something was written after it)
+function clearAt() {
+  if (!reply?.at || text.value.trim() !== reply.at.trim()) return;
+  text.value = "";
+  grow();
+}
+function stopReply() {
+  clearAt();
+  reply = null;
+  drawReply();
+  keepDraft();
+}
+$("reply-cancel").onclick = () => {
+  stopReply();
+  text.focus();
+};
+
+// (the AIs that can check an answer: here, connected, with usage left, and not the one that wrote it)
+const reviewers = (m) => state.agents.filter((a) => a.id !== m.from && usable(a) && !a.out && !room().muted.includes(a.id));
+let reviewMenu = null;
+function closeReview() {
+  reviewMenu?.remove();
+  reviewMenu = null;
+}
+function askReview(m, button) {
+  closeReview();
+  const here = room().id;
+  const others = reviewers(m);
+  const ask = (names) => {
+    closeReview();
+    const who = names.map((n) => `@${n}`).join(" and ");
+    call("/api/send", { room: here, text: `${who}, please review ${nameOf(m.from)}'s answer. Say what's right, what's wrong or missing, and what you'd change.`, replyTo: { id: m.id } }).catch((err) => showError(err.message));
+  };
+  if (others.length === 1) return ask([others[0].name]);
+  // (on the page itself, not in the message: the chat is drawn again whenever something changes)
+  reviewMenu = el("div", "menu review-menu");
+  reviewMenu.setAttribute("role", "menu");
+  for (const [label, names] of [...others.map((a) => [`Ask ${a.name}`, [a.name]]), [others.length === 2 ? "Ask both" : `Ask all ${others.length}`, others.map((a) => a.name)]]) {
+    const b = el("button", null, label);
+    b.type = "button";
+    b.setAttribute("role", "menuitem");
+    b.onclick = () => ask(names);
+    reviewMenu.append(b);
+  }
+  document.body.append(reviewMenu);
+  const at = button.getBoundingClientRect();
+  const size = reviewMenu.getBoundingClientRect();
+  reviewMenu.style.left = `${Math.max(8, Math.min(at.left, innerWidth - size.width - 8))}px`;
+  reviewMenu.style.top = `${at.bottom + size.height + 8 > innerHeight ? Math.max(8, at.top - size.height - 4) : at.bottom + 4}px`;
+}
+document.addEventListener("click", (e) => {
+  if (reviewMenu && !reviewMenu.contains(e.target) && !e.target.closest?.(".actions")) closeReview();
+});
+document.addEventListener("keydown", (e) => e.key === "Escape" && closeReview());
+log.addEventListener("wheel", closeReview, { passive: true });
+
+// ---------- pinned messages ----------
+
+const pin = (id, on) => call("/api/pin", { room: room().id, id, on }).catch((err) => showError(err.message));
+function drawPins() {
+  const pins = room().pins;
+  $("pins-button").hidden = !pins.length && $("pins-panel").hidden;
+  $("pins-button").textContent = pins.length ? `Pinned (${pins.length})` : "Pinned";
+  if ($("pins-panel").hidden) return;
+  $("pins-count").textContent = `${pins.length} ${pins.length === 1 ? "message" : "messages"}`;
+  const list = $("pins-list");
+  list.replaceChildren();
+  if (!pins.length) list.append(el("p", "files-empty", "Nothing pinned in this room. Put the mouse on a message and click Pin."));
+  for (const p of [...pins].reverse()) {
+    const item = el("div", "pin-item");
+    const meta = el("div", "hit-meta");
+    meta.append(el("strong", null, nameOf(p.from)), el("span", null, `· ${new Date(p.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`));
+    const actions = el("div", "file-actions");
+    const action = (label, fn) => {
+      const b = el("button", null, label);
+      b.type = "button";
+      b.onclick = fn;
+      actions.append(b);
+    };
+    if (p.recent) action("Show in chat", () => showInChat({ room: room().id, message: p.id }));
+    action("Unpin", () => pin(p.id, false));
+    item.append(meta, el("div", "hit-text", p.text), actions);
+    list.append(item);
+  }
+}
+$("pins-button").onclick = () => {
+  showPanel("pins-panel");
+  drawPins();
+};
+$("pins-close").onclick = () => $("pins-button").click();
+
+// ---------- quick prompts: type / and pick one ----------
+
+let promptHits = [];
+let promptAt = 0; // (the one picked with the arrow keys)
+const promptMenu = $("prompt-menu");
+// (the "/word" being typed, right before the cursor: at the start, or after a space)
+function slashWord() {
+  if (text.selectionStart !== text.selectionEnd || /^\S/.test(text.value.slice(text.selectionEnd))) return null;
+  const m = text.value.slice(0, text.selectionStart).match(/(^|\s)\/([\p{L}\p{M}\p{N}_-]*)$/u);
+  return m && { word: m[2].toLowerCase(), from: text.selectionStart - m[2].length - 1 };
+}
+function closePrompts() {
+  promptHits = [];
+  promptMenu.hidden = true;
+}
+function showPrompts() {
+  const s = slashWord();
+  if (!s || !state) return closePrompts();
+  const all = state.settings.prompts;
+  promptHits = [...all.filter((p) => p.name.startsWith(s.word)), ...all.filter((p) => !p.name.startsWith(s.word) && p.name.includes(s.word))].slice(0, 8);
+  if (!promptHits.length) return closePrompts();
+  promptAt = 0;
+  drawPromptMenu();
+}
+function drawPromptMenu() {
+  promptMenu.replaceChildren();
+  promptHits.forEach((p, i) => {
+    const b = el("button", i === promptAt ? "on" : null);
+    b.type = "button";
+    b.setAttribute("role", "option");
+    b.setAttribute("aria-selected", String(i === promptAt));
+    b.append(el("strong", null, `/${p.name}`), el("span", null, oneLine(p.text)));
+    b.onmousedown = (e) => e.preventDefault(); // (the cursor stays in the box)
+    b.onclick = () => usePrompt(p);
+    promptMenu.append(b);
+  });
+  const edit = el("button", "prompt-edit", "Edit quick prompts…");
+  edit.type = "button";
+  edit.onmousedown = (e) => e.preventDefault();
+  edit.onclick = () => {
+    closePrompts();
+    openSettings("prompts");
+  };
+  promptMenu.append(edit);
+  promptMenu.hidden = false;
+}
+function usePrompt(p) {
+  const s = slashWord();
+  closePrompts();
+  if (!s) return;
+  const after = text.value.slice(text.selectionStart);
+  text.value = text.value.slice(0, s.from) + p.text + after;
+  text.setSelectionRange(s.from + p.text.length, s.from + p.text.length);
+  text.focus();
+  grow();
+}
+// (true: the key was for the list, not the message)
+function promptKey(e) {
+  if (promptMenu.hidden) return false;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    promptAt = (promptAt + (e.key === "ArrowDown" ? 1 : -1) + promptHits.length) % promptHits.length;
+    drawPromptMenu();
+  } else if ((e.key === "Enter" && !e.shiftKey) || (e.key === "Tab" && !e.shiftKey)) usePrompt(promptHits[promptAt]);
+  else if (e.key === "Escape") closePrompts();
+  else return false;
+  e.preventDefault();
+  return true;
+}
+text.addEventListener("blur", closePrompts);
+// (the cursor moved away from the /word: the list goes too)
+document.addEventListener("selectionchange", () => !promptMenu.hidden && !slashWord() && closePrompts());
+
+// (Settings → Quick prompts: saved as you type; one without a name or text isn't kept)
+let promptsTimer = null;
+const promptName = (s) => s.trim().toLowerCase().replace(/\s+/g, "-").replace(/[^\p{L}\p{M}\p{N}_-]/gu, "").slice(0, 24);
+function savePromptsSoon() {
+  $("prompts-saved").textContent = "Saving…";
+  clearTimeout(promptsTimer);
+  promptsTimer = setTimeout(savePrompts, 500);
+}
+async function savePrompts() {
+  clearTimeout(promptsTimer);
+  promptsTimer = null;
+  const list = [...$("prompts").children].map((row) => ({ name: promptName(row.querySelector("input").value), text: row.querySelector("textarea").value }));
+  const names = list.map((p) => p.name).filter(Boolean);
+  const twice = names.find((n, i) => names.indexOf(n) !== i);
+  try {
+    await settings({ prompts: list });
+    $("prompts-saved").textContent = list.some((p) => !p.name || !p.text.trim()) ? "A prompt needs a name and its text to be saved." : twice ? `Saved ✓ (two prompts are called /${twice})` : "Saved ✓";
+  } catch (err) {
+    $("prompts-saved").textContent = `Couldn't save: ${err.message}`;
+  }
+}
+$("settings-dialog").addEventListener("close", () => promptsTimer && savePrompts());
+function promptRow(p = { name: "", text: "" }) {
+  const row = el("div", "prompt-row");
+  const name = el("input");
+  name.value = p.name;
+  name.maxLength = 25;
+  name.placeholder = "name";
+  name.autocomplete = "off";
+  name.setAttribute("aria-label", "The prompt's name");
+  name.oninput = savePromptsSoon;
+  name.onblur = () => (name.value = promptName(name.value)); // (one word, as it'll be typed)
+  name.onkeydown = (e) => e.key === "Enter" && e.preventDefault(); // (or Enter would close Settings)
+  const what = el("textarea", "rules");
+  what.rows = 2;
+  what.maxLength = 2000;
+  what.value = p.text;
+  what.placeholder = "What CrossTalk puts in the message box";
+  what.setAttribute("aria-label", "The prompt's text");
+  what.oninput = savePromptsSoon;
+  const x = el("button", "unshare", "×");
+  x.type = "button";
+  x.title = "Delete this prompt";
+  x.onclick = () => {
+    row.remove();
+    savePromptsSoon();
+  };
+  row.append(el("span", "slash", "/"), name, what, x);
+  return row;
+}
+function drawPrompts() {
+  if (promptsTimer) return void savePrompts(); // (opened again before the last edit was saved: what's there is the newest)
+  $("prompts").replaceChildren(...state.settings.prompts.map(promptRow));
+  $("prompts-saved").textContent = "";
+}
+$("prompt-add").onclick = () => {
+  if ($("prompts").children.length >= 50) return void ($("prompts-saved").textContent = "There's room for 50 prompts. Delete one first.");
+  const row = promptRow();
+  $("prompts").append(row);
+  row.querySelector("input").focus();
+};
 
 // ---------- attaching pictures, files and folders ----------
 
-let pending = []; // what goes with the next message: { key, kind, name, id?, path?, size?, uploading?, preview? }
+let pending = []; // what goes with the next message in the room on screen: { key, kind, name, id?, path?, size?, uploading?, preview? }
 const tray = $("tray");
 
 function drawTray() {
@@ -1225,12 +1580,17 @@ function drawTray() {
     x.title = "Remove";
     x.onclick = () => {
       if (p.preview) URL.revokeObjectURL(p.preview);
-      pending = pending.filter((q) => q !== p);
+      dropPending(p);
       drawTray();
     };
     chip.append(x);
     tray.append(chip);
   }
+}
+
+// (it may be in a room that isn't on screen anymore)
+function dropPending(p) {
+  for (const list of new Set([pending, ...Object.values(attachedIn)])) if (list.includes(p)) list.splice(list.indexOf(p), 1);
 }
 
 function showError(message) {
@@ -1240,10 +1600,11 @@ function showError(message) {
 
 async function attachFiles(files) {
   $("error").hidden = true;
+  const list = pending; // (the room they were added in, also when another one is opened meanwhile)
   for (const file of files) {
     const p = { key: Math.random(), kind: "file", name: file.name || "pasted-picture.png", uploading: true };
     if (/^image\/(png|jpeg|gif|webp)$/.test(file.type)) p.preview = URL.createObjectURL(file);
-    pending.push(p);
+    list.push(p);
     drawTray();
     try {
       const res = await fetch("/api/upload", {
@@ -1254,7 +1615,7 @@ async function attachFiles(files) {
       if (!res.ok) throw new Error(await res.text());
       Object.assign(p, await res.json(), { uploading: false });
     } catch (err) {
-      pending = pending.filter((q) => q !== p);
+      dropPending(p);
       showError(err.message);
     }
     drawTray();
@@ -1331,14 +1692,28 @@ $("composer").addEventListener("submit", async (e) => {
   $("send").disabled = true;
   sending = true;
   $("error").hidden = true;
+  closePrompts();
+  const from = room().id;
+  const sent = [...pending];
+  if (state.settings.notify) askToNotify();
   try {
-    await call("/api/send", { room: room().id, text: value, attachments: pending.map((p) => (p.kind === "folder" ? { kind: "folder", path: p.path } : { id: p.id })) });
-    text.value = "";
-    for (const p of pending) if (p.preview) URL.revokeObjectURL(p.preview);
-    pending = [];
+    await call("/api/send", { room: from, text: value, attachments: sent.map((p) => (p.kind === "folder" ? { kind: "folder", path: p.path } : { id: p.id })), ...(reply ? { replyTo: { id: reply.id, part: reply.part } } : {}) });
+    for (const p of sent) {
+      if (p.preview) URL.revokeObjectURL(p.preview);
+      dropPending(p);
+    }
+    if (draftRoom === from) {
+      text.value = "";
+      reply = null;
+      drawReply();
+      text.placeholder = PLACEHOLDER;
+      grow();
+    } else {
+      // (another room was opened while it was being sent)
+      delete drafts[from];
+      keepDraft();
+    }
     drawTray();
-    text.placeholder = "Message everyone, or @mention one AI";
-    grow();
   } catch (err) {
     $("error").textContent = err.message;
     $("error").hidden = false;
@@ -1349,12 +1724,18 @@ $("composer").addEventListener("submit", async (e) => {
   }
 });
 text.addEventListener("keydown", (e) => {
+  if (e.isComposing) return; // (Enter picks a word in some languages' keyboards: it doesn't send)
+  if (promptKey(e)) return;
+  if (e.key === "Escape" && reply && !speaking && !rec) stopReply();
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     $("composer").requestSubmit();
   }
 });
-text.addEventListener("input", grow);
+text.addEventListener("input", () => {
+  grow();
+  showPrompts();
+});
 $("pause").addEventListener("click", () => call("/api/pause", { paused: !state?.paused }).catch((err) => alert(err.message)));
 
 // ---------- dictation (Whisper, running on this PC) ----------
@@ -1366,7 +1747,7 @@ const mic = $("mic");
 const note = $("voice-note");
 let rec = null; // { stream, context, chunks, timer, started }
 let hearingNow = false;
-let wantToRecord = false; // (clicked while Whisper was still downloading: start once it's ready)
+let wantToRecord = null; // (what to start once Whisper is ready: "record" or "hands")
 
 function drawVoice() {
   const v = state.voice ?? { status: "not-downloaded" };
@@ -1382,8 +1763,10 @@ function drawVoice() {
   note.hidden = !message;
   note.classList.toggle("bad", !rec && !hearingNow && v.status === "error");
   if (wantToRecord && (v.status === "ready" || v.status === "downloaded")) {
-    wantToRecord = false;
-    startRecording();
+    const what = wantToRecord;
+    wantToRecord = null;
+    if (what === "hands") startHands();
+    else startRecording();
   }
 }
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
@@ -1504,9 +1887,8 @@ document.addEventListener("click", (e) => {
 });
 navigator.mediaDevices?.addEventListener?.("devicechange", () => drawMics());
 
-async function startRecording() {
-  $("error").hidden = true;
-  $("mic-menu").hidden = true;
+// Opens the microphone; onSound gets its sound (16 kHz) in small pieces. Null (with a word about why) if it can't.
+async function openMic(onSound) {
   const sound = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
   const want = micChoice();
   let stream;
@@ -1520,25 +1902,47 @@ async function startRecording() {
         showError("The microphone you picked isn't available, so dictation is using Windows' default one. Pick another with the arrow next to the mic.");
       } catch {}
     }
-    if (!stream) return showError("CrossTalk can't use the microphone. Allow it for this page (the icon in the address bar), and check Windows' microphone privacy settings.");
+    if (!stream) {
+      showError("CrossTalk can't use the microphone. Allow it for this page (the icon in the address bar), and check Windows' microphone privacy settings.");
+      return null;
+    }
   }
   drawMics(); // (now that the mic has been used, the microphones have their names)
   // (the browser turns the mic's sound into the 16 kHz Whisper listens at)
   const context = new AudioContext({ sampleRate: 16000 });
-  const chunks = [];
   try {
     await context.audioWorklet.addModule("/mic-worklet.js");
     const source = context.createMediaStreamSource(stream);
     const node = new AudioWorkletNode(context, "crosstalk-mic");
-    node.port.onmessage = (e) => chunks.push(e.data);
+    node.port.onmessage = (e) => onSound(e.data);
     source.connect(node);
   } catch (err) {
     // (the mic is let go, not left on)
     stream.getTracks().forEach((t) => t.stop());
     context.close().catch(() => {});
-    return showError(`Dictation couldn't start: ${err.message}`);
+    showError(`The microphone couldn't start: ${err.message}`);
+    return null;
   }
-  rec = { stream, context, chunks, started: Date.now() };
+  return { stream, context };
+}
+
+// (what was said, as text, from Whisper on this PC)
+async function hear(samples) {
+  const res = await fetch(`/api/transcribe?lang=${encodeURIComponent(dictationLang())}`, { method: "POST", headers: { "X-Crosstalk-Secret": secret, "Content-Type": "application/octet-stream" }, body: samples.buffer });
+  if (!res.ok) throw new Error(await res.text());
+  return (await res.json()).text;
+}
+
+let micOpening = false;
+async function startRecording() {
+  if (micOpening || rec || hands || handsOpening) return;
+  $("error").hidden = true;
+  $("mic-menu").hidden = true;
+  const chunks = [];
+  micOpening = true;
+  const open = await openMic((c) => chunks.push(c)).finally(() => (micOpening = false));
+  if (!open) return;
+  rec = { ...open, chunks, started: Date.now(), room: room().id };
   rec.timer = setInterval(() => {
     if (Date.now() - rec.started > 5 * 60 * 1000) stopRecording(true); // (5 minutes at most)
     else drawVoice();
@@ -1548,7 +1952,7 @@ async function startRecording() {
 
 async function stopRecording(keep) {
   if (!rec) return;
-  const { stream, context, chunks, timer } = rec;
+  const { stream, context, chunks, timer, room: saidIn } = rec;
   rec = null;
   clearInterval(timer);
   stream.getTracks().forEach((t) => t.stop());
@@ -1564,12 +1968,16 @@ async function stopRecording(keep) {
   hearingNow = true;
   drawVoice();
   try {
-    const lang = dictationLang();
-    const res = await fetch(`/api/transcribe?lang=${encodeURIComponent(lang)}`, { method: "POST", headers: { "X-Crosstalk-Secret": secret, "Content-Type": "application/octet-stream" }, body: samples.buffer });
-    if (!res.ok) throw new Error(await res.text());
-    const { text: heard } = await res.json();
+    const heard = await hear(samples);
     if (!heard) showError("Didn't catch any words. Try again, a little closer to the mic.");
-    else insertText(heard);
+    else if (draftRoom === saidIn) insertText(heard);
+    else {
+      // (another room was opened meanwhile: the words go with the room they were said in)
+      const was = drafts[saidIn]?.text ?? "";
+      drafts[saidIn] = { reply: null, ...drafts[saidIn], text: was + (was && !/\s$/.test(was) ? " " : "") + heard };
+      keepDraft();
+      drawRooms();
+    }
   } catch (err) {
     showError(err.message);
   } finally {
@@ -1594,22 +2002,29 @@ function insertText(words) {
 
 mic.addEventListener("click", async () => {
   if (rec) return stopRecording(true);
-  if (hearingNow) return;
+  if (hearingNow || hands) return;
+  if (whisperReady("record")) startRecording();
+});
+// (Whisper, for dictation and hands-free: true when it can be used now; otherwise it's downloaded first, if the owner
+// agrees, and what was asked for starts by itself once it's here)
+function whisperReady(then) {
   const v = state?.voice ?? { status: "not-downloaded" };
-  if (v.status === "downloading" || v.status === "loading") return;
+  if (v.status === "downloading" || v.status === "loading") return false;
   if (v.status === "not-downloaded" || v.status === "error") {
     const ok = confirm("Dictation uses OpenAI's Whisper speech recognition, running on this PC: your voice never leaves it.\n\nIt needs a one-time download of about 1 GB. Download it now?");
-    if (!ok) return;
-    wantToRecord = true;
-    return call("/api/voice-setup", {}).catch((err) => showError(err.message));
+    if (!ok) return false;
+    wantToRecord = then;
+    call("/api/voice-setup", {}).catch((err) => showError(err.message));
+    return false;
   }
   if (v.status === "downloaded") call("/api/voice-setup", {}).catch(() => {}); // (loads Whisper while you talk)
-  startRecording();
-});
+  return true;
+}
 document.addEventListener("keydown", (e) => {
   if (!rec) return;
   if (e.key === "Escape") {
     e.preventDefault();
+    e.stopPropagation(); // (only the recording: not the reply too)
     stopRecording(false);
   } else if (e.key === "Enter") {
     e.preventDefault();
@@ -1617,6 +2032,152 @@ document.addEventListener("keydown", (e) => {
     stopRecording(true);
   }
 }, true);
+
+// ---------- hands-free: talk, hear the answer, talk again ----------
+//
+// The microphone stays open until End. When the talking stops, Whisper turns it into text (on this PC) and it's sent to
+// the room; the answers are read aloud, each AI in its own voice; then it's the owner's turn again. What the microphone
+// hears while the AIs think or talk is ignored, so they're never taken for the owner.
+
+let hands = null; // { room, step: "listening" | "hearing" | "waiting", stream, context, listener, idle, silent }
+let handsOpening = false;
+const callPause = () => Number(localStorage.getItem("crosstalk-call-pause")) || 1.4;
+$("call-pause").value = String(callPause());
+$("call-pause").onchange = (e) => localStorage.setItem("crosstalk-call-pause", e.target.value);
+
+$("call").onclick = () => {
+  if (hands) return endHands();
+  if (rec || hearingNow || micOpening || handsOpening) return;
+  if (state.paused) return showError("The AIs are paused. Resume them first (on the left).");
+  if (!state.agents.some((a) => usable(a) && !a.out && !room().muted.includes(a.id))) return showError("There's no AI here to talk to right now.");
+  if (whisperReady("hands")) startHands();
+};
+async function startHands() {
+  if (hands || handsOpening || micOpening || rec) return;
+  handsOpening = true;
+  $("error").hidden = true;
+  stopSpeaking();
+  const here = room().id;
+  try {
+    const { createListener, callNames, saysGoodbye } = await import("/listen.js");
+    const h = { room: here, step: "listening", idle: null, silent: 0, callNames, saysGoodbye };
+    h.listener = createListener({
+      pause: callPause(),
+      onSpeech: (samples) => heardSpeech(h, samples),
+      onLevel: (level, talking) => {
+        $("call-level").style.width = `${Math.round(level * 100)}%`;
+        $("call-bar").classList.toggle("talking", talking);
+      },
+    });
+    const open = await openMic((chunk) => {
+      if (hands !== h || h.step !== "listening") return;
+      h.silent += chunk.length; // (since something was last said and understood)
+      if (h.silent > (h.listener.talking() ? 10 : 5) * 60 * 16000) return endHands("Hands-free ended: nothing was said for 5 minutes.");
+      h.listener.push(chunk);
+    });
+    if (!open) return;
+    Object.assign(h, open);
+    if (room().id !== here) {
+      // (another room was opened while the microphone was starting)
+      open.stream.getTracks().forEach((t) => t.stop());
+      return void open.context.close().catch(() => {});
+    }
+    hands = h;
+    open.stream.getTracks()[0].addEventListener("ended", () => hands === h && endHands("Hands-free ended: the microphone was disconnected."));
+    if (state.speech?.status === "downloaded") call("/api/speech-setup", {}).catch(() => {}); // (so the first answer isn't slow to start)
+    callStep();
+  } catch (err) {
+    showError(`Hands-free couldn't start: ${err.message}`);
+  } finally {
+    handsOpening = false;
+  }
+}
+function endHands(why) {
+  const h = hands;
+  if (!h) return;
+  hands = null;
+  clearTimeout(h.idle);
+  h.stream.getTracks().forEach((t) => t.stop());
+  h.context.close().catch(() => {});
+  if (!speakAuto()) stopSpeaking();
+  drawHands();
+  if (why) showError(why);
+}
+async function heardSpeech(h, samples) {
+  if (hands !== h) return;
+  h.step = "hearing";
+  drawHands();
+  try {
+    const said = (await hear(samples)).trim();
+    if (hands !== h) return;
+    if (h.saysGoodbye(said)) return endHands();
+    if (said) {
+      const here = state.agents.filter((a) => usable(a) && !room().muted.includes(a.id));
+      await call("/api/send", { room: h.room, text: h.callNames(said, here).slice(0, 8000), voice: true });
+      if (hands !== h) return;
+      h.step = "waiting";
+      h.silent = 0;
+    } else listenAgain(h);
+  } catch (err) {
+    if (hands !== h) return;
+    showError(err.message);
+    listenAgain(h);
+  }
+  callStep();
+}
+function listenAgain(h) {
+  h.listener.reset();
+  h.step = "listening";
+}
+const aiBusy = () => Boolean(speaking || speakQueue.length || Object.values(room().activity).includes("thinking"));
+// (called whenever something changes: whose turn is it?)
+function callStep() {
+  const h = hands;
+  if (!h) return;
+  if (room().id !== h.room) return endHands("Hands-free ended: you opened another room.");
+  if (state.paused) return endHands("Hands-free ended: the AIs are paused.");
+  if (h.step !== "hearing") {
+    if (aiBusy()) {
+      clearTimeout(h.idle);
+      h.idle = null;
+      h.step = "waiting";
+    } else if (h.step === "waiting" && !h.idle) {
+      // (a moment, in case one AI hands over to another)
+      h.idle = setTimeout(() => {
+        h.idle = null;
+        if (hands !== h || h.step !== "waiting" || aiBusy()) return;
+        listenAgain(h);
+        drawHands();
+      }, 900);
+    }
+  }
+  drawHands();
+}
+function drawHands() {
+  const h = hands;
+  $("call").classList.toggle("recording", Boolean(h));
+  $("call").title = h ? "End hands-free" : "Hands-free: talk, hear the answer, talk again";
+  mic.disabled = Boolean(h);
+  $("call-bar").hidden = !h;
+  if (!h) return;
+  const names = state.agents.filter((a) => room().activity[a.id] === "thinking").map((a) => a.name);
+  const from = speaking && room().messages.find((m) => m.id === speaking)?.from;
+  $("call-text").textContent =
+    h.step === "listening"
+      ? "Listening… just talk. Say a name first to talk to one AI."
+      : h.step === "hearing"
+        ? "Turning your words into text…"
+        : speaking
+          ? `${from ? nameOf(from) : "The AI"} is talking…`
+          : names.length
+            ? `${names.join(" and ")} ${names.length > 1 ? "are" : "is"} thinking…`
+            : "Your turn in a moment…";
+  $("call-bar").dataset.step = h.step;
+  if (h.step !== "listening") $("call-level").style.width = "0";
+  $("call-skip").hidden = !speaking;
+}
+$("call-end").onclick = () => endHands();
+$("call-skip").onclick = () => stopSpeaking();
 
 // ---------- rooms: making and deleting ----------
 
@@ -1785,6 +2346,35 @@ function toast(message) {
   t.append(x);
   $("toasts").append(t);
 }
+// A new answer while the owner isn't looking (CrossTalk is minimized or behind another window, or the answer is in
+// another room): a Windows notification, and a click on it goes to the answer.
+const told = {}; // room id → the last message there when it was last looked at
+function notifyNew() {
+  for (const r of state.rooms) {
+    const last = r.messages.at(-1)?.id ?? null;
+    const was = told[r.id];
+    const known = r.id in told;
+    told[r.id] = last;
+    if (!known || was === last || !state.settings.notify) continue; // (nothing from before the window opened)
+    const i = r.messages.findIndex((m) => m.id === was);
+    if (i < 0 && was) continue;
+    const looking = document.visibilityState === "visible" && document.hasFocus() && r.id === room().id;
+    if (looking || hands?.room === r.id || window.Notification?.permission !== "granted") continue; // (hands-free: it's being read aloud)
+    for (const m of r.messages.slice(i + 1)) {
+      const a = agentById(m.from);
+      if (!a) continue;
+      try {
+        const n = new Notification(`${a.name} answered in ${r.name}`, { body: oneLine(m.text).slice(0, 180) || "Shared a file.", icon: "/icon.png", tag: `answer|${r.id}|${a.id}`, renotify: true });
+        n.onclick = () => {
+          n.close();
+          window.focus();
+          call("/api/show-window", {}).catch(() => {});
+          if (state.rooms.some((x) => x.id === r.id)) showInChat({ room: r.id, message: m.id });
+        };
+      } catch {}
+    }
+  }
+}
 const askToNotify = () => {
   if (window.Notification && Notification.permission === "default") Notification.requestPermission().catch(() => {});
 };
@@ -1831,6 +2421,11 @@ $("limits-check").onclick = async () => {
   }
 };
 const settings = (change) => call("/api/settings", change);
+$("notify-on").onchange = (e) => {
+  if (e.target.checked) askToNotify();
+  settings({ notify: e.target.checked }).catch((err) => alert(err.message));
+};
+$("notify-allow").onclick = () => Notification.requestPermission().then(drawSettingsLive).catch(() => {});
 $("alerts-at").replaceChildren(...[50, 60, 70, 75, 80, 85, 90, 95].map((n) => option(String(n), `${n}%`)));
 $("alerts-on").onchange = (e) => {
   if (e.target.checked) askToNotify();
@@ -1845,6 +2440,8 @@ function drawSettingsLive() {
   if (state.speech?.status !== speechWas) (speechWas = state.speech?.status), drawVoices();
   else drawSpeechStatus();
   drawLimits();
+  $("notify-on").checked = state.settings.notify;
+  $("notify-allow-row").hidden = window.Notification?.permission !== "default";
   $("alerts-on").checked = state.settings.alerts.on;
   $("alerts-at").value = String(state.settings.alerts.at);
   $("alerts-at").disabled = !state.settings.alerts.on;
@@ -1983,7 +2580,7 @@ async function runSearch() {
     $("search-count").textContent = err.message;
   }
   if (seq !== searchSeq) return;
-  for (const [p, b] of [["files-panel", "files-button"], ["project-panel", "project-button"]]) {
+  for (const [p, b] of [["files-panel", "files-button"], ["project-panel", "project-button"], ["pins-panel", "pins-button"]]) {
     $(p).hidden = true;
     $(b).classList.remove("on");
   }
@@ -2079,10 +2676,12 @@ function nextSpeech() {
   if (!item) {
     speaking = null;
     drawMessages();
+    callStep();
     return;
   }
   speaking = item.id;
   drawMessages();
+  callStep(); // (hands-free stops listening while something is read)
   const rate = Number(localStorage.getItem("crosstalk-rate") || "1");
   const parts = pieces(`${item.who ? `${item.who}: ` : ""}${sayable(item.text)}`);
   const natural = pickNatural(item.from);
@@ -2149,6 +2748,7 @@ function stopSpeaking() {
   playing = null;
   window.speechSynthesis?.cancel();
   if (was) drawMessages();
+  callStep();
 }
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && speaking && !rec) stopSpeaking();
@@ -2164,7 +2764,7 @@ function readNew() {
   const i = r.messages.findIndex((m) => m.id === heard[r.id]);
   const fresh = i < 0 && heard[r.id] ? [] : r.messages.slice(i + 1);
   heard[r.id] = last;
-  if (!speakAuto()) return;
+  if (!speakAuto() && hands?.room !== r.id) return; // (hands-free reads the answers in its room either way)
   const answers = fresh.filter((m) => m.from !== "owner" && m.from !== "system" && m.text);
   if (answers.length) speak(answers.map((m) => ({ id: m.id, text: m.text, from: m.from, who: agentById(m.from)?.name })), true);
 }

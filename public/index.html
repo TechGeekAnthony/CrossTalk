@@ -47,6 +47,7 @@
           <button id="feedback" class="delete-room" type="button" title="Share an idea or tell us what went wrong, on GitHub">Feedback</button>
           <button id="room-rules" class="delete-room" type="button" title="Instructions every AI follows in this room">Instructions</button>
           <button id="project-button" class="delete-room" type="button" title="This room's code (what changed, branches, GitHub) and its memory">Project</button>
+          <button id="pins-button" class="delete-room" type="button" title="Messages you pinned in this room" hidden>Pinned</button>
           <button id="files-button" class="delete-room" type="button">Files</button>
           <button id="export" class="delete-room" type="button" aria-haspopup="menu">Export chat</button>
           <div id="export-menu" class="menu right" role="menu" hidden>
@@ -68,6 +69,14 @@
           <button id="search-close" class="unshare" type="button" title="Close">×</button>
         </div>
         <div id="search-list" class="files-list"></div>
+      </aside>
+      <aside id="pins-panel" class="files-panel" hidden>
+        <div class="files-head">
+          <strong>Pinned</strong>
+          <span id="pins-count" class="hint"></span>
+          <button id="pins-close" class="unshare" type="button" title="Close">×</button>
+        </div>
+        <div id="pins-list" class="files-list"></div>
       </aside>
       <aside id="files-panel" class="files-panel" hidden>
         <div class="files-head">
@@ -124,7 +133,18 @@
       </aside>
       <form id="composer" class="composer">
         <div id="chips" class="chips"></div>
+        <div id="call-bar" class="call-bar" role="status" hidden>
+          <span class="call-level" aria-hidden="true"><span id="call-level"></span></span>
+          <span id="call-text"></span>
+          <button id="call-skip" type="button" hidden>Skip to my turn</button>
+          <button id="call-end" class="call-end" type="button">End</button>
+        </div>
+        <div id="reply-bar" class="reply-bar" hidden>
+          <div class="reply-what"><strong id="reply-who"></strong><span id="reply-text"></span></div>
+          <button id="reply-cancel" class="unshare" type="button" title="Don't reply to that message" aria-label="Cancel the reply">×</button>
+        </div>
         <div id="tray" class="tray" hidden></div>
+        <div id="prompt-menu" class="prompt-menu" role="listbox" aria-label="Quick prompts" hidden></div>
         <div class="row">
           <div class="attach">
             <button id="attach" class="icon" type="button" title="Add pictures, files or a folder" aria-haspopup="menu">+</button>
@@ -134,7 +154,7 @@
             </div>
             <input id="files" type="file" multiple hidden />
           </div>
-          <textarea id="text" rows="1" placeholder="Message everyone, or @mention one AI" autocomplete="off"></textarea>
+          <textarea id="text" rows="1" placeholder="Message everyone, or @mention one AI" title="Type / for your quick prompts" autocomplete="off"></textarea>
           <div class="mic-group">
           <button id="mic" class="icon mic" type="button" title="Dictate (Whisper, on this PC)" aria-label="Dictate">
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 1 0-7 0v6A3.5 3.5 0 0 0 12 15Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.91V20H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.59a6 6 0 0 0 5-5.91Z"/></svg>
@@ -144,6 +164,9 @@
           </button>
           <div id="mic-menu" class="menu mic-menu" role="menu" hidden></div>
           </div>
+          <button id="call" class="icon mic" type="button" title="Hands-free: talk, hear the answer, talk again" aria-label="Hands-free voice">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 3a8 8 0 0 0-8 8v6a3 3 0 0 0 3 3h1a1 1 0 0 0 1-1v-6a1 1 0 0 0-1-1H6v-1a6 6 0 1 1 12 0v1h-2a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h1a3 3 0 0 0 3-3v-6a8 8 0 0 0-8-8Z"/></svg>
+          </button>
           <button id="send" type="submit">Send</button>
         </div>
         <div id="voice-note" class="voice-note" hidden></div>
@@ -186,6 +209,7 @@
           <nav class="settings-tabs" role="tablist" aria-label="Settings">
             <button type="button" role="tab" data-tab="models" aria-selected="true">AI models</button>
             <button type="button" role="tab" data-tab="rules" aria-selected="false">Instructions</button>
+            <button type="button" role="tab" data-tab="prompts" aria-selected="false">Quick prompts</button>
             <button type="button" role="tab" data-tab="usage" aria-selected="false">Usage</button>
             <button type="button" role="tab" data-tab="voice" aria-selected="false">Voice</button>
             <button type="button" role="tab" data-tab="look" aria-selected="false">Appearance</button>
@@ -210,6 +234,15 @@
               <div id="rules-each" class="rules-each"></div>
               <p class="hint">Example: give each AI a role, like "Claude is the reviewer, Codex writes the plan." These are added to what each AI is told; each AI still follows its own company's rules.</p>
               <span id="rules-saved" class="hint"></span>
+            </section>
+            <section class="settings-pane" data-pane="prompts" role="tabpanel" hidden>
+              <h3>Quick prompts</h3>
+              <p class="hint">Text you send often. Type / in the message box and pick one: CrossTalk puts the text in, and you can change it before you send. Changes save as you type.</p>
+              <div id="prompts" class="prompts"></div>
+              <div class="folder-row">
+                <button id="prompt-add" type="button">Add a prompt</button>
+                <span id="prompts-saved" class="hint"></span>
+              </div>
             </section>
             <section class="settings-pane" data-pane="usage" role="tabpanel" hidden>
               <h3>Plan limits</h3>
@@ -247,6 +280,15 @@
               <p class="hint">So you can tell who's talking. An AI set to "Same as above" uses the voice picked above.</p>
               <div id="voice-each" class="voice-each"></div>
               <div class="folder-row"><button id="voice-mix" type="button">Give each AI a different voice</button></div>
+              <h3>Hands-free</h3>
+              <p class="hint">The headset button next to the message box. Talk, the AIs answer aloud, then it's your turn again, until you click End. Start with a name ("Claude, what do you think?") to talk to just that AI. Your voice is turned into text on this PC and never leaves it.</p>
+              <label class="field">Send what I said after
+                <select id="call-pause">
+                  <option value="0.9">A short pause (about 1 second)</option>
+                  <option value="1.4">A normal pause (about 1.5 seconds)</option>
+                  <option value="2.5">A long pause (2.5 seconds, more time to think)</option>
+                </select>
+              </label>
             </section>
             <section class="settings-pane" data-pane="look" role="tabpanel" hidden>
               <h3>Theme</h3>
@@ -299,6 +341,10 @@
               </div>
             </section>
             <section class="settings-pane" data-pane="app" role="tabpanel" hidden>
+              <h3>Notifications</h3>
+              <label class="toggle"><input id="notify-on" type="checkbox" /> Tell me when an AI answers while I'm not looking</label>
+              <p class="hint">A Windows notification when CrossTalk is minimized or behind another window, or when the answer is in another room. Click it to go to the answer.</p>
+              <div class="folder-row" id="notify-allow-row" hidden><button id="notify-allow" type="button">Allow notifications</button><span class="hint">This browser hasn't allowed them for CrossTalk yet.</span></div>
               <h3>Starting up</h3>
               <label class="toggle"><input id="start-windows" type="checkbox" /> Start CrossTalk when Windows starts</label>
               <label class="toggle"><input id="start-min" type="checkbox" /> Start it minimized</label>

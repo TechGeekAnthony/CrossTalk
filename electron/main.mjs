@@ -67,6 +67,13 @@ const desktop = {
     saveDesktop();
     applyLoginItem();
   },
+  // (a notification about a new answer was clicked)
+  show: () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  },
   quit: () => setImmediate(() => app.quit()), // (after the page has its answer)
 };
 
@@ -126,7 +133,7 @@ async function start() {
       return false;
     }
   };
-  // (the microphone, for dictation, and notifications, for usage alerts; never the camera or anything else)
+  // (the microphone, for dictation, and notifications, for new answers and usage alerts; never the camera or anything else)
   ses.setPermissionRequestHandler((wc, permission, done, details) => done(ours(details.requestingUrl) && (permission === "notifications" || (permission === "media" && !details.mediaTypes?.includes("video")))));
   ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => ours(requestingOrigin) && (permission === "notifications" || (permission === "media" && details?.mediaType !== "video")));
 
