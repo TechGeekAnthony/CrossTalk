@@ -22,6 +22,7 @@ import { githubUrl, remoteInfo } from "../src/git.mjs";
 import { execFileSync } from "node:child_process";
 import { accessOf, changeNote, cleanAccessFor, guarded, placeFor, saveInFolder, whyNotWritable } from "../src/access.mjs";
 import { choicesText, extractAsk } from "../src/ask.mjs";
+import { followSteps } from "../src/steps.mjs";
 import { extractFiles, makeFile } from "../src/outputs.mjs";
 import { officeText } from "../src/office.mjs";
 import { parseMarkdown, parseSheets, plainText } from "../public/markdown.js";
@@ -1884,5 +1885,145 @@ test("an AI that writes whole files for a room's folder gets longer, and pausing
         await new Promise((r) => setTimeout(r, 50));
       }
     }
+  }
+});
+
+// ---------- what the AIs are doing while they work ----------
+
+// (lines as each tool printed them for real on 2026-12-17, shortened)
+function stepsFrom(kind, lines, cwd = path.resolve("/room")) {
+  let t = 0;
+  const f = followSteps(kind, { cwd, now: () => t });
+  const kept = [];
+  for (const [at, e] of lines) {
+    t = at;
+    if (f.line(e)) kept.push(e);
+  }
+  return { steps: f.steps.map((s) => [s.do, s.what, s.chars ?? 0]), kept, all: f.steps };
+}
+
+test("steps: each AI's own report becomes the same short list, and its reasoning is never kept", () => {
+  const room = path.resolve("/room");
+  const piece = (event) => ({ type: "stream_event", event });
+  const claude = stepsFrom("claude", [
+    [10, { type: "system", subtype: "init" }],
+    [2000, piece({ type: "content_block_start", content_block: { type: "tool_use", name: "Read", input: {} } })],
+    [2100, { type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: path.join(room, "notes", "a.txt") } }] } }],
+    [2200, { type: "user", message: { content: [] } }],
+    [3000, piece({ type: "content_block_start", content_block: { type: "thinking", thinking: "" } })],
+    [3100, piece({ type: "content_block_delta", delta: { type: "thinking_delta", thinking: "SECRET" } })],
+    [9000, { type: "assistant", message: { content: [{ type: "tool_use", name: "Grep", input: { pattern: "tulip", path: room } }] } }],
+    [9100, piece({ type: "content_block_start", content_block: { type: "text", text: "" } })],
+    [9200, piece({ type: "content_block_delta", delta: { type: "text_delta", text: "Hello" } })],
+    [9300, { type: "result", result: "Hello", session_id: "s" }],
+  ]);
+  assert.deepEqual(claude.steps, [["start", "", 0], ["think", "", 0], ["read", "notes/a.txt", 0], ["think", "", 0], ["search", "tulip", 0], ["answer", "", 5]]);
+  assert.deepEqual(claude.kept.map((e) => e.type), ["result"]);
+  assert.ok(!JSON.stringify(claude.all).includes("SECRET"));
+
+  const codex = stepsFrom("codex", [
+    [1, { type: "thread.started", thread_id: "t" }],
+    [2, { type: "turn.started" }],
+    [3000, { type: "item.completed", item: { type: "agent_message", phase: "commentary", text: "I'll read both files." } }],
+    [4000, { type: "item.started", item: { type: "command_execution", command: '"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe" -Command "Get-Content -LiteralPath .\\\\note.txt"' } }],
+    [4500, { type: "item.completed", item: { type: "command_execution", command: "x", aggregated_output: "a lot" } }],
+    [7000, { type: "item.started", item: { type: "file_change", changes: [{ path: path.join(room, "b.md"), kind: "add" }] } }],
+    [7100, { type: "item.completed", item: { type: "file_change", changes: [{ path: path.join(room, "b.md"), kind: "add" }] } }],
+    [9000, { type: "item.completed", item: { type: "agent_message", text: "Done." } }],
+    [9001, { type: "turn.completed", usage: {} }],
+  ]);
+  assert.deepEqual(codex.steps, [["start", "", 0], ["think", "", 0], ["note", "I'll read both files.", 0], ["run", "Get-Content -LiteralPath .\\note.txt", 0], ["think", "", 0], ["edit", "b.md", 0], ["think", "", 0], ["answer", "", 5]]);
+  assert.deepEqual(codex.kept.map((e) => e.type), ["thread.started", "turn.started", "item.completed", "item.completed", "turn.completed"]);
+
+  const step = (s) => ({ event: "step_update", step_update: s });
+  const gemini = stepsFrom("gemini", [
+    [1, { event: "init", conversation_id: "c" }],
+    [4000, step({ state: "ACTIVE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: path.resolve("/elsewhere/house.obj") } } })],
+    [4100, step({ state: "DONE", step_type: "tool", tool_name: "read_file" })],
+    [9000, step({ state: "ACTIVE", step_type: "agent_response", text_delta: "Hi" })],
+    [9100, step({ state: "DONE", step_type: "agent_response", text_delta: " you", usage: { total_tokens: 9 } })],
+    [9200, { event: "result", result: { status: "SUCCESS", response: "Hi you" } }],
+  ]);
+  // (a file outside the room's folder goes by its name, not where it is)
+  assert.deepEqual(gemini.steps, [["start", "", 0], ["think", "", 0], ["read", "house.obj", 0], ["think", "", 0], ["answer", "", 6]]);
+  assert.equal(agyAdapter.parse(gemini.kept.map((e) => JSON.stringify(e)).join("\n")).text, "Hi you");
+
+  const grok = stepsFrom("grok", [
+    [5000, { type: "thought", data: "SECRET" }],
+    [9000, { type: "text", data: "I'll look." }],
+    [9100, { type: "tool_call", toolName: "list_dir", rawInput: { target_directory: room } }],
+    [9200, { type: "tool_call_update", status: "completed", rawOutput: "a lot" }],
+    [9900, { type: "thought", data: "SECRET" }],
+    [20000, { type: "text", data: "A " }],
+    [20100, { type: "text", data: "house." }],
+    [20200, { type: "end", sessionId: "g", usage: { input_tokens: 10, output_tokens: 2 }, modelUsage: { m: { modelCalls: 1 } } }],
+  ]);
+  assert.deepEqual(grok.steps, [["start", "", 0], ["think", "", 0], ["answer", "", 10], ["list", "", 0], ["think", "", 0], ["answer", "", 8]]);
+  const said = grokAdapter.parse(grok.kept.map((e) => JSON.stringify(e)).join("\n"));
+  assert.deepEqual([said.text, said.session, said.usage.in], ["I'll look.\n\nA house.", "g", 10]); // (a new paragraph after using a tool, so a file block still starts its own line)
+  assert.ok(!JSON.stringify([grok.kept, grok.all]).includes("SECRET"));
+  assert.throws(() => grokAdapter.parse('{"type":"thought","data":"x"}\n{"type":"error","message":"usage balance exhausted"}'), /balance exhausted/);
+
+  // (a name made to mislead, and lines that make no sense, do no harm)
+  const odd = stepsFrom("grok", [[1, { type: "tool_call", toolName: "read_file", rawInput: { target_file: "a\u202egnp.\nexe" } }], [2, { type: "tool_call", rawInput: null }], [3, {}]]);
+  assert.ok(odd.steps.every(([, what]) => !/[\u202e\n]/.test(what)));
+  assert.equal(followSteps("claude").line({ type: "assistant", message: { content: 5 } }), true);
+});
+
+test("while an AI works, the window hears its steps, which message it's on and what's waiting, and nothing after", async () => {
+  const t = await start({ claude: "steps", codex: "slow" });
+  const abort = new AbortController();
+  try {
+    const heard = [];
+    const events = await fetch(`http://127.0.0.1:${t.port}/api/events`, { signal: abort.signal });
+    (async () => {
+      let part = "";
+      const read = new TextDecoder();
+      for await (const d of events.body) {
+        const all = (part + read.decode(d, { stream: true })).split("\n\n");
+        part = all.pop();
+        for (const e of all) if (e.includes("event: steps\n")) heard.push(JSON.parse(e.split("data: ")[1]));
+      }
+    })().catch(() => {});
+    await t.send("@Claude   show me\nthe plan");
+    const s1 = await t.until((s) => s.rooms[0].progress?.claude?.steps.some((x) => x.do === "read"));
+    const p = s1.rooms[0].progress.claude;
+    assert.deepEqual(p.about, { from: "owner", text: "@Claude show me the plan" });
+    assert.ok(p.since <= Date.now() && p.limit >= 60_000);
+    await t.send("@Claude and then?");
+    await t.until((s) => s.rooms[0].queued?.claude === 1);
+    const s = await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 2 && !s.activity.claude, 15000);
+    assert.deepEqual([s.rooms[0].progress, s.rooms[0].queued], [{}, {}]);
+    const last = heard.filter((h) => h.room === "general" && h.agent === "claude").at(-1).progress.steps.map((x) => [x.do, x.what]);
+    assert.deepEqual(last, [["start", ""], ["read", "plan.md"], ["read", "notes/ideas.txt"], ["answer", ""]]); // (thinking for under a second isn't listed)
+    assert.ok(!JSON.stringify(heard).includes("private thoughts") && !JSON.stringify(heard).includes("what the file says"));
+    assert.match(s.messages.find((m) => m.from === "claude").text, /^Claude heard: /);
+  } finally {
+    abort.abort();
+    await t.stop();
+  }
+});
+
+test("Codex is told it can read files by running commands, and the others that they can't run any", async () => {
+  // (a stand-in that writes down everything it was told)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-told-"));
+  const tell = `const fs=require("fs");const p=fs.readFileSync(0,"utf8");fs.appendFileSync(process.argv[1],p+"\\n=====\\n");console.log(JSON.stringify({type:"result",result:"ok",session_id:"s"}))`;
+  const agents = fakeAgents("echo").map((a) => (a.exe ? { ...a, adapter: { ...a.adapter, args: () => ["-e", tell, path.join(dir, a.id)] } } : a));
+  const t = await start("echo", { agents });
+  try {
+    const told = (id) => fs.readFileSync(path.join(dir, id), "utf8").split("=====").map((x) => x.trim()).filter(Boolean);
+    for (const n of [1, 2]) {
+      await t.send(`@Claude @Codex hello ${n}`);
+      await t.until((s) => s.messages.filter((m) => m.text === "ok").length === n * 2);
+    }
+    assert.match(told("claude")[0], /You can't run commands or edit files here/);
+    for (const p of told("codex")) {
+      assert.match(p, /running commands that only read/);
+      assert.doesNotMatch(p, /You can't run commands/);
+    }
+    assert.equal(told("codex").length, 2);
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

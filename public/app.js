@@ -359,6 +359,92 @@ function openRoom(id) {
   text.focus();
 }
 
+// ---------- what the AIs are doing right now ----------
+//
+// A line above the message box for each one at work: its step (as its own tool reports it), and for how long. Click it
+// for the steps so far and the message it's answering.
+
+const STEP = {
+  start: () => "Starting up",
+  think: () => "Thinking",
+  read: (w) => `Reading ${w || "a file"}`,
+  list: (w) => `Looking through ${w || "the folder"}`,
+  search: (w) => (w ? `Searching for “${w}”` : "Searching the files"),
+  edit: (w) => `Editing ${w || "a file"}`,
+  write: (w) => `Writing ${w || "a file"}`,
+  run: (w) => `Running ${w || "a command"}`,
+  note: (w) => `“${w}”`,
+  answer: () => "Writing its answer",
+  tool: (w) => `Using ${w || "a tool"}`,
+};
+const stepText = (s) => `${(STEP[s.do] ?? STEP.think)(s.what)}${s.chars ? ` · ${s.chars.toLocaleString()} character${s.chars === 1 ? "" : "s"}` : ""}`;
+function lasted(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const two = (n) => String(n).padStart(2, "0");
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${two(s % 60)}s` : `${Math.floor(s / 3600)}h ${two(Math.floor(s / 60) % 60)}m`;
+}
+const openWork = new Set(); // "room|agent" → its steps are showing
+let workClock = null;
+const clockFrom = (cls, since) => {
+  const t = el("span", cls, lasted(Date.now() - since));
+  t.dataset.since = since;
+  return t;
+};
+function drawWork() {
+  const box = $("typing");
+  const log = $("log");
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  const focused = document.activeElement?.dataset?.work;
+  const scrolled = Object.fromEntries([...box.querySelectorAll(".work-steps")].map((x) => [x.dataset.steps, x.scrollHeight - x.scrollTop - x.clientHeight < 20 ? null : x.scrollTop]));
+  box.replaceChildren();
+  const r = room();
+  for (const a of state.agents) {
+    const here = statusHere(a);
+    if (here !== "thinking" && here !== "waiting") continue;
+    const id = `${r.id}|${a.id}`;
+    const p = here === "thinking" ? r.progress?.[a.id] : null;
+    const line = el(p ? "button" : "div", "work-line");
+    line.append(el("span", `dot ${here}`), el("span", "work-name", a.name), el("span", "work-step", p ? stepText(p.steps.at(-1)) : here === "waiting" ? "Waiting for its turn" : "Thinking"));
+    const more = r.queued?.[a.id];
+    if (more) {
+      const q = el("span", "work-more", `+${more} waiting`);
+      q.title = `${a.name} has ${more} more message${more === 1 ? "" : "s"} to answer after this one`;
+      line.append(q);
+    }
+    box.append(line);
+    if (!p) continue;
+    line.append(clockFrom("work-time", p.since), el("span", "work-arrow", openWork.has(id) ? "▾" : "▸"));
+    line.type = "button";
+    line.dataset.work = id;
+    line.title = openWork.has(id) ? "Hide the steps" : "Show the steps";
+    line.setAttribute("aria-expanded", String(openWork.has(id)));
+    line.onclick = () => {
+      openWork.has(id) ? openWork.delete(id) : openWork.add(id);
+      drawWork();
+    };
+    if (focused === id) line.focus({ preventScroll: true });
+    if (!openWork.has(id)) continue;
+    const more2 = el("div", "work-steps");
+    more2.dataset.steps = id;
+    if (p.about?.text) more2.append(el("div", "work-about", `Answering ${p.about.from === "owner" ? "you" : nameOf(p.about.from)}: “${p.about.text}”`));
+    if (p.earlier) more2.append(el("div", "work-about", `${p.earlier} earlier step${p.earlier === 1 ? "" : "s"}`));
+    p.steps.forEach((s, i) => {
+      const next = p.steps[i + 1];
+      const row = el("div", `work-row${next ? "" : " now"}`);
+      row.append(el("span", "work-what", stepText(s)), next ? el("span", "work-time", lasted(next.at - s.at)) : clockFrom("work-time", s.at));
+      more2.append(row);
+    });
+    const minutes = Math.round(p.limit / 60000);
+    if (minutes) more2.append(el("div", "work-about", `CrossTalk stops it if it isn't done after ${minutes} minute${minutes === 1 ? "" : "s"}.`));
+    box.append(more2);
+    more2.scrollTop = scrolled[id] ?? more2.scrollHeight;
+  }
+  if (atBottom) log.scrollTop = log.scrollHeight; // (the lines take some of the chat's height)
+  const ticking = box.querySelector("[data-since]");
+  if (ticking && !workClock) workClock = setInterval(() => document.querySelectorAll("#typing [data-since]").forEach((t) => (t.textContent = lasted(Date.now() - t.dataset.since))), 1000);
+  if (!ticking) clearInterval(workClock), (workClock = null);
+}
+
 const ACCESS_LINE = { both: "Can read and write in this room's folder", write: "Can add files to this room's folder" };
 function drawAgents() {
   const list = $("agents");
@@ -435,11 +521,7 @@ function drawAgents() {
     c.onclick = () => mention(a.name);
     chips.append(c);
   }
-  const thinking = state.agents.filter((a) => statusHere(a) === "thinking").map((a) => a.name);
-  // (Claude and Codex take turns in a folder they edit: the one waiting isn't thinking yet)
-  const waiting = state.agents.filter((a) => statusHere(a) === "waiting").map((a) => a.name);
-  const are = (names) => `${names.join(", ").replace(/, ([^,]+)$/, " and $1")} ${names.length > 1 ? "are" : "is"}`;
-  $("typing").textContent = [thinking.length && `${are(thinking)} thinking…`, waiting.length && `${are(waiting)} waiting for ${waiting.length > 1 ? "their" : "its"} turn`].filter(Boolean).join("  ·  ");
+  drawWork();
   const sharedList = $("shared");
   sharedList.replaceChildren();
   const shared = room().shared;
@@ -1423,6 +1505,14 @@ function connect() {
     state = JSON.parse(e.data);
     $("banner").hidden = true;
     draw();
+  });
+  // (just what one AI is doing now: the rest of the window stays as it is)
+  events.addEventListener("steps", (e) => {
+    const { room: id, agent, progress } = JSON.parse(e.data);
+    const r = state?.rooms.find((x) => x.id === id);
+    if (r?.activity[agent] !== "thinking" || !progress) return;
+    r.progress = { ...r.progress, [agent]: progress };
+    if (id === room().id) drawWork();
   });
   events.onerror = () => {
     $("banner").textContent = "Lost touch with CrossTalk. Is it still running? Trying again…";

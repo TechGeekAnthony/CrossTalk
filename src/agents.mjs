@@ -20,6 +20,7 @@
 // limit writing to one folder (allowing one folder loses to denying the rest), and Grok couldn't be tested, so those two
 // stay read-only and review.
 
+import { followSteps } from "./steps.mjs";
 import { execFile, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -47,11 +48,15 @@ export const SECRET_FILES = ["Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)
 // A conversation carried on from Claude Code (a project room) starts as a copy: --resume <its id> --fork-session, so
 // the original conversation in Claude Code is never changed. Claude answers with the copy's new id.
 export const claudeAdapter = {
+  steps: "claude", // (how it says what it's doing: see steps.mjs)
   newSession: () => randomUUID(),
   args: ({ session, isNew, fork, readable = [], writable = null, guard = false, model, effort }) => [
     "-p",
+    // (JSON lines as it goes, to show what it's doing; the last one is the answer)
     "--output-format",
-    "json",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
     ...(model ? ["--model", model] : []),
     ...(effort ? ["--effort", effort] : []),
     "--restricted",
@@ -70,7 +75,8 @@ export const claudeAdapter = {
     ...(isNew ? ["--session-id", session] : fork ? ["--resume", session, "--fork-session"] : ["--resume", session]),
   ],
   parse(stdout) {
-    const line = stdout.trim().split(/\r?\n/).reverse().find((l) => l.trim().startsWith("{"));
+    const lines = stdout.trim().split(/\r?\n/).filter((l) => l.trim().startsWith("{")).reverse();
+    const line = lines.find((l) => /"type"\s*:\s*"result"/.test(l)) ?? lines.find((l) => !/^\s*\{\s*"type"/.test(l));
     if (!line) throw new Error("Claude didn't send an answer CrossTalk could read.");
     const j = JSON.parse(line);
     if (j.is_error) throw toolError(String(j.result || j.subtype || "Claude reported an error."));
@@ -162,6 +168,7 @@ export function codexTokenCount(thread = null, home = process.env.CODEX_HOME || 
 export const CODEX_ONLY_HERE = ["exclude_tmpdir_env_var=true", "exclude_slash_tmp=true", "network_access=false", "writable_roots=[]"].map((s) => `sandbox_workspace_write.${s}`);
 
 export const codexAdapter = {
+  steps: "codex",
   newSession: null, // Codex makes its own id; CrossTalk reads it from the first answer
   args: ({ session, outFile, pictures = [], model, effort, context, writable = null }) => {
     // (writing code: its sandbox lets it change only the folder it runs in, its own copy of the project)
@@ -237,6 +244,7 @@ export function grokUsage(j, home = path.join(os.homedir(), ".grok")) {
 }
 
 export const grokAdapter = {
+  steps: "grok",
   newSession: () => randomUUID(),
   promptFile: true,
   // (no --add-dir: Grok 1.0 lists it but refuses to start with it, "a session works only in its cwd"; it reads
@@ -247,7 +255,7 @@ export const grokAdapter = {
     ...(model ? ["-m", model] : []),
     ...(effort ? ["--reasoning-effort", effort] : []),
     "--output-format",
-    "json",
+    "streaming-json",
     "--tools",
     GROK_TOOLS.join(","),
     "--disallowed-tools",
@@ -262,6 +270,28 @@ export const grokAdapter = {
     ...(isNew ? ["--session-id", session] : fork ? ["--resume", session, "--fork-session"] : ["--resume", session]),
   ],
   parse(stdout) {
+    // (as it goes: its answer in pieces, and an "end" line with the session and what it used. What it writes after using
+    // a tool is a new paragraph, as in its own plain output)
+    let said = "";
+    let gap = false;
+    for (const line of stdout.split(/\r?\n/)) {
+      if (!line.startsWith('{"type"')) continue;
+      let e;
+      try {
+        e = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (e.type === "tool_call") gap = Boolean(said);
+      if (e.type === "text" && typeof e.data === "string") {
+        said += (gap ? "\n\n" : "") + e.data;
+        gap = false;
+      }
+      if (e.type === "end") {
+        if (e.error) throw toolError(String(e.error.message ?? e.error));
+        return { text: said, session: e.sessionId, usage: grokUsage(e) };
+      }
+    }
     // (Grok 1.0 prints its answer as one JSON object over several lines; the docs show one line per object)
     const whole = stdout.trim().slice(stdout.trim().indexOf("{"));
     let lines;
@@ -293,6 +323,7 @@ export const grokAdapter = {
 // conversation id; CrossTalk reads it from the first answer and carries on with --conversation.
 export const AGY_DENY = ["write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"];
 export const agyAdapter = {
+  steps: "gemini",
   newSession: null,
   input: (prompt) => JSON.stringify({ event: "user", message: { content: prompt } }) + "\n",
   args: ({ session, readable = [], model }) => [
@@ -535,7 +566,7 @@ export async function isSignedIn(agent) {
 }
 
 // Wake one AI: send it the prompt, wait for its answer. Resolves to { text, session }.
-export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs = 5 * 60_000, onKill, pictures = [], readable = [], writable = null, guard = false, model = null, effort = null, context = null } = {}) {
+export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs = 5 * 60_000, onKill, onSteps, pictures = [], readable = [], writable = null, guard = false, model = null, effort = null, context = null } = {}) {
   const isNew = !session;
   if (isNew && agent.adapter.newSession) session = agent.adapter.newSession();
   const outFile = path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}.txt`);
@@ -555,8 +586,25 @@ export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs 
     }
     let out = "";
     let err = "";
+    // (line by line: the ones that only say what it's doing are passed on and not kept; see steps.mjs)
+    const follow = followSteps(agent.adapter.steps, { cwd, onChange: onSteps });
+    let part = "";
+    const take = (line) => {
+      let e = null;
+      if (line.startsWith("{")) {
+        try {
+          e = JSON.parse(line);
+        } catch {}
+      }
+      if (e && !follow.line(e)) return;
+      if (out.length < 40_000_000) out += `${line}\n`;
+    };
+    child.stdout.setEncoding("utf8"); // (a letter split over two pieces stays whole)
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", (d) => {
-      if (out.length < 4_000_000) out += d;
+      const lines = (part + d).split("\n");
+      part = lines.pop();
+      lines.forEach(take);
     });
     child.stderr.on("data", (d) => {
       if (err.length < 100_000) err += d;
@@ -574,6 +622,7 @@ export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs 
     child.on("close", (code) => {
       clearTimeout(timer);
       if (promptFile) fs.rmSync(promptFile, { force: true });
+      if (part) take(part);
       let outText = null;
       try {
         outText = fs.readFileSync(outFile, "utf8");

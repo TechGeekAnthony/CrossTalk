@@ -100,6 +100,8 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 - **Pictures, files and folders:** attach pictures and files with **+**, by pasting, or by dragging them in. **Share a
   folder** lets the AIs read it where it is. Claude can only read what you share; Codex, Gemini and Grok can read files on your PC but
   not change them (except in a room's folder, if you let them: see below).
+- **What they're doing:** while an AI works, a line above the message box shows its step (thinking, reading a file,
+  writing its answer) and for how long. Click it for the steps so far. Its private reasoning isn't shown or kept.
 - **Questions with choices:** when an AI needs you to decide, it can give you buttons to click, with a last one for
   writing your own answer. A click sends that choice to the AI that asked; × puts the question away.
 - **Files from the AIs, shown in the chat:** pictures (drawn as SVG), 3D models to turn around (`.obj`, `.stl`, `.ply`,
