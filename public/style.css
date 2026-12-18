@@ -500,6 +500,7 @@ textarea {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 6px;
+  align-items: flex-start;
 }
 .msg.owner .attachments {
   justify-content: flex-end;
@@ -981,3 +982,75 @@ textarea.rules:focus { border-color: var(--accent); }
 .call-bar button[hidden] { display: none; }
 .call-bar .call-end { background: #c9372c; border-color: #c9372c; color: #fff; font-weight: 600; }
 .mic:disabled { opacity: 0.4; cursor: default; }
+
+/* ---------- files shown in the chat ---------- */
+.file-card { width: 300px; max-width: 100%; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; display: flex; flex-direction: column; }
+.file-look { display: block; width: 100%; height: 170px; padding: 0; border: 0; border-bottom: 1px solid var(--line); background: var(--panel-2); color: var(--text); font: inherit; text-align: left; overflow: hidden; cursor: pointer; position: relative; }
+div.file-look { cursor: default; }
+button.file-look:hover { background: var(--line); }
+button.file-look:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.file-look canvas { display: block; width: 100%; }
+.file-look .doc-text, .file-look > pre { padding: 10px 12px; font-size: 11px; line-height: 1.4; }
+.file-look > pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: Consolas, monospace; }
+.file-look .doc-slides { padding: 0; gap: 0; height: 100%; }
+.file-look .doc-slide { border: 0; border-radius: 0; height: 100%; padding: 14px 16px; }
+.file-look .doc-slide h2 { font-size: 16px; }
+.file-look .doc-sheet { font-size: 11px; }
+.file-none, .doc-page-mark { display: grid; place-items: center; height: 100%; color: var(--dim); font-size: 12.5px; }
+.doc-page-mark { font-size: 44px; }
+.as-audio .file-look { height: 64px; display: grid; align-items: center; padding: 0 8px; }
+.as-audio audio, .as-video video { display: block; width: 100%; }
+.as-video .file-look { height: auto; min-height: 80px; background: #000; }
+.as-video video { max-height: 240px; }
+.file-foot { display: flex; align-items: center; gap: 8px; padding: 7px 10px; font-size: 13px; }
+.file-foot .file-card-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-foot .size { color: var(--dim); font-size: 12px; white-space: nowrap; text-decoration: none; }
+.file-foot a.size:hover { color: var(--text); text-decoration: underline; }
+
+.model-view.docs { overflow: auto; background: var(--bg); }
+.doc-host { height: 100%; }
+.model-view.docs canvas { width: auto; height: auto; }
+.doc-view { max-width: 900px; margin: 0 auto; padding: 24px; }
+.doc-view.doc-wide { max-width: none; padding: 0; }
+.doc-view .doc-pdf { display: block; margin: 0 auto 16px; background: #fff; box-shadow: 0 2px 14px #0005; }
+.doc-frame { display: block; width: 100%; height: 100%; border: 0; background: #fff; color-scheme: light; }
+.doc-code { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 Consolas, monospace; }
+.doc-media { height: 100%; display: grid; place-items: center; }
+.doc-media video { max-width: 100%; max-height: 100%; }
+.doc-text { line-height: 1.55; overflow-wrap: anywhere; }
+.doc-text > :first-child { margin-top: 0; }
+.doc-text h1, .doc-text h2, .doc-text h3, .doc-text h4, .doc-text h5, .doc-text h6 { margin: 1.1em 0 0.4em; line-height: 1.25; }
+.doc-text h1 { font-size: 1.7em; } .doc-text h2 { font-size: 1.35em; } .doc-text h3 { font-size: 1.15em; }
+.doc-text h4, .doc-text h5, .doc-text h6 { font-size: 1em; }
+.doc-text p, .doc-text ul, .doc-text ol { margin: 0 0 0.7em; }
+.doc-text ul, .doc-text ol { padding-left: 1.6em; }
+.doc-text li > ul, .doc-text li > ol { margin-bottom: 0; }
+.doc-text a { color: var(--accent); }
+.doc-text blockquote { margin: 0 0 0.8em; padding: 2px 12px; border-left: 3px solid var(--line); color: var(--dim); }
+.doc-text code { background: var(--panel-2); border-radius: 4px; padding: 1px 4px; font-family: Consolas, monospace; font-size: 0.92em; }
+.doc-text pre { margin: 0 0 0.8em; padding: 10px 12px; border-radius: 8px; background: var(--panel-2); white-space: pre-wrap; font-family: Consolas, monospace; font-size: 0.9em; }
+.doc-text hr { border: 0; border-top: 1px solid var(--line); margin: 1.2em 0; }
+.doc-text table { border-collapse: collapse; margin: 0 0 1em; max-width: 100%; }
+.doc-text th, .doc-text td { border: 1px solid var(--line); padding: 4px 9px; vertical-align: top; }
+.doc-text th { background: var(--panel-2); }
+.doc-slides { display: flex; flex-direction: column; gap: 18px; }
+.doc-slide { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 26px 32px; aspect-ratio: 16 / 9; overflow: auto; }
+.file-look .doc-slide { aspect-ratio: auto; overflow: hidden; }
+.doc-slide h2 { margin: 0 0 0.6em; font-size: 24px; }
+.doc-sheet { border-collapse: collapse; font-size: 13px; }
+.doc-sheet td, .doc-sheet th { border: 1px solid var(--line); padding: 4px 9px; white-space: pre; max-width: 380px; overflow: hidden; text-overflow: ellipsis; text-align: left; vertical-align: top; }
+.doc-sheet .doc-num { text-align: right; font-variant-numeric: tabular-nums; }
+.doc-sheet .doc-first td { font-weight: 600; background: var(--panel-2); }
+.doc-sheet .doc-letters th, .doc-sheet .doc-number { background: var(--panel); color: var(--dim); font-weight: 400; font-size: 12px; text-align: center; }
+.doc-sheet .doc-letters th { position: sticky; top: 0; }
+.doc-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.doc-tabs button { background: none; border: 1px solid var(--line); border-radius: 7px; color: var(--dim); font: inherit; font-size: 13px; padding: 4px 11px; cursor: pointer; }
+.doc-tabs button.on { color: var(--text); border-color: var(--accent); }
+
+/* ---------- what the AIs can do in a room's folder ---------- */
+.access-list { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; border: 1px solid var(--line); border-radius: 10px; padding: 4px; }
+.access-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: 8px; cursor: pointer; color: var(--text); font-size: 14px; }
+.access-row:hover { background: var(--panel-2); }
+.access-row input { margin: 3px 0 0; width: auto; flex: none; accent-color: var(--accent); }
+.access-row strong { display: block; font-weight: 600; }
+.access-what { display: block; color: var(--dim); font-size: 12.5px; margin-top: 1px; }

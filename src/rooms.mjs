@@ -55,6 +55,9 @@ export function loadRooms(home) {
       memory: cleanNotes(data.memory),
       // (writing code: on or off, and each AI's own copy of the project, see coding.mjs)
       coding: data.coding === true,
+      // (what the AIs may do in the room's folder, and the files they added there with "write", see access.mjs)
+      access: ["write", "both"].includes(data.access) ? data.access : "read",
+      made: Array.isArray(data.made) ? data.made.filter((x) => typeof x === "string") : [],
       // (the messages the owner pinned: their ids, in the order they were pinned)
       pins: Array.isArray(data.pins) ? data.pins.filter((x) => typeof x === "string") : [],
       worktrees: data.worktrees && typeof data.worktrees === "object" ? data.worktrees : {},
@@ -62,6 +65,6 @@ export function loadRooms(home) {
   });
 }
 
-export const saveRoom = (home, room) => writeJson(path.join(home, "rooms", room.id, "chat.json"), { messages: room.messages, sessions: room.sessions, shared: room.shared, choices: room.choices ?? {}, usage: room.usage ?? {}, muted: room.muted ?? [], quiet: room.quiet ?? [], instructions: room.instructions ?? "", memory: room.memory ?? [], coding: Boolean(room.coding), pins: room.pins ?? [], worktrees: room.worktrees ?? {} });
+export const saveRoom = (home, room) => writeJson(path.join(home, "rooms", room.id, "chat.json"), { messages: room.messages, sessions: room.sessions, shared: room.shared, choices: room.choices ?? {}, usage: room.usage ?? {}, muted: room.muted ?? [], quiet: room.quiet ?? [], instructions: room.instructions ?? "", memory: room.memory ?? [], coding: Boolean(room.coding), access: room.access ?? "read", made: room.made ?? [], pins: room.pins ?? [], worktrees: room.worktrees ?? {} });
 export const saveRoomList = (home, rooms) => writeJson(path.join(home, "rooms.json"), rooms.map((r) => Object.fromEntries(META.map((k) => [k, r[k] ?? null]))));
 export const removeRoom = (home, id) => fs.rmSync(path.join(home, "rooms", id), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });

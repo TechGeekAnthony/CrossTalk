@@ -6,8 +6,12 @@
 // and the answer comes back as JSON. CrossTalk keeps each AI's session id, so the next time it's mentioned it carries on
 // the same conversation instead of starting over.
 //
-// Talk-only: no AI CrossTalk wakes can run commands or edit files on this PC. Each can read the pictures and files the
-// user attached and the folders they shared, so it can look at them.
+// Talk-only, unless the owner picks otherwise: no AI CrossTalk wakes can run commands or edit files on this PC. Each
+// can read the pictures and files the user attached and the folders they shared, so it can look at them.
+//
+// A room whose folder the owner lets the AIs read and write (see access.mjs): Claude and Codex may edit files in that
+// folder, and only there, the same way as in their own copy below; `guard` also keeps Claude out of the files other
+// programs run or trust. Gemini and Grok stay read-only, and CrossTalk saves the files they write.
 //
 // Writing code (a project room where the owner turned it on): an AI that can be kept to one folder gets its own copy of
 // the project (a git worktree on its own branch, see coding.mjs) and may edit files there, and only there: `writable`.
@@ -22,6 +26,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { guardedRules } from "./access.mjs";
 
 const run = promisify(execFile);
 const isWindows = process.platform === "win32";
@@ -43,7 +48,7 @@ export const SECRET_FILES = ["Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)
 // the original conversation in Claude Code is never changed. Claude answers with the copy's new id.
 export const claudeAdapter = {
   newSession: () => randomUUID(),
-  args: ({ session, isNew, fork, readable = [], writable = null, model, effort }) => [
+  args: ({ session, isNew, fork, readable = [], writable = null, guard = false, model, effort }) => [
     "-p",
     "--output-format",
     "json",
@@ -60,6 +65,7 @@ export const claudeAdapter = {
     "--disallowedTools",
     ...SECRET_FILES,
     ...(writable ? [`Edit(${rulePath(writable)}/.git)`, `Write(${rulePath(writable)}/.git)`] : []),
+    ...(writable && guard ? guardedRules(rulePath(writable)) : []),
     ...(readable.length ? ["--add-dir", ...readable] : []),
     ...(isNew ? ["--session-id", session] : fork ? ["--resume", session, "--fork-session"] : ["--resume", session]),
   ],
@@ -151,6 +157,10 @@ export function codexTokenCount(thread = null, home = process.env.CODEX_HOME || 
   }
 }
 
+// Its workspace-write sandbox also lets it write in the PC's temp folder, and wherever the user's own config.toml adds;
+// in CrossTalk it's the one folder, with no internet, and nothing else.
+export const CODEX_ONLY_HERE = ["exclude_tmpdir_env_var=true", "exclude_slash_tmp=true", "network_access=false", "writable_roots=[]"].map((s) => `sandbox_workspace_write.${s}`);
+
 export const codexAdapter = {
   newSession: null, // Codex makes its own id; CrossTalk reads it from the first answer
   args: ({ session, outFile, pictures = [], model, effort, context, writable = null }) => {
@@ -165,7 +175,7 @@ export const codexAdapter = {
       ...(Number.isInteger(context) && context > 0 ? ["-c", `model_context_window=${context}`] : []),
     ];
     // (and it's told which folder that is, so a carried-on conversation can't go back to another one)
-    if (writable) off.push("-C", writable);
+    if (writable) off.push("-C", writable, ...CODEX_ONLY_HERE.flatMap((s) => ["-c", s]));
     return session
       ? ["exec", ...off, "--json", "--sandbox", sandbox, "-o", outFile, "resume", ...images, "--skip-git-repo-check", session, "-"]
       : ["exec", ...off, ...images, "--json", "--sandbox", sandbox, "--skip-git-repo-check", "-o", outFile, "-"];
@@ -525,7 +535,7 @@ export async function isSignedIn(agent) {
 }
 
 // Wake one AI: send it the prompt, wait for its answer. Resolves to { text, session }.
-export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs = 5 * 60_000, onKill, pictures = [], readable = [], writable = null, model = null, effort = null, context = null } = {}) {
+export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs = 5 * 60_000, onKill, pictures = [], readable = [], writable = null, guard = false, model = null, effort = null, context = null } = {}) {
   const isNew = !session;
   if (isNew && agent.adapter.newSession) session = agent.adapter.newSession();
   const outFile = path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}.txt`);
@@ -533,7 +543,7 @@ export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs 
   const promptFile = agent.adapter.promptFile ? path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}-message.txt`) : null;
   if (promptFile) fs.writeFileSync(promptFile, prompt, { mode: 0o600 });
   if (writable && !agent.codes) throw new Error(`${agent.name} can't write code in CrossTalk.`);
-  const args = agent.adapter.args({ session, isNew, fork, outFile, promptFile, pictures, readable, writable, model, effort, context });
+  const args = agent.adapter.args({ session, isNew, fork, outFile, promptFile, pictures, readable, writable, guard, model, effort, context });
 
   return new Promise((resolve, reject) => {
     let child;

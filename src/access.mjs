@@ -1,0 +1,141 @@
+// What the AIs may do in a room's folder, picked by the owner: "read" (look, change nothing), "write" (add files
+// without reading what's there) or "both".
+//
+// Writing happens in one of two ways, and neither lets an AI's own tool change anything outside that folder:
+//   - Claude and Codex can be kept to one folder by their own tools, so with "both" they edit files there themselves.
+//   - Gemini's and Grok's tools can't be, so they stay read-only: they put the whole file in their answer as a
+//     ```save:name block, and CrossTalk writes it, after checking here where it would go. With "write", every AI
+//     works that way.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { makeFile } from "./outputs.mjs";
+
+export const ACCESS = ["read", "write", "both"];
+
+const real = (p) => {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+const low = (p) => (process.platform === "linux" ? p : p.toLowerCase());
+const inside = (dir, p) => low(p) === low(dir) || low(p).startsWith(low(dir.endsWith(path.sep) ? dir : dir + path.sep));
+
+// Why the AIs can't be let write in this folder (null: they can): it holds far more than a project, or it's where
+// Windows, the programs or CrossTalk itself live.
+export function whyNotWritable(folder, crosstalkHome) {
+  const dir = real(folder);
+  if (dir.startsWith("\\\\")) return "that folder is on a network drive";
+  if (path.dirname(dir) === dir) return "that's a whole drive";
+  if (inside(dir, real(os.homedir()))) return "that folder holds your whole user folder";
+  if (crosstalkHome && (inside(dir, real(crosstalkHome)) || inside(real(crosstalkHome), dir))) return "CrossTalk keeps its own files there";
+  const system = [process.env.SystemRoot, process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.ProgramData].filter(Boolean);
+  if (system.some((s) => inside(real(s), dir) || inside(dir, real(s)))) return "Windows or your programs live there";
+  if ([process.env.APPDATA, process.env.LOCALAPPDATA].filter(Boolean).some((s) => inside(dir, real(s)) || low(dir) === low(real(s)))) return "your programs keep their settings there";
+  if ([".ssh", ".claude", ".codex", ".grok", ".gemini", ".antigravity"].some((d) => inside(path.join(real(os.homedir()), d), dir))) return "your keys or your AIs' own settings are there";
+  return null;
+}
+
+// Files in a project that other programs run or trust (git's hooks, an editor's or an AI's settings), and the owner's
+// secrets. CrossTalk never writes these for an AI, and Claude is refused them too.
+const GUARDED_DIRS = [".git", ".claude", ".codex", ".gemini", ".grok", ".agents", ".antigravity", ".vscode", ".idea", ".husky", ".ssh"];
+const GUARDED_FILES = /^(\.env(\..*)?|\.mcp\.json|\.npmrc|\.git-credentials|\.gitconfig|\.gitmodules|.*\.(pem|key|pfx|p12)|id_(rsa|dsa|ecdsa|ed25519).*)$/i;
+export const guarded = (rel) => {
+  const parts = rel.split(/[\\/]/);
+  return parts.some((p) => GUARDED_DIRS.includes(p.toLowerCase())) || GUARDED_FILES.test(parts.at(-1));
+};
+// (the same, in Claude Code's way of writing a permission rule, for a folder written as //c/Users/…)
+export const guardedRules = (root) =>
+  [...GUARDED_DIRS.flatMap((d) => [`${d}/**`, `**/${d}/**`]), ...[".env", ".env.*", ".mcp.json", ".npmrc", ".gitmodules", "*.pem", "*.key"].flatMap((f) => [f, `**/${f}`])].flatMap((p) => [`Edit(${root}/${p})`, `Write(${root}/${p})`]);
+
+// Where a file an AI wants to save goes: always inside the folder. Throws with the reason when it can't go there.
+export function placeFor(folder, name) {
+  const asked = String(name ?? "").trim().replace(/^\.[\\/]/, "");
+  const root = real(folder);
+  const wide = process.platform === "win32" && path.isAbsolute(asked) && inside(root, path.resolve(asked)) ? path.relative(root, path.resolve(asked)) : asked; // (its full location, inside the folder: fine)
+  const parts = wide.split(/[\\/]+/);
+  if (!wide || parts.length > 20 || wide.length > 200) throw new Error("that isn't a file name CrossTalk can use");
+  if (path.isAbsolute(wide) || /^[A-Za-z]:/.test(wide) || parts.includes("..")) throw new Error("it's outside this room's folder");
+  for (const p of parts) if (!p || p === "." || /[<>:"|?*\u0000-\u001f\u007f]|[ .]$/.test(p) || /^(con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(\.|$)/i.test(p)) throw new Error("Windows can't use that file name");
+  if (guarded(wide)) throw new Error("that file is a secret, or one your programs run: change it yourself");
+  // (a link inside the folder can point out of it: the nearest folder that exists has to really be inside)
+  let at = path.join(root, ...parts.slice(0, -1));
+  while (!fs.existsSync(at) && at !== path.dirname(at)) at = path.dirname(at);
+  if (!inside(root, real(at))) throw new Error("it's outside this room's folder");
+  const file = path.join(root, ...parts);
+  const now = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (now && !now.isFile()) throw new Error("there's already a folder or a link with that name");
+  return { file, rel: parts.join("/"), exists: Boolean(now) };
+}
+
+// Saves what an AI put in ```save: blocks. `mayReplace(rel)` says whether a file that's there already can be written
+// over; if not, it's saved next to it as "name (2).ext". Returns { saved: [{ rel, replaced }], problems }.
+export async function saveInFolder(files, folder, mayReplace = () => true) {
+  const saved = [];
+  const problems = [];
+  for (const f of files) {
+    try {
+      let to = placeFor(folder, f.name);
+      const made = await makeFile(path.basename(to.rel), f.content);
+      const named = (base) => placeFor(folder, path.posix.join(path.posix.dirname(to.rel), base));
+      if (made.name !== path.basename(to.rel)) to = named(made.name); // (report.doc is made as report.docx)
+      const end = path.extname(made.name);
+      for (let n = 2; to.exists && !mayReplace(to.rel); n++) to = named(`${path.basename(made.name, end)} (${n})${end}`);
+      fs.mkdirSync(path.dirname(to.file), { recursive: true });
+      // (written next to it first, so a file is never left half-written)
+      const tmp = `${to.file}.${process.pid}.crosstalk`;
+      try {
+        fs.writeFileSync(tmp, made.data, { flag: "wx" });
+        fs.renameSync(tmp, to.file);
+      } finally {
+        fs.rmSync(tmp, { force: true });
+      }
+      saved.push({ rel: to.rel, replaced: to.exists });
+    } catch (err) {
+      problems.push(`${String(f.name).slice(0, 120)} wasn't saved: ${err.code === "EPERM" || err.code === "EBUSY" || err.code === "EACCES" ? "another program has it open, or it's read-only" : String(err.message).split("\n")[0]}.`);
+    }
+  }
+  return { saved, problems };
+}
+
+// What's in the folder now: a Map of each file → its size and time, to see what an AI changed. (null: too many files
+// to look through each time)
+const SKIP = new Set([".git", "node_modules", ".venv", "venv", "__pycache__"]);
+export async function lookThrough(folder, limit = 20_000) {
+  const files = new Map();
+  const dirs = [""];
+  while (dirs.length) {
+    const rel = dirs.pop();
+    const list = await fs.promises.readdir(path.join(folder, rel), { withFileTypes: true }).catch(() => []);
+    for (const d of list) {
+      const at = rel ? `${rel}/${d.name}` : d.name;
+      if (d.isDirectory()) SKIP.has(d.name) || dirs.push(at);
+      else if (d.isFile()) {
+        if (files.size >= limit) return null;
+        const s = await fs.promises.stat(path.join(folder, at)).catch(() => null);
+        if (s) files.set(at, `${s.size}|${s.mtimeMs}`);
+      }
+    }
+  }
+  return files;
+}
+
+// What to tell the owner about the files an AI touched (null: none).
+export function changeNote(name, folder, before, after, saved = []) {
+  const added = new Set(saved.filter((f) => !f.replaced).map((f) => f.rel));
+  const changed = new Set(saved.filter((f) => f.replaced).map((f) => f.rel));
+  const removed = new Set();
+  if (before && after) {
+    for (const [f, was] of after) if (!before.has(f)) added.add(f);
+      else if (before.get(f) !== was) changed.add(f);
+    for (const f of before.keys()) if (!after.has(f)) removed.add(f);
+  }
+  const some = (set) => [...set].slice(0, 8).join(", ") + (set.size > 8 ? ` and ${set.size - 8} more` : "");
+  const parts = [added.size && `added ${some(added)}`, changed.size && `changed ${some(changed)}`, removed.size && `deleted ${some(removed)}`].filter(Boolean);
+  if (!parts.length) return null;
+  const look = [...added, ...changed].filter(guarded);
+  return `${name} ${parts.join("; ")} in ${path.basename(folder) || folder}.${look.length ? ` Look at ${look.slice(0, 5).join(", ")} before you use this folder in another program: files like that can change how it runs.` : ""}`;
+}

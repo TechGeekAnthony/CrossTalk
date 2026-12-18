@@ -186,12 +186,16 @@
             <button id="room-unpick" type="button" hidden>Clear</button>
           </div>
         </div>
+        <div id="access-box" class="field" hidden>
+          What the AIs can do in this folder
+          <div id="access"></div>
+        </div>
         <div id="history-box" class="field" hidden>
           Carry on a Claude Code conversation from this folder
           <ul id="history" class="history"></ul>
           <p class="hint">Claude continues from a copy of it and remembers everything in it; your original conversation isn't changed. It starts by catching the other AIs up. Loading a long conversation can take a minute or two, and it uses your Claude plan like any long chat.</p>
         </div>
-        <p id="room-warning" class="hint warn" hidden>The AIs can read this whole folder (never change it). Claude is blocked from secret files like .env and keys; Codex can't be blocked, so it could read them.</p>
+        <p id="room-warning" class="hint warn" hidden></p>
         <div id="room-error" class="error" hidden></div>
         <div class="dialog-buttons">
           <button id="room-cancel" type="button" class="plain">Cancel</button>

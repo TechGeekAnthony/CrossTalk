@@ -1,6 +1,6 @@
 // Picking a folder to share with the AIs. A web page can't learn a folder's real location on the PC (browsers keep
 // that hidden on purpose), so CrossTalk opens the computer's own folder picker itself. Nothing is copied: the AIs get
-// to read that folder where it is (read-only).
+// to read that folder where it is (and to write in it, only when the owner lets them: see access.mjs).
 
 import { execFile } from "node:child_process";
 
@@ -8,8 +8,8 @@ const WINDOWS_PICKER = [
   "Add-Type -AssemblyName System.Windows.Forms",
   "$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false }",
   "$d = New-Object System.Windows.Forms.FolderBrowserDialog",
-  "$d.Description = 'Pick a folder to share with the AIs in CrossTalk (they can read it, not change it)'",
-  "$d.ShowNewFolderButton = $false",
+  "$d.Description = 'Pick a folder for the AIs in CrossTalk'",
+  "$d.ShowNewFolderButton = $true",
   "if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Out.Write($d.SelectedPath) }",
 ].join("; ");
 

@@ -10,6 +10,8 @@
 //   fail      exits with an error
 //   spent     exits saying its usage ran out, as Grok does
 //   chat      answers with the whole chat it was given
+//   docs      answers with one of each kind of document, as file blocks
+//   save      answers with files for the room's folder, as save blocks
 //   where     answers with the folder it was started in
 //   (echo also adds [catch-up] or [rules] when CrossTalk asked for a catch-up or passed on a project's CLAUDE.md, and
 //   a conversation carried on with "fork" answers with a new id, <id>-copy, as Claude does; [switched to ...] when
@@ -67,6 +69,8 @@ const DRAWING = [
   "```",
   "That's all.",
 ].join("\n");
+const DOCS = ["All yours.", "```file:plan.pdf", "# Plan\n\nDig, **then** plant.", "```", "```file:letter.docx", "# Letter\n\n- one\n- two", "```", "```file:budget.xlsx", "# Sheet: Costs\nItem,Price\nTulips,5\nRoses,7\nSum,=SUM(B2:B3)\n# Sheet: Notes\nNote\nHello", "```", "```file:deck.pptx", "# Garden\n\nSpring\n\n---\n\n## Why\n\n- It's fun", "```", "```file:game.html", "<h1>Hi</h1><script>document.title='ran'</script>", "```", "```file:notes.md", "# Notes\n\n```js\nlet x = 1;\n```\n\nThe end.", "```", "```file:photo.jpg", "not a photo", "```"].join("\n");
+const SAVES = ["Saved them.", "```save:notes/plan.md", `# Plan by ${name}`, "```", "```save:../outside.txt", "no", "```", "```save:.git/hooks/pre-commit", "no", "```", "```save:mine.txt", `${name}`, "```"].join("\n");
 const toAll = prompt.includes("doesn't @mention anyone");
 const roster = prompt.match(/AIs in this room right now: [^\n]*/)?.[0] ?? "no roster";
 const [, , , , passedModel, passedEffort] = process.argv.slice(2);
@@ -81,5 +85,5 @@ if (mode === "code" && !prompt.startsWith("CrossTalk is compacting")) {
   fs.writeFileSync(`${name.toLowerCase()}-was-here.txt`, `${name} was here\n`);
   coded = `I added a file. folder=${process.cwd().split(/[\\/]/).slice(-2).join("/")}${prompt.includes("your own copy of the project at") ? " [coding]" : ""}${prompt.includes("Writing code is off") ? " [off]" : ""}`;
 }
-const text = mode === "chat" ? chat.replaceAll("@", "") : mode === "code" && coded ? coded : mode === "memory" ? memory : mode === "rules" ? `rules: ${rules}` : prompt.startsWith("CrossTalk is compacting") ? `Summary from ${name}: we said hello.` : mode === "model" ? `model=${passedModel} effort=${passedEffort}` : mode === "roster" ? roster.replaceAll("@", "") : mode === "quiet" && toAll && name === "Codex" ? "PASS." : mode === "draw" ? DRAWING : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
+const text = mode === "chat" ? chat.replaceAll("@", "") : mode === "code" && coded ? coded : mode === "memory" ? memory : mode === "rules" ? `rules: ${rules}` : prompt.startsWith("CrossTalk is compacting") ? `Summary from ${name}: we said hello.` : mode === "model" ? `model=${passedModel} effort=${passedEffort}` : mode === "roster" ? roster.replaceAll("@", "") : mode === "quiet" && toAll && name === "Codex" ? "PASS." : mode === "draw" ? DRAWING : mode === "docs" ? DOCS : mode === "save" ? SAVES : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
 process.stdout.write(JSON.stringify({ type: "result", is_error: false, result: text, session_id: how === "fork" ? `${session}-copy` : session, usage: { input_tokens: Math.ceil(prompt.length / 4), output_tokens: 7 }, modelUsage: { fake: { inputTokens: Math.ceil(prompt.length / 4), contextWindow: 200000 } } }) + "\n");

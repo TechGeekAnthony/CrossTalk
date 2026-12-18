@@ -71,10 +71,11 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 - When an AI answers, CrossTalk starts that AI's own command-line tool in the background, signed in with your own
   account. It costs nothing beyond the plan you already have, but each answer counts toward that plan's limits.
 - Each AI keeps one ongoing conversation, so it remembers what was said earlier in the chat.
-- **Talk-only by default:** an AI woken by CrossTalk can't run commands or change files, unless you turn on writing
-  code in a project room (below), and then only in its own copy of the project.
+- **Talk-only by default:** an AI woken by CrossTalk can't run commands or change files, unless you let it: in a
+  project room you can let the AIs write in that room's folder, or turn on writing code, where each edits only its own
+  copy of the project (both below).
 - **Rooms:** each room is its own chat, with its own history and its own conversation with each AI. A **project
-  room** is tied to a folder: the AIs work inside it (they read it, never change it), Codex follows its `AGENTS.md` and
+  room** is tied to a folder: the AIs work inside it (they only read it, unless you let them write in it), Codex follows its `AGENTS.md` and
   Claude its `CLAUDE.md`. A project room can also **carry on one of your Claude Code conversations** about that folder:
   Claude continues from a copy (your original isn't changed), remembers everything in it, and starts by catching the
   other AIs up.
@@ -94,14 +95,21 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   panel (for this room or every room), or an AI saves one when something is worth remembering; you see each one and
   can remove it.
 - **Secret files:** Claude can't read `.env` files, keys or `.ssh` here, even inside a shared or project folder.
-  Codex, Gemini and Grok can't be limited that way, so the window says so (none of them can change anything). CrossTalk also switches off Codex's browser control,
+  Codex, Gemini and Grok can't be limited that way, so the window says so (none of them can change anything unless you let them write in a room's folder). CrossTalk also switches off Codex's browser control,
   computer control, plugins and helper servers for its runs (your Codex app keeps its own settings).
 - **Pictures, files and folders:** attach pictures and files with **+**, by pasting, or by dragging them in. **Share a
-  folder** lets the AIs read it where it is. Claude can only read what you share; Codex can read files on your PC but
-  never change them.
-- **Pictures and 3D models from the AIs:** an AI can share a picture (it draws it as SVG; CrossTalk shows it as a
-  picture and keeps the SVG to download), a 3D model (`.obj`, `.stl`, `.gltf`: **View in 3D** to turn it around) or any
-  other file, up to 2 MB each. CrossTalk saves it in its own folder; the AIs still can't write anywhere on your PC.
+  folder** lets the AIs read it where it is. Claude can only read what you share; Codex, Gemini and Grok can read files on your PC but
+  not change them (except in a room's folder, if you let them: see below).
+- **Files from the AIs, shown in the chat:** pictures (drawn as SVG), 3D models to turn around (`.obj`, `.stl`, `.ply`,
+  `.dae`, `.gltf`), real PDF, Word, PowerPoint and Excel files (CrossTalk makes them on your PC from what the AI writes),
+  web pages that run closed off from the internet and your files, tables, Markdown, code and text. Each shows a small
+  preview: click it to open the whole file, or download it. Up to 2 MB each from an AI. The same goes for what you
+  attach, plus sound and video; the words in your Word, Excel and PowerPoint files are passed on so every AI can read them.
+- **What the AIs can do in a folder:** pick it when you make a room, or later in **Project**: **Read only** (the usual),
+  **Write only** (add files without reading what's there) or **Read and write**. Claude and Codex edit files in that
+  folder themselves; Gemini and Grok can't be kept to one folder, so they write the file in their answer and CrossTalk
+  saves it, only inside that folder. They answer one at a time there, and CrossTalk lists what each one changed. It
+  can't undo a change, so keep a copy of what matters or use git.
 - **Files:** the **Files** button lists every picture, model, file and folder shared in the chat, filtered by kind, by
   who shared it, by name, and by this room or all rooms.
 - **Export chat:** save a room as a transcript for another AI (`.md`: upload it to Claude, ChatGPT, Gemini or Grok and

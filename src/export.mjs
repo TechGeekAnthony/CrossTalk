@@ -24,7 +24,7 @@ function speaker(m, agents) {
 }
 function attachmentLine(a) {
   if (a.kind === "folder") return `shared folder: ${a.path}`;
-  const kind = a.kind === "picture" ? "picture" : a.kind === "model" ? "3D model" : "file";
+  const kind = a.kind === "picture" ? "picture" : a.kind === "model" ? "3D model" : "file"; // (a PDF, a Word file, a page…: its name says which)
   return `${kind}: ${a.name} (${sizeText(a.size)})`;
 }
 

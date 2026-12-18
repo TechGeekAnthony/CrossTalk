@@ -18,6 +18,8 @@
     "@huggingface/transformers": "^4.3.2",
     "electron-updater": "^6.8.11",
     "kokoro-js": "^1.2.1",
+    "pdfjs-dist": "^6.5.438",
+    "pdfmake": "^0.3.16",
     "sharp": "^0.35.6",
     "three": "^0.187.0"
   },
@@ -57,7 +59,11 @@
       "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**",
       "!node_modules/kokoro-js/voices/{e,f,h,i,j,p,z}*.bin",
       "!node_modules/kokoro-js/dist/kokoro.{cjs,web.js}",
-      "!node_modules/kokoro-js/types/**"
+      "!node_modules/kokoro-js/types/**",
+      "!node_modules/pdfjs-dist/{legacy,types,web,image_decoders}/**",
+      "!node_modules/pdfjs-dist/build/{pdf.mjs,pdf.worker.mjs,pdf.sandbox*,pdf.renderer*}",
+      "!node_modules/@napi-rs/**",
+      "!node_modules/pdfmake/{build,src,standard-fonts}/**"
     ],
     "asarUnpack": [
       "node_modules/onnxruntime-node/**",

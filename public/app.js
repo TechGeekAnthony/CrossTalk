@@ -63,6 +63,64 @@ function avatar(name, color, status) {
 // Pictures show as thumbnails (click for full size); files are links that download; folders show where they are.
 const fileUrl = (a) => `/files/${a.id}/${encodeURIComponent(a.name)}`;
 const sizeText = (n) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
+// Files the window can show itself (public/files.js): a card with a small preview, which opens the whole file. A card
+// is made once and kept, as the chat is drawn again on every change.
+let viewers = null;
+import("/files.js").then((m) => {
+  viewers = m;
+  if (state) draw();
+});
+const cards = new Map(); // file id → its card
+const cardWatch = new IntersectionObserver(
+  (seen) => {
+    for (const s of seen) {
+      if (!s.isIntersecting) continue;
+      cardWatch.unobserve(s.target);
+      s.target.fill();
+    }
+  },
+  { root: log, rootMargin: "300px" },
+);
+function fileCard(a, how) {
+  if (cards.has(a.id)) return cards.get(a.id);
+  const plays = how.as === "audio" || how.as === "video";
+  const card = el("div", `file-card as-${how.as}`);
+  const look = el(plays ? "div" : "button", "file-look");
+  if (!plays) {
+    look.type = "button";
+    look.title = `Open ${a.name}`;
+    look.onclick = () => openDoc(a);
+  }
+  const foot = el("div", "file-foot");
+  const name = el("span", "file-card-name", `${how.icon} ${a.name}`);
+  name.title = a.name;
+  const note = el("span", "size", sizeText(a.size));
+  foot.append(name, note);
+  if (!plays) {
+    const open = el("button", "view3d", "Open");
+    open.type = "button";
+    open.onclick = () => openDoc(a);
+    foot.append(open);
+  }
+  const save = el("a", "size", "Download");
+  save.href = fileUrl(a);
+  save.download = a.name;
+  foot.append(save);
+  card.append(look, foot);
+  card.fill = async () => {
+    try {
+      const shown = await viewers.preview(a);
+      for (const link of shown.querySelectorAll?.("a") ?? []) link.removeAttribute("href"); // (the whole preview is one button)
+      look.replaceChildren(shown);
+      if (shown.note) note.textContent = `${shown.note} · ${sizeText(a.size)}`;
+    } catch {
+      look.replaceChildren(el("span", "file-none", "No preview for this one"));
+    }
+  };
+  cardWatch.observe(card);
+  cards.set(a.id, card);
+  return card;
+}
 function attachmentsView(list) {
   const box = el("div", "attachments");
   for (const a of list) {
@@ -99,6 +157,8 @@ function attachmentsView(list) {
       const chip = el("span", "file folder", `📁 ${a.name}`);
       chip.title = `Shared folder: ${a.path}`;
       box.append(chip);
+    } else if (viewers?.showing(a)) {
+      box.append(fileCard(a, viewers.showing(a)));
     } else {
       const link = el("a", "file", `📄 ${a.name}`);
       link.href = fileUrl(a);
@@ -250,6 +310,7 @@ function openRoom(id) {
   text.focus();
 }
 
+const ACCESS_LINE = { both: "Can read and write in this room's folder", write: "Can add files to this room's folder" };
 function drawAgents() {
   const list = $("agents");
   list.replaceChildren();
@@ -277,7 +338,7 @@ function drawAgents() {
     }
     if (usable(a)) who.append(...contextMeter(a, compact));
     // (in a room where writing code is on, what each one can do there)
-    const reads = room().coding ? (a.codes ? "Writes code in its own copy of this project" : "Reads and reviews the code (can't write it)") : a.reads;
+    const reads = room().coding ? (a.codes ? "Writes code in its own copy of this project" : "Reads and reviews the code (can't write it)") : ACCESS_LINE[room().folder ? room().access : "read"] ?? a.reads;
     if (usable(a) && reads && here !== "out") who.append(el("span", "reads", reads));
     li.append(avatar(a.name, a.color, BUSY.has(here) || here === "compacting" ? "thinking" : here), who);
 
@@ -428,7 +489,34 @@ function draw() {
 // ---------- the 3D viewer ----------
 
 let closeModel = null;
+let opening = 0; // (which file was asked for last: one that loads slowly doesn't land on top of the next)
+// A document, table, web page or text file, opened in the same window as the 3D models.
+async function openDoc(a) {
+  const host = $("model-view");
+  const mine = ++opening;
+  closeModel?.();
+  closeModel = null;
+  host.replaceChildren();
+  host.classList.add("docs");
+  $("model-name").textContent = a.name;
+  $("model-download").href = fileUrl(a);
+  $("model-note").textContent = "Loading…";
+  $("model-dialog").showModal();
+  try {
+    const inside = host.appendChild(el("div", "doc-host")); // (its own box, so closing it late can't empty another file's)
+    const close = await viewers.openFile(a, inside, (note) => mine === opening && ($("model-note").textContent = note));
+    if ($("model-dialog").open && mine === opening) closeModel = close;
+    else close();
+  } catch (err) {
+    if (mine === opening) $("model-note").textContent = `Couldn't show this file: ${err.message}. You can still download it.`;
+  }
+}
 async function openModel(a) {
+  const mine = ++opening;
+  closeModel?.();
+  closeModel = null;
+  $("model-view").replaceChildren();
+  $("model-view").classList.remove("docs");
   const dialog = $("model-dialog");
   $("model-name").textContent = a.name;
   $("model-download").href = fileUrl(a);
@@ -436,15 +524,18 @@ async function openModel(a) {
   dialog.showModal();
   try {
     const { showModel } = await import("/viewer.js");
-    closeModel?.();
-    closeModel = await showModel($("model-view"), fileUrl(a), a.name);
+    if (mine !== opening) return;
+    const close = await showModel($("model-view"), fileUrl(a), a.name);
+    if (!$("model-dialog").open || mine !== opening) return close();
+    closeModel = close;
     $("model-note").textContent = "Drag to turn · scroll to zoom · right-drag to move";
   } catch (err) {
-    $("model-note").textContent = `Couldn't show this model: ${err.message}`;
+    if (mine === opening) $("model-note").textContent = `Couldn't show this model: ${err.message}`;
   }
 }
 $("model-close").onclick = () => $("model-dialog").close();
 $("model-dialog").addEventListener("close", () => {
+  if ($("model-dialog").open) return; // (this can come late, when the next file is already open)
   closeModel?.();
   closeModel = null;
 });
@@ -512,6 +603,7 @@ function drawFiles() {
       actions.append(b);
     };
     if (f.kind === "model") action("View in 3D", () => openModel(f));
+    else if (f.kind === "file" && viewers?.showing(f)) action("Open", () => openDoc(f));
     else if (f.kind === "picture") action("Open", () => window.open(fileUrl(f), "_blank", "noopener"));
     if (f.kind !== "folder") action("Download", () => {
       const a = el("a");
@@ -616,6 +708,30 @@ const pSection = (title, ...right) => {
   return s;
 };
 
+// What the AIs can do in this room's own folder (the same choice as in New room).
+function drawAccess(box) {
+  const r = room();
+  if (!r.folder || project.folder !== r.folder) return;
+  const s = pSection("What the AIs can do here");
+  if (r.coding) s.append(el("p", "p-hint", "While \"AIs writing code\" is on, they work in their own copies and only read this folder."));
+  else {
+    const note = el("p", "p-hint", ACCESS_NOTE[r.access]);
+    s.append(
+      accessPicker("access-here", r.access, async (id) => {
+        try {
+          await call("/api/room-access", { room: r.id, access: id });
+          note.textContent = ACCESS_NOTE[id];
+        } catch (err) {
+          alert(err.message);
+          drawProject();
+        }
+      }),
+      note,
+    );
+  }
+  box.append(s);
+}
+
 function drawProject() {
   const box = $("project-code");
   box.replaceChildren();
@@ -644,6 +760,7 @@ function drawProject() {
   const info = project.info;
   where.append(el("div", "p-hint p-path", info?.repo ? info.root : project.folder));
   box.append(where);
+  drawAccess(box);
   if (!info?.repo) {
     where.append(el("p", "p-hint", "This folder isn't a git repository, so there are no changes or branches to show. (Git keeps track of what changes in a folder: start it there with git init.)"));
     return;
@@ -2182,7 +2299,37 @@ $("call-skip").onclick = () => stopSpeaking();
 // ---------- rooms: making and deleting ----------
 
 const dialog = $("room-dialog");
-let newRoom = { folder: null, session: null };
+let newRoom = { folder: null, session: null, access: "read", past: [] };
+
+// What the AIs can do in a room's folder: picked here, and changed later in Project.
+const ACCESS = [
+  ["read", "Read only", "They can look at the files, but change nothing."],
+  ["write", "Write only", "They can add new files, without reading what's there."],
+  ["both", "Read and write", "They can read, add and change files in this folder."],
+];
+const ACCESS_NOTE = {
+  read: "The AIs can read this whole folder. Claude is blocked from secret files like .env and keys; the other AIs can't be blocked, so they could read them.",
+  write: "The AIs can only replace files they added themselves. Claude can't see what's in the folder; the other AIs are told not to look, but their tools can't be blocked from reading.",
+  both: "The AIs can change or replace anything in this folder, and CrossTalk can't undo it: keep a copy of what matters, or use git. Codex can also run commands in it (no internet). Claude is blocked from secret files like .env and keys; the other AIs can't be blocked from reading them, or Codex from changing them (CrossTalk tells you if it does).",
+};
+function accessPicker(name, now, pick) {
+  const list = el("div", "access-list");
+  list.setAttribute("role", "radiogroup");
+  for (const [id, label, what] of ACCESS) {
+    const row = el("label", "access-row");
+    const radio = el("input");
+    radio.type = "radio";
+    radio.name = name;
+    radio.value = id;
+    radio.checked = id === now;
+    radio.onchange = () => pick(id);
+    const words = el("span");
+    words.append(el("strong", null, label), el("span", "access-what", what));
+    row.append(radio, words);
+    list.append(row);
+  }
+  return list;
+}
 
 function drawDialog(conversations = null) {
   $("room-folder").textContent = newRoom.folder ?? "None (a plain chat)";
@@ -2190,16 +2337,29 @@ function drawDialog(conversations = null) {
   $("room-unpick").hidden = !newRoom.folder;
   $("room-pick").textContent = newRoom.folder ? "Change…" : "Choose…";
   $("room-warning").hidden = !newRoom.folder;
+  $("room-warning").textContent = ACCESS_NOTE[newRoom.access];
+  $("access-box").hidden = !newRoom.folder;
+  $("access").replaceChildren(
+    accessPicker("access", newRoom.access, (id) => {
+      newRoom.access = id;
+      if (id === "write") newRoom.session = null; // (Claude's earlier conversation read the folder)
+      $("room-warning").textContent = ACCESS_NOTE[id];
+      $("history-box").hidden = id === "write" || !newRoom.past.length;
+      for (const r of document.getElementsByName("history")) r.checked = r.value === (newRoom.session ?? "");
+    }),
+  );
   if (conversations === null) return;
+  newRoom.past = conversations;
   const list = $("history");
   list.replaceChildren();
-  $("history-box").hidden = !conversations.length;
+  $("history-box").hidden = !conversations.length || newRoom.access === "write";
   const option = (id, title, detail) => {
     const li = el("li");
     const label = el("label");
     const radio = el("input");
     radio.type = "radio";
     radio.name = "history";
+    radio.value = id ?? "";
     radio.checked = newRoom.session === id;
     radio.onchange = () => (newRoom.session = id);
     label.append(radio, el("span", "history-title", title));
@@ -2212,7 +2372,7 @@ function drawDialog(conversations = null) {
 }
 
 $("new-room").onclick = () => {
-  newRoom = { folder: null, session: null };
+  newRoom = { folder: null, session: null, access: "read", past: [] };
   $("room-name-input").value = "";
   $("room-error").hidden = true;
   $("history-box").hidden = true;
@@ -2222,7 +2382,7 @@ $("new-room").onclick = () => {
 };
 $("room-cancel").onclick = () => dialog.close();
 $("room-unpick").onclick = () => {
-  newRoom = { folder: null, session: null };
+  newRoom = { folder: null, session: null, access: "read", past: [] };
   $("history-box").hidden = true;
   drawDialog();
 };
@@ -2231,7 +2391,8 @@ $("room-pick").onclick = async () => {
   try {
     const r = await call("/api/pick-folder", {});
     if (r.cancelled) return;
-    newRoom = { folder: r.path, session: null };
+    newRoom = { folder: r.path, session: null, access: newRoom.access, past: [] };
+    $("history-box").hidden = true;
     drawDialog();
     const { conversations } = await call("/api/claude-history", { folder: r.path });
     drawDialog(conversations);
@@ -2244,7 +2405,7 @@ $("room-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("room-create").disabled = true;
   try {
-    const { id } = await call("/api/rooms/create", { name: $("room-name-input").value, folder: newRoom.folder, claudeSession: newRoom.session });
+    const { id } = await call("/api/rooms/create", { name: $("room-name-input").value, folder: newRoom.folder, claudeSession: newRoom.session, access: newRoom.access });
     dialog.close();
     openRoom(id);
   } catch (err) {

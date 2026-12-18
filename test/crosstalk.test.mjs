@@ -20,6 +20,10 @@ import { outOfUsage, outText } from "../src/usage.mjs";
 import { callNames, createListener, saysGoodbye } from "../public/listen.js";
 import { githubUrl, remoteInfo } from "../src/git.mjs";
 import { execFileSync } from "node:child_process";
+import { changeNote, guarded, placeFor, saveInFolder, whyNotWritable } from "../src/access.mjs";
+import { extractFiles, makeFile } from "../src/outputs.mjs";
+import { officeText } from "../src/office.mjs";
+import { parseMarkdown, parseSheets, plainText } from "../public/markdown.js";
 import { AGENTS, claudeAdapter, codexAdapter, isSignedIn, grokAdapter, agyAdapter, runAgent } from "../src/agents.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-agent.mjs");
@@ -650,7 +654,7 @@ test("an AI's file blocks become a picture, a 3D model and a file; the Files lis
     assert.deepEqual([...new Uint8Array(await png.arrayBuffer()).slice(1, 4)], [80, 78, 71]); // "PNG"
     const svg = await fetch(`http://127.0.0.1:${t.port}/files/${pic.id}/sun.svg`);
     assert.match(svg.headers.get("content-disposition"), /^attachment/);
-    assert.ok(s.messages.some((m) => m.from === "system" && /broken\.svg couldn't be shown/.test(m.text)));
+    assert.ok(s.messages.some((m) => m.from === "system" && /broken\.svg couldn't be made/.test(m.text)));
 
     const { files } = await (await fetch(`http://127.0.0.1:${t.port}/api/files`)).json();
     assert.deepEqual(files.map((f) => [f.name, f.from, f.room]).slice(0, 3), [["sun.png", "claude", "general"], ["cube.obj", "claude", "general"], ["_.._evil name_.csv", "claude", "general"]]);
@@ -1453,4 +1457,188 @@ test("hands-free: a name called at the start is an @mention; a name talked about
   for (const same of ["Okay, Claude said the plan is fine. Codex, do you agree?", "Okay Gemini is wrong, so what do we do?", "Okay, everyone agrees with that, right?", "Claude said it was fine.", "I think Claude, or maybe Codex, is right.", "What's the plan?", "Gemini's answer was better.", "Hey Claude's answer was wrong"]) assert.equal(heard(same), same);
   assert.deepEqual(findMentions(heard("Claude, what did @Codex say?"), AGENTS), ["claude", "codex"]);
   assert.ok(saysGoodbye("End the call.") && saysGoodbye("hang up") && !saysGoodbye("How do I end the call in my app?"));
+});
+
+// ---------- documents, and what the AIs can do in a room's folder ----------
+
+test("a file block can have code blocks of its own", () => {
+  const { text, files } = extractFiles("Hi\n```file:a.md\n# A\n```js\nx\n```\nafter\n```\nmid\n````file:b.md\n```\nplain\n```\n````\n```save:src/c.txt\nc```\nend\n```file:d.txt\nnever closed");
+  assert.deepEqual(files, [{ name: "a.md", content: "# A\n```js\nx\n```\nafter" }, { name: "b.md", content: "```\nplain\n```" }, { name: "src/c.txt", content: "c", save: true }]);
+  assert.equal(text, "Hi\n\nmid\n\nend\n```file:d.txt\nnever closed");
+});
+
+test("documents: Markdown and CSV become real files, with the same words in them", async () => {
+  const md = "# Plan\n\nDig, **then** plant & <water>.\n\n1. One\n2. Two\n\n| A | B |\n|---|--:|\n| x | 1 |";
+  const pdf = await makeFile("plan.pdf", `${md}\n\nEspañol 你好 안녕 😀`);
+  assert.equal(pdf.data.toString("latin1", 0, 5), "%PDF-");
+  assert.deepEqual([pdf.name, pdf.source.name], ["plan.pdf", "plan.md"]);
+  const doc = await makeFile("plan.doc", md);
+  assert.equal(doc.name, "plan.docx");
+  assert.match(officeText(doc.data, ".docx").text, /^# Plan\n\nDig, then plant & <water>\.\n\n- One\n- Two\n\n\| A \| B \|\n\| --- \| --- \|\n\| x \| 1 \|$/);
+  const book = await makeFile("b.xlsx", '# Sheet: One\nItem,Price,Id\n"Roses, red",$12.50,007\nSum,=SUM(B2:B2),\nBad,"=WEBSERVICE(""http://x"")",=cmd|\' /C calc\'!A0\n# Sheet: Two\nHi');
+  assert.deepEqual(parseSheets(officeText(book.data, ".xlsx").text).map((s) => [s.name, s.rows]), [["One", [["Item", "Price", "Id"], ["Roses, red", "12.5", "007"], ["Sum", "=SUM(B2:B2)"], ["Bad", '=WEBSERVICE("http://x")', "=cmd|' /C calc'!A0"]]], ["Two", [["Hi"]]]]);
+  // (only the safe formula is one; the others stay words)
+  const { unzip } = await import("../src/zip.mjs");
+  assert.equal(unzip(book.data).get("xl/worksheets/sheet1.xml")().toString().match(/<f>/g).length, 1);
+  const deck = await makeFile("d.pptx", "# Garden\n\nSpring\n\n---\n\n## Why\n\n- Fun");
+  assert.equal(officeText(deck.data, ".pptx").text, "# Garden\n\n- Spring\n\n---\n\n# Why\n\n- Fun");
+  await assert.rejects(makeFile("photo.jpg", "not a photo"), /only as SVG/);
+  assert.throws(() => officeText(Buffer.from("not a zip file at all, just words"), ".docx"));
+  // (text stays text: no link but a web or mail address)
+  assert.deepEqual(parseMarkdown("[x](javascript:alert(1)) [y](https://a.b)")[0].runs.filter((r) => r.link).map((r) => r.link), ["https://a.b"]);
+  assert.equal(plainText(parseMarkdown("a_b_c and 2*3*4")[0].runs), "a_b_c and 2*3*4");
+});
+
+test("documents from an AI are attached, shown closed off, and their words go to the other AIs", async () => {
+  const t = await start({ claude: "docs", codex: "chat" });
+  try {
+    await t.send("@Claude make me everything");
+    const s = await t.until((s) => s.messages.some((m) => /photo\.jpg/.test(m.text)));
+    const reply = s.messages.find((m) => m.from === "claude");
+    assert.equal(reply.text, "All yours.");
+    assert.deepEqual(reply.attachments.map((a) => [a.name, a.source ?? null]), [["plan.pdf", "plan.md"], ["letter.docx", "letter.md"], ["budget.xlsx", "budget.csv"], ["deck.pptx", "deck.md"], ["game.html", null], ["notes.md", null]]);
+    const at = (name) => `http://127.0.0.1:${t.port}/files/${reply.attachments.find((a) => a.name === name || a.source === name).id}/${name}`;
+    assert.match(await (await fetch(at("notes.md"))).text(), /let x = 1;\n```\n\nThe end\.$/);
+    assert.equal(await (await fetch(at("letter.md"))).text(), "# Letter\n\n- one\n- two");
+    // (a web page is a download, unless it's opened in its closed-off frame)
+    assert.match((await fetch(at("game.html"))).headers.get("content-disposition"), /^attachment/);
+    const page = await fetch(`${at("game.html")}?page=1`);
+    assert.match(page.headers.get("content-type"), /^text\/html/);
+    const rules = page.headers.get("content-security-policy");
+    assert.match(rules, /^sandbox allow-scripts; default-src 'none'/);
+    assert.doesNotMatch(rules, /allow-same-origin|connect-src|https?:/);
+    assert.match((await fetch(`${at("notes.md")}?page=1`)).headers.get("content-disposition"), /^attachment/);
+    assert.equal((await fetch(`http://127.0.0.1:${t.port}/vendor/pdfjs/build/pdf.min.mjs`)).status, 200);
+    for (const no of ["package.json", "build/../package.json", "wasm/..%2fpackage.json"]) assert.equal((await fetch(`http://127.0.0.1:${t.port}/vendor/pdfjs/${no}`)).status, 404);
+    await t.send("@Codex what's in it?");
+    const c = await t.until((s) => s.messages.some((m) => m.from === "codex"));
+    assert.match(c.messages.find((m) => m.from === "codex").text, /plan\.pdf \([^)]*\) at [^\]]*plan\.pdf; its text is at [^\]]*plan\.md\]/);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("attaching: a Word file's words are read, and sound can be played from the middle", async () => {
+  const t = await start("chat");
+  try {
+    const up = async (name, data) => (await fetch(`http://127.0.0.1:${t.port}/api/upload`, { method: "POST", headers: { "X-Crosstalk-Secret": t.secret, "X-File-Name": encodeURIComponent(name) }, body: data })).json();
+    const doc = await up("letter.docx", (await makeFile("letter.docx", "# Hello\n\nFrom me.")).data);
+    assert.equal(doc.source, "letter.docx.md");
+    assert.equal(await (await fetch(`http://127.0.0.1:${t.port}/files/${doc.id}/letter.docx.md`)).text(), "# Hello\n\nFrom me.");
+    assert.equal((await up("broken.docx", "not a Word file")).source, undefined);
+    const song = await up("a.mp3", "0123456789");
+    const part = await fetch(`http://127.0.0.1:${t.port}/files/${song.id}/a.mp3`, { headers: { Range: "bytes=4-6" } });
+    assert.deepEqual([part.status, part.headers.get("content-range"), part.headers.get("content-type"), await part.text()], [206, "bytes 4-6/10", "audio/mpeg", "456"]);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a room's folder: files from the AIs can only go inside it, and never where programs look", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-folder-"));
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-outside-"));
+  try {
+    assert.equal(placeFor(dir, "./a/b.txt").rel, "a/b.txt");
+    for (const bad of ["../x.txt", "a/../../x.txt", "C:\\Windows\\x.txt", "C:x.txt", "/etc/x", "\\\\pc\\share\\x", "", "nul", "con.txt", "x.txt:hidden", "x. ", ".git/hooks/pre-commit", "sub/.GIT/config", ".claude/settings.json", ".vscode/tasks.json", ".env", "deep/.env.local", "id_rsa", ".mcp.json"]) assert.throws(() => placeFor(dir, bad), undefined, bad);
+    fs.symlinkSync(out, path.join(dir, "link"), "junction");
+    assert.throws(() => placeFor(dir, "link/x.txt"), /outside/);
+    assert.throws(() => placeFor(dir, "link/new/x.txt"), /outside/);
+    assert.ok(!guarded("src/app.js") && guarded("a/.husky/pre-push"));
+    // (not a whole drive, the user's folder, Windows, or CrossTalk's own)
+    const home = path.join(out, "home");
+    fs.mkdirSync(home);
+    assert.equal(whyNotWritable(dir, home), null);
+    for (const no of [path.parse(dir).root, os.homedir(), path.dirname(os.homedir()), path.join(os.homedir(), ".claude"), home, out]) assert.ok(whyNotWritable(no, home), no);
+    // (a file that was there before isn't replaced when it can't be read)
+    fs.writeFileSync(path.join(dir, "mine.txt"), "the owner's");
+    const { saved } = await saveInFolder([{ name: "mine.txt", content: "new" }, { name: "new.txt", content: "1" }, { name: "r.pdf", content: "# R" }], dir, () => false);
+    assert.deepEqual(saved, [{ rel: "mine (2).txt", replaced: false }, { rel: "new.txt", replaced: false }, { rel: "r.pdf", replaced: false }]);
+    assert.equal(fs.readFileSync(path.join(dir, "mine.txt"), "utf8"), "the owner's");
+    assert.equal(fs.readFileSync(path.join(dir, "r.pdf"), "latin1").slice(0, 5), "%PDF-");
+    assert.equal(changeNote("Claude", "C:\\x\\site", new Map([["a", "1"], ["b", "1"]]), new Map([["a", "2"], ["c", "1"]])), "Claude added c; changed a; deleted b in site.");
+    assert.equal(changeNote("Claude", dir, new Map(), new Map()), null);
+    assert.match(changeNote("Codex", dir, new Map(), new Map([[".claude/settings.json", "1"]])), /Look at \.claude\/settings\.json/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("a room's folder: Claude may edit only there when the owner allows it, and never its settings", () => {
+  const args = claudeAdapter.args({ session: "s", isNew: true, readable: ["C:\\x"], writable: "C:\\x\\site", guard: true });
+  assert.deepEqual(args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--disallowedTools")), ["Edit(//c/x/site/**)", "Write(//c/x/site/**)"]);
+  const no = args.slice(args.indexOf("--disallowedTools") + 1, args.indexOf("--add-dir"));
+  for (const rule of ["Read(**/.env)", "Edit(//c/x/site/.git/**)", "Write(//c/x/site/.claude/**)", "Edit(//c/x/site/**/.env)"]) assert.ok(no.includes(rule), rule);
+  assert.ok(!claudeAdapter.args({ session: "s", isNew: true }).includes("--allowedTools"));
+  // (Codex: its sandbox on that folder alone, not the temp folder or any its own settings add, and no internet)
+  const codex = codexAdapter.args({ session: null, outFile: "x", writable: "C:\\x\\site" });
+  assert.equal(codex[codex.indexOf("--sandbox") + 1], "workspace-write");
+  assert.equal(codex[codex.indexOf("-C") + 1], "C:\\x\\site");
+  for (const s of ["exclude_tmpdir_env_var=true", "exclude_slash_tmp=true", "network_access=false", "writable_roots=[]"]) assert.ok(codex.includes(`sandbox_workspace_write.${s}`), s);
+});
+
+test("a room's folder: read only, read and write, and write only", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-work-"));
+  const base = path.basename(dir);
+  const t = await start({ claude: "code", codex: "save" }, { pickFolder: async () => dir });
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const make = async (access) => (await (await t.post("/api/rooms/create", { name: access, folder: picked.path, access })).json()).id;
+    const say = (room, text) => t.post("/api/send", { room, text });
+    const notes = (s) => s.messages.filter((m) => m.from === "system").map((m) => m.text);
+
+    // read only: a file an AI wants to save isn't saved, and the owner is told
+    const look = await make("read");
+    await say(look, "@Codex save it");
+    let s = await t.until((s) => notes(s).some((n) => /wasn't saved/.test(n)), 8000, look);
+    assert.ok(notes(s).some((n) => /can't write in this room's folder/.test(n)));
+    assert.deepEqual(fs.readdirSync(dir), []);
+
+    // read and write: Claude writes there itself, Codex's save blocks are checked and saved, and each is told
+    const both = await make("both");
+    s = await t.state(both);
+    assert.equal(s.rooms.find((r) => r.id === both).access, "both");
+    await say(both, "@Claude @Codex write it");
+    s = await t.until((s) => notes(s).some((n) => /^Codex added/.test(n)) && notes(s).some((n) => /^Claude added/.test(n)), 12000, both);
+    assert.match(s.messages.find((m) => m.from === "claude").text, new RegExp(`folder=[^/]*/${base}`));
+    assert.ok(notes(s).includes(`Claude added claude-was-here.txt in ${base}.`));
+    assert.ok(notes(s).includes(`Codex added notes/plan.md, mine.txt in ${base}.`));
+    assert.ok(notes(s).some((n) => /outside\.txt wasn't saved: it's outside/.test(n)) && notes(s).some((n) => /pre-commit wasn't saved/.test(n)));
+    assert.equal(fs.existsSync(path.join(path.dirname(dir), "outside.txt")), false);
+
+    // write only: they don't work in the folder, and a file that was there stays as it was
+    fs.writeFileSync(path.join(dir, "mine.txt"), "the owner's");
+    assert.equal((await t.post("/api/room-access", { room: both, access: "nonsense" })).status, 400);
+    assert.equal((await t.post("/api/room-access", { room: "general", access: "both" })).status, 400);
+    const add = await make("write");
+    await say(add, "@Claude @Codex add it");
+    s = await t.until((s) => notes(s).some((n) => /^Codex added/.test(n)) && s.messages.some((m) => m.from === "claude"), 12000, add);
+    assert.doesNotMatch(s.messages.find((m) => m.from === "claude").text, new RegExp(base));
+    assert.ok(notes(s).includes(`Codex added notes/plan (2).md, mine (2).txt in ${base}.`));
+    assert.equal(fs.readFileSync(path.join(dir, "mine.txt"), "utf8"), "the owner's");
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("where the AIs can write, they answer one at a time and see each other's answers", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-turns-"));
+  const t = await start({ claude: "slow", codex: "chat" }, { pickFolder: async () => dir });
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const { id } = await (await t.post("/api/rooms/create", { name: "Turns", folder: picked.path, access: "both" })).json();
+    await t.post("/api/send", { room: id, text: "@Claude @Codex go" });
+    let s = await t.until((s) => s.messages.some((m) => m.from === "codex"), 10000, id);
+    assert.match(s.messages.find((m) => m.from === "codex").text, /\[Claude \(AI\)\] Claude heard/);
+    assert.deepEqual(s.activity, {});
+    // (changed later, the next answers follow the new choice)
+    assert.equal((await t.post("/api/room-access", { room: id, access: "read" })).status, 200);
+    s = await t.state(id);
+    assert.equal(s.rooms.find((r) => r.id === id).access, "read");
+    assert.match(s.messages.at(-1).text, /You changed what the AIs can do/);
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

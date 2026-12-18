@@ -1,4 +1,4 @@
-// The 3D viewer: shows an .obj, .stl or .gltf/.glb model from the chat, to turn (drag), zoom (scroll) and move
+// The 3D viewer: shows an .obj, .stl, .ply, .dae, .3mf or .gltf/.glb model from the chat, to turn (drag), zoom (scroll) and move
 // (right-drag). It uses three.js, served by CrossTalk itself (nothing comes from the internet).
 
 import * as THREE from "/vendor/three/build/three.module.js";
@@ -31,7 +31,30 @@ async function load(url, name) {
     const gltf = await new Promise((resolve, reject) => new GLTFLoader().parse(data, "", resolve, reject));
     return gltf.scene;
   }
-  throw new Error("CrossTalk can show .obj, .stl and .gltf models");
+  // (the less common ones are loaded only when they're needed)
+  if (ext === "ply") {
+    const { PLYLoader } = await import("/vendor/three/examples/jsm/loaders/PLYLoader.js");
+    const geometry = new PLYLoader().parse(await res.arrayBuffer());
+    const colored = Boolean(geometry.getAttribute("color"));
+    if (!geometry.index) return new THREE.Points(geometry, new THREE.PointsMaterial({ size: 2, sizeAttenuation: false, ...(colored ? { vertexColors: true } : { color: 0xc9cdd8 }) })); // (a scan made of points)
+    if (!geometry.getAttribute("normal")) geometry.computeVertexNormals();
+    return new THREE.Mesh(geometry, colored ? new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide }) : plain());
+  }
+  if (ext === "dae") {
+    const { ColladaLoader } = await import("/vendor/three/examples/jsm/loaders/ColladaLoader.js");
+    const found = new ColladaLoader().parse(await res.text(), "");
+    if (!found?.scene) throw new Error("there's no model in it");
+    return found.scene;
+  }
+  if (ext === "3mf") {
+    const { ThreeMFLoader } = await import("/vendor/three/examples/jsm/loaders/3MFLoader.js");
+    const model = new ThreeMFLoader().parse(await res.arrayBuffer());
+    model.rotation.x = -Math.PI / 2; // (3MF, made for 3D printing, has Z pointing up)
+    const turned = new THREE.Group();
+    turned.add(model);
+    return turned;
+  }
+  throw new Error("CrossTalk can show .obj, .stl, .ply, .dae, .3mf and .gltf models");
 }
 
 // Shows the model in `host` until the returned function is called (which frees the graphics card's memory).
