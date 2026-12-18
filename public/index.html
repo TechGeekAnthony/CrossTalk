@@ -46,7 +46,7 @@
           </div>
           <button id="feedback" class="delete-room" type="button" title="Share an idea or tell us what went wrong, on GitHub">Feedback</button>
           <button id="room-rules" class="delete-room" type="button" title="Instructions every AI follows in this room">Instructions</button>
-          <button id="project-button" class="delete-room" type="button" title="This room's code (what changed, branches, GitHub) and its memory">Project</button>
+          <button id="project-button" class="delete-room" type="button" title="This room's code (what changed, branches, GitHub), how the AIs work together, and its memory">Project settings</button>
           <button id="pins-button" class="delete-room" type="button" title="Messages you pinned in this room" hidden>Pinned</button>
           <button id="files-button" class="delete-room" type="button">Files</button>
           <button id="export" class="delete-room" type="button" aria-haspopup="menu">Export chat</button>
@@ -105,7 +105,7 @@
       </aside>
       <aside id="project-panel" class="files-panel project-panel" hidden>
         <div class="files-head">
-          <strong>Project</strong>
+          <strong>Project settings</strong>
           <span id="project-status" class="hint"></span>
           <button id="project-refresh" class="unshare" type="button" title="Look again">↻</button>
           <button id="project-close" class="unshare" type="button" title="Close">×</button>
@@ -180,7 +180,7 @@
     <dialog id="room-dialog" class="room-dialog">
       <form id="room-form" method="dialog">
         <h2>New room</h2>
-        <p class="hint">Each room is its own chat. Tie it to a project folder and the AIs work inside that folder, following its CLAUDE.md and AGENTS.md.</p>
+        <p class="hint">Each room is its own chat. Tie it to a project folder and the AIs work inside that folder, following its CLAUDE.md and AGENTS.md. Once you choose one, you can pick what they can do in it.</p>
         <label class="field">Name <input id="room-name-input" maxlength="60" placeholder="Optional: the folder's name if you leave it empty" autocomplete="off" /></label>
         <div class="field">
           Project folder
@@ -194,12 +194,17 @@
           What the AIs can do in this folder
           <div id="access"></div>
         </div>
+        <div class="field">
+          Working together
+          <div id="room-team" class="team-options team-box"></div>
+        </div>
         <div id="history-box" class="field" hidden>
           Carry on a Claude Code conversation from this folder
           <ul id="history" class="history"></ul>
           <p class="hint">Claude continues from a copy of it and remembers everything in it; your original conversation isn't changed. It starts by catching the other AIs up. Loading a long conversation can take a minute or two, and it uses your Claude plan like any long chat.</p>
         </div>
         <p id="room-warning" class="hint warn" hidden></p>
+        <p class="hint">You can change what the AIs can do and how they work together later, with the <strong>Project settings</strong> button at the top of the chat.</p>
         <div id="room-error" class="error" hidden></div>
         <div class="dialog-buttons">
           <button id="room-cancel" type="button" class="plain">Cancel</button>
@@ -232,6 +237,19 @@
               <h3>Who answers messages without an @</h3>
               <p class="hint">A message without an @mention goes to every AI that's ticked here. The others only answer when they're @mentioned, which saves usage. This is for new rooms; to change one room, click an AI on the left while you're in it.</p>
               <div id="default-open" class="checks"></div>
+              <h3>Time limit</h3>
+              <label class="field">Stop an AI if it isn't done after
+                <select id="time-limit">
+                  <option value="10">10 minutes</option>
+                  <option value="20">20 minutes</option>
+                  <option value="30">30 minutes</option>
+                  <option value="40">40 minutes</option>
+                  <option value="50">50 minutes</option>
+                  <option value="60">1 hour</option>
+                  <option value="0">Never</option>
+                </select>
+              </label>
+              <p class="hint">For every room, and for AIs already at work. Longer answers use more of your plan. You can stop an AI yourself at any time with Stop, next to what it's doing above the message box.</p>
             </section>
             <section class="settings-pane" data-pane="rules" role="tabpanel" hidden>
               <h3>Custom instructions</h3>

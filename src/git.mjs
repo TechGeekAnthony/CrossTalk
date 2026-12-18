@@ -1,4 +1,4 @@
-// The Project panel's git: what changed in a project folder (lines added and taken out), its branches, and the GitHub
+// The Project settings panel's git: what changed in a project folder (lines added and taken out), its branches, and the GitHub
 // repository it's linked to. CrossTalk runs the owner's own git, only when the owner opens the panel or clicks one of
 // its buttons; the AIs never do (they stay read-only). Pushing and pulling go through git's own sign-in (Git
 // Credential Manager on Windows), so CrossTalk never sees or keeps a GitHub password or token.

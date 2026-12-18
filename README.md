@@ -79,20 +79,20 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   Claude its `CLAUDE.md`. A project room can also **carry on one of your Claude Code conversations** about that folder:
   Claude continues from a copy (your original isn't changed), remembers everything in it, and starts by catching the
   other AIs up.
-- **Project panel:** the **Project** button shows the project's code the way an editor does: what changed since the
+- **Project settings:** this button at the top of a room shows the project's code the way an editor does: what changed since the
   last commit (with +/− counts, and each file's changes line by line), a commit button (files that look like they
   hold passwords or keys are left out unless you tick them), switching and making branches, and a link to the
   project's GitHub repository with **Push** and **Pull**. Pushing and pulling use git's own GitHub sign-in: CrossTalk
   never sees your GitHub password.
 - **AIs writing code together:** in a project that's a git repository, turn on "Let Claude and Codex write code here"
-  in the Project panel. Each gets its own copy of the project on its own branch (`crosstalk/claude`,
+  in Project settings. Each gets its own copy of the project on its own branch (`crosstalk/claude`,
   `crosstalk/codex`) and can change only that copy, so they never overwrite each other's work or yours. They agree in
-  the chat who does what. After each answer CrossTalk saves what an AI changed as a commit on its branch. In the Project
-  panel you see each AI's changes and decide: **Merge** them into your branch, or **Update** an AI's copy with your
+  the chat who does what. After each answer CrossTalk saves what an AI changed as a commit on its branch. In Project
+  settings you see each AI's changes and decide: **Merge** them into your branch, or **Update** an AI's copy with your
   newest work (that's how one AI gets another's merged work). Nothing reaches your branch without your click. Gemini
   and Grok read and review the work but don't write code yet, as their tools can't be kept to one folder.
-- **Memory:** notes every AI in a room gets with its messages, like "we use tabs, not spaces". Add them in the Project
-  panel (for this room or every room), or an AI saves one when something is worth remembering; you see each one and
+- **Memory:** notes every AI in a room gets with its messages, like "we use tabs, not spaces". Add them in Project
+  settings (for this room or every room), or an AI saves one when something is worth remembering; you see each one and
   can remove it.
 - **Secret files:** Claude can't read `.env` files, keys or `.ssh` here, even inside a shared or project folder.
   Codex, Gemini and Grok can't be limited that way, so the window says so (none of them can change anything unless you let them write in a room's folder). CrossTalk also switches off Codex's browser control,
@@ -101,12 +101,15 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   folder** lets the AIs read it where it is. Claude can only read what you share; Codex, Gemini and Grok can read files on your PC but
   not change them (except in a room's folder, if you let them: see below).
 - **What they're doing:** while an AI works, a line above the message box shows its step (thinking, reading a file,
-  writing its answer) and for how long. Click it for the steps so far. Its private reasoning isn't shown or kept.
-- **Teamwork:** turn it on for a room in **Project**. When you ask for one thing they make together, one AI writes a
-  short plan (who makes what, in which files), the others answer it, and they build once you say go. While some are still
-  at work, the ones that are free get a quick look at what was posted, and everyone gets one more when the last is done:
-  at most two looks each per message from you, and none when nothing is new. On a look they only read and reply. It uses
-  more of your plans, so it's off until you turn it on.
+  writing its answer) and for how long. Click it for the steps so far. Its private reasoning isn't shown or kept. **Stop**
+  next to it stops just that AI. CrossTalk also stops one that isn't done after 20 minutes: pick another limit (10
+  minutes to 1 hour, or never) in Settings → AI models.
+- **Teamwork:** on in every new room, unless you untick it in the New room window; turn it on or off later in
+  **Project settings** → Working together. When you ask for one thing they make together, one AI writes a short plan (who makes what, in which files), the others
+  answer it, and they build once you say go. While some are still at work, the ones that are free get a quick look at
+  what was posted, and everyone gets one more when the last is done: at most two looks each per message from you, and
+  none when nothing is new. On a look they only read and reply. It uses more of your plans. Rooms you already had keep
+  their setting.
 - **Questions with choices:** when an AI needs you to decide, it can give you buttons to click, with a last one for
   writing your own answer. A click sends that choice to the AI that asked; × puts the question away.
 - **Files from the AIs, shown in the chat:** pictures (drawn as SVG), 3D models to turn around (`.obj`, `.stl`, `.ply`,
@@ -114,12 +117,12 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   web pages that run closed off from the internet and your files, tables, Markdown, code and text. Each shows a small
   preview: click it to open the whole file, or download it. Up to 2 MB each from an AI. The same goes for what you
   attach, plus sound and video; the words in your Word, Excel and PowerPoint files are passed on so every AI can read them.
-- **What the AIs can do in a folder:** pick it when you make a room, or later in **Project**: **Read only** (the usual),
+- **What the AIs can do in a folder:** pick it when you make a room, or later in **Project settings**: **Read only** (the usual),
   **Write only** (add files without reading what's there) or **Read and write**, the same for every AI or one for each. Claude and Codex edit files in that
   folder themselves; Gemini and Grok can't be kept to one folder, so they write the file in their answer and CrossTalk
   saves it, only inside that folder. Claude and Codex take turns there, so they don't write over each
   other; the others answer at the same time, and if a file changed meanwhile, theirs is saved next to it under a new
-  name. (Or let Claude and Codex **work at the same time** in **Project**: CrossTalk then saves their files too, so Codex
+  name. (Or let Claude and Codex **work at the same time**, when you make the room or later in **Project settings**: CrossTalk then saves their files too, so Codex
   can't run programs there.) CrossTalk lists what each one changed. It
   can't undo a change, so keep a copy of what matters or use git.
 - **Find a file from the chat:** a file or folder named in the chat is a link when it's in the room's own folders. Click

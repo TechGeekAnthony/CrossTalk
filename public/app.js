@@ -455,6 +455,12 @@ function lasted(ms) {
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${two(s % 60)}s` : `${Math.floor(s / 3600)}h ${two(Math.floor(s / 60) % 60)}m`;
 }
 const openWork = new Set(); // "room|agent" → its steps are showing
+// (said after two minutes with nothing from an AI: it may be busy with something long, or stuck)
+const quietText = (last) => (Date.now() - last > 120_000 ? `nothing new for ${lasted(Date.now() - last)}` : "");
+// (the lines are drawn again several times a second, and a click must land on the button it started on)
+let pressing = false;
+$("typing").addEventListener("pointerdown", () => (pressing = true));
+for (const e of ["pointerup", "pointercancel"]) window.addEventListener(e, () => pressing && setTimeout(() => ((pressing = false), drawWork())));
 let workClock = null;
 const clockFrom = (cls, since) => {
   const t = el("span", cls, lasted(Date.now() - since));
@@ -462,10 +468,12 @@ const clockFrom = (cls, since) => {
   return t;
 };
 function drawWork() {
+  if (pressing) return;
   const box = $("typing");
   const log = $("log");
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
-  const focused = document.activeElement?.dataset?.work;
+  const focused = document.activeElement?.dataset?.work ?? document.activeElement?.dataset?.stop;
+  const onStop = Boolean(document.activeElement?.dataset?.stop);
   const scrolled = Object.fromEntries([...box.querySelectorAll(".work-steps")].map((x) => [x.dataset.steps, x.scrollHeight - x.scrollTop - x.clientHeight < 20 ? null : x.scrollTop]));
   box.replaceChildren();
   const r = room();
@@ -482,9 +490,23 @@ function drawWork() {
       q.title = `${a.name} has ${more} more message${more === 1 ? "" : "s"} to answer after this one`;
       line.append(q);
     }
-    box.append(line);
+    const top = el("div", "work-top");
+    const stop = el("button", "work-stop", "Stop");
+    stop.type = "button";
+    stop.title = `Stop ${a.name} (the others carry on)`;
+    stop.setAttribute("aria-label", `Stop ${a.name}`);
+    stop.dataset.stop = id;
+    stop.onclick = () => {
+      stop.disabled = true;
+      call("/api/agent-stop", { room: r.id, id: a.id }).catch((err) => alert(err.message));
+    };
+    top.append(line, stop);
+    box.append(top);
+    if (onStop && focused === id) stop.focus({ preventScroll: true });
     if (!p) continue;
-    line.append(clockFrom("work-time", p.since), el("span", "work-arrow", openWork.has(id) ? "▾" : "▸"));
+    const quiet = el("span", "work-quiet", quietText(p.last));
+    quiet.dataset.last = p.last;
+    line.append(quiet, clockFrom("work-time", p.since), el("span", "work-arrow", openWork.has(id) ? "▾" : "▸"));
     line.type = "button";
     line.dataset.work = id;
     line.title = openWork.has(id) ? "Hide the steps" : "Show the steps";
@@ -493,7 +515,7 @@ function drawWork() {
       openWork.has(id) ? openWork.delete(id) : openWork.add(id);
       drawWork();
     };
-    if (focused === id) line.focus({ preventScroll: true });
+    if (!onStop && focused === id) line.focus({ preventScroll: true });
     if (!openWork.has(id)) continue;
     const more2 = el("div", "work-steps");
     more2.dataset.steps = id;
@@ -506,13 +528,20 @@ function drawWork() {
       more2.append(row);
     });
     const minutes = Math.round(p.limit / 60000);
-    if (minutes) more2.append(el("div", "work-about", `CrossTalk stops it if it isn't done after ${minutes} minute${minutes === 1 ? "" : "s"}.`));
+    const until = el("div", "work-about", minutes ? `CrossTalk stops it if it isn't done after ${minutes === 60 ? "1 hour" : `${minutes} minutes`}.` : p.limit ? "" : "There's no time limit: it goes on until it's done, or you click Stop.");
+    if (!p.look) {
+      const change = el("button", "work-change", "Change");
+      change.type = "button";
+      change.onclick = () => (openSettings("models"), $("time-limit").scrollIntoView({ block: "center" }), $("time-limit").focus());
+      until.append(" ", change);
+    }
+    more2.append(until);
     box.append(more2);
     more2.scrollTop = scrolled[id] ?? more2.scrollHeight;
   }
   if (atBottom) log.scrollTop = log.scrollHeight; // (the lines take some of the chat's height)
   const ticking = box.querySelector("[data-since]");
-  if (ticking && !workClock) workClock = setInterval(() => document.querySelectorAll("#typing [data-since]").forEach((t) => (t.textContent = lasted(Date.now() - t.dataset.since))), 1000);
+  if (ticking && !workClock) workClock = setInterval(() => document.querySelectorAll("#typing [data-since]").forEach((t) => (t.textContent = lasted(Date.now() - t.dataset.since))) || document.querySelectorAll("#typing [data-last]").forEach((t) => (t.textContent = quietText(Number(t.dataset.last)))), 1000);
   if (!ticking) clearInterval(workClock), (workClock = null);
 }
 
@@ -844,7 +873,7 @@ $("files-button").onclick = () => {
 $("files-close").onclick = () => $("files-button").click();
 for (const id of ["files-search", "files-type", "files-who", "files-scope"]) $(id).addEventListener("input", drawFiles);
 
-// ---------- the Project panel: the room's code (what changed, branches, GitHub), its instructions and memory ----------
+// ---------- the Project settings panel: the room's code (what changed, branches, GitHub), its instructions and memory ----------
 
 let project = null; // what the server said about the room's folder: { folders, folder, info }
 let projectFor = null; // (the room it's about)
@@ -928,7 +957,7 @@ function drawAccess(box) {
     const pick = (now) => {
       saving = saving
         .then(() => call("/api/room-access", { room: r.id, ...now }))
-        .then(() => (note.textContent = accessNote(now)))
+        .then(() => (note.textContent = accessNote({ ...now, sameTime: r.sameTime })))
         .catch((err) => {
           alert(err.message);
           if (room().id === r.id) drawProject();
@@ -939,32 +968,36 @@ function drawAccess(box) {
   box.append(s);
 }
 
-// How the AIs work together in this room: teamwork, and whether Claude and Codex take turns in its folder.
-function drawTeam() {
-  const r = room();
-  const box = $("team-options");
-  const on = document.activeElement?.dataset?.team;
-  const note = document.querySelector("#project-code .access-note");
-  if (note) note.textContent = accessNote(r); // (Codex runs commands only while they take turns)
+// How the AIs work together in a room: teamwork, and whether Claude and Codex take turns in its folder. The same
+// choices are in Project settings and in the New room window. `pick` gets { team } or { sameTime }.
+function drawTeamOptions(box, r, pick) {
+  const on = box.contains(document.activeElement) ? document.activeElement.dataset.team : null;
   box.replaceChildren();
-  const save = (now) => call("/api/room-team", { room: r.id, ...now }).catch((err) => (alert(err.message), drawTeam()));
-  const option = (id, type, checked, label, hint, pick) => {
+  const option = (id, type, checked, label, hint, change) => {
     const row = el("label", "p-toggle");
     const input = el("input");
-    Object.assign(input, { type, checked, name: `team-${type === "radio" ? "turns" : id}` });
+    Object.assign(input, { type, checked, name: `${box.id}-${type === "radio" ? "turns" : id}` });
     input.dataset.team = id;
-    input.onchange = pick;
+    input.onchange = change;
     const words = el("span");
     words.append(label, el("span", "team-what", hint));
     row.append(input, words);
     box.append(row);
     if (on === id) input.focus({ preventScroll: true });
   };
-  option("team", "checkbox", r.team, "Teamwork", "For a job they share, one AI writes a plan and the others answer it before anyone builds; you say go. They also look at each other's messages while they work, at most twice each per message. This uses more of your plans.", (e) => save({ team: e.target.checked }));
-  if (!r.folder || r.coding || !["claude", "codex"].every((id) => accessOf(r, id) === "both")) return;
+  option("team", "checkbox", r.team, "Teamwork", "For a job they share, one AI writes a plan and the others answer it before anyone builds; you say go. They also look at each other's messages while they work, at most twice each per message. This uses more of your plans.", (e) => pick({ team: e.target.checked }));
+  if (!r.folder || r.coding) return;
+  if (!["claude", "codex"].every((id) => accessOf(r, id) === "both"))
+    return void box.append(el("div", "team-title", "When Claude and Codex can both read and write in the folder, you can also pick whether they take turns there or work at the same time."));
   box.append(el("div", "team-title", "When Claude and Codex both change files here"));
-  option("turns", "radio", !r.sameTime, "Take turns", "One waits while the other works. Best for changing files that are already there.", () => save({ sameTime: false }));
-  option("same", "radio", r.sameTime, "Work at the same time", "Nobody waits. CrossTalk saves their files, so Codex can't run programs here, and big files take longer to change. If a file changed meanwhile, theirs is saved next to it.", () => save({ sameTime: true }));
+  option("turns", "radio", !r.sameTime, "Take turns", "One waits while the other works. Best for changing files that are already there.", () => pick({ sameTime: false }));
+  option("same", "radio", r.sameTime, "Work at the same time", "Nobody waits. CrossTalk saves their files, so Codex can't run programs here, and big files take longer to change. If a file changed meanwhile, theirs is saved next to it.", () => pick({ sameTime: true }));
+}
+function drawTeam() {
+  const r = room();
+  const note = document.querySelector("#project-code .access-note");
+  if (note) note.textContent = accessNote(r); // (Codex runs commands only while they take turns)
+  drawTeamOptions($("team-options"), r, (now) => call("/api/room-team", { room: r.id, ...now }).catch((err) => (alert(err.message), drawTeam())));
 }
 
 function drawProject() {
@@ -2555,9 +2588,10 @@ $("call-skip").onclick = () => stopSpeaking();
 // ---------- rooms: making and deleting ----------
 
 const dialog = $("room-dialog");
-let newRoom = { folder: null, session: null, access: "read", accessFor: {}, past: [] };
+const BLANK = { folder: null, session: null, access: "read", accessFor: {}, team: true, sameTime: false, past: [] };
+let newRoom = { ...BLANK };
 
-// What the AIs can do in a room's folder: picked here, and changed later in Project.
+// What the AIs can do in a room's folder: picked here, and changed later in Project settings.
 const ACCESS = [
   ["read", "Read only", "They can look at the files, but change nothing."],
   ["write", "Write only", "They can add new files, without reading what's there."],
@@ -2572,7 +2606,7 @@ const accessOf = (r, id) => r.accessFor?.[id] ?? r.access;
 const accessAgents = () => state.agents.filter((a) => a.status !== "soon");
 // What to know about what's picked: one note when it's the same for every AI, or what goes for each.
 function accessNote(now) {
-  const runs = !room()?.sameTime || now === newRoom;
+  const runs = !now.sameTime;
   if (!Object.keys(now.accessFor ?? {}).length) return runs ? ACCESS_NOTE[now.access] : ACCESS_NOTE[now.access].replace(" Codex can also run commands in it (no internet).", "").replace(", or Codex from changing them (CrossTalk tells you if it does)", "");
   const who = (a) => accessAgents().filter((x) => accessOf(now, x.id) === a);
   const names = (list) => list.map((a) => a.name).join(", ").replace(/, ([^,]+)$/, " and $1");
@@ -2656,20 +2690,24 @@ function accessPicker(name, now, pick) {
   return list;
 }
 
+function drawNewTeam() {
+  $("room-warning").textContent = accessNote(newRoom);
+  drawTeamOptions($("room-team"), newRoom, (now) => (Object.assign(newRoom, now), drawNewTeam()));
+}
 function drawDialog(conversations = null) {
   $("room-folder").textContent = newRoom.folder ?? "None (a plain chat)";
   $("room-folder").title = newRoom.folder ?? "";
   $("room-unpick").hidden = !newRoom.folder;
   $("room-pick").textContent = newRoom.folder ? "Change…" : "Choose…";
   $("room-warning").hidden = !newRoom.folder;
-  $("room-warning").textContent = accessNote(newRoom);
+  drawNewTeam();
   $("access-box").hidden = !newRoom.folder;
   $("access").replaceChildren(
     accessChoice("access", newRoom, (now) => {
       Object.assign(newRoom, now);
       const blind = accessOf(newRoom, "claude") === "write";
       if (blind) newRoom.session = null; // (Claude's earlier conversation read the folder)
-      $("room-warning").textContent = accessNote(newRoom);
+      drawNewTeam();
       $("history-box").hidden = blind || !newRoom.past.length;
       for (const r of document.getElementsByName("history")) r.checked = r.value === (newRoom.session ?? "");
     }),
@@ -2698,7 +2736,7 @@ function drawDialog(conversations = null) {
 }
 
 $("new-room").onclick = () => {
-  newRoom = { folder: null, session: null, access: "read", accessFor: {}, past: [] };
+  newRoom = { ...BLANK };
   $("room-name-input").value = "";
   $("room-error").hidden = true;
   $("history-box").hidden = true;
@@ -2708,7 +2746,7 @@ $("new-room").onclick = () => {
 };
 $("room-cancel").onclick = () => dialog.close();
 $("room-unpick").onclick = () => {
-  newRoom = { folder: null, session: null, access: "read", accessFor: {}, past: [] };
+  newRoom = { ...BLANK, team: newRoom.team };
   $("history-box").hidden = true;
   drawDialog();
 };
@@ -2717,7 +2755,7 @@ $("room-pick").onclick = async () => {
   try {
     const r = await call("/api/pick-folder", {});
     if (r.cancelled) return;
-    newRoom = { folder: r.path, session: null, access: newRoom.access, accessFor: newRoom.accessFor, past: [] };
+    newRoom = { ...newRoom, folder: r.path, session: null, past: [] };
     $("history-box").hidden = true;
     drawDialog();
     const { conversations } = await call("/api/claude-history", { folder: r.path });
@@ -2731,7 +2769,7 @@ $("room-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("room-create").disabled = true;
   try {
-    const { id } = await call("/api/rooms/create", { name: $("room-name-input").value, folder: newRoom.folder, claudeSession: newRoom.session, access: newRoom.access, accessFor: newRoom.accessFor });
+    const { id } = await call("/api/rooms/create", { name: $("room-name-input").value, folder: newRoom.folder, claudeSession: newRoom.session, access: newRoom.access, accessFor: newRoom.accessFor, team: newRoom.team, sameTime: newRoom.sameTime });
     dialog.close();
     openRoom(id);
   } catch (err) {
@@ -2918,6 +2956,7 @@ $("alerts-on").onchange = (e) => {
   if (e.target.checked) askToNotify();
   settings({ alerts: { on: e.target.checked } }).catch((err) => alert(err.message));
 };
+$("time-limit").onchange = (e) => settings({ timeLimit: Number(e.target.value) }).catch((err) => alert(err.message));
 $("alerts-at").onchange = (e) => settings({ alerts: { at: Number(e.target.value) } }).catch((err) => alert(err.message));
 
 // (the parts of Settings that follow the live state: drawn whenever it changes while Settings is open)
@@ -2928,6 +2967,7 @@ function drawSettingsLive() {
   else drawSpeechStatus();
   drawLimits();
   $("notify-on").checked = state.settings.notify;
+  $("time-limit").value = String(state.settings.timeLimit);
   $("notify-allow-row").hidden = window.Notification?.permission !== "default";
   $("alerts-on").checked = state.settings.alerts.on;
   $("alerts-at").value = String(state.settings.alerts.at);

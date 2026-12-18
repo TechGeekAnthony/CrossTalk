@@ -1,6 +1,6 @@
 // Memory: short notes every AI gets, so what was decided once doesn't need saying again in each new conversation (or
 // after a compact). Notes for every room are kept in ~/.crosstalk/memory.json; a room's own notes are kept with its chat.
-// The owner adds and removes them in the Project panel, and an AI saves one when the owner asks it to remember
+// The owner adds and removes them in the Project settings panel, and an AI saves one when the owner asks it to remember
 // something, with a block in its answer:
 //
 //   ```memory

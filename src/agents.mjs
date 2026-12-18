@@ -565,8 +565,9 @@ export async function isSignedIn(agent) {
   }
 }
 
-// Wake one AI: send it the prompt, wait for its answer. Resolves to { text, session }.
-export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs = 5 * 60_000, onKill, onSteps, pictures = [], readable = [], writable = null, guard = false, model = null, effort = null, context = null } = {}) {
+// Wake one AI: send it the prompt, wait for its answer. Resolves to { text, session }. (`timeoutMs`: when to stop it, or
+// a function that says so, as the owner can change it meanwhile; 0 is never. `onSign`: it printed something.)
+export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs = 5 * 60_000, onKill, onSteps, onSign, pictures = [], readable = [], writable = null, guard = false, model = null, effort = null, context = null } = {}) {
   const isNew = !session;
   if (isNew && agent.adapter.newSession) session = agent.adapter.newSession();
   const outFile = path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}.txt`);
@@ -605,15 +606,22 @@ export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs 
       const lines = (part + d).split("\n");
       part = lines.pop();
       lines.forEach(take);
+      onSign?.();
     });
     child.stderr.on("data", (d) => {
       if (err.length < 100_000) err += d;
     });
     onKill?.(() => killTree(child));
-    const timer = setTimeout(() => {
+    const began = Date.now();
+    let timer = null;
+    const watch = () => {
+      const max = typeof timeoutMs === "function" ? timeoutMs() : timeoutMs;
+      const left = max ? began + max - Date.now() : Infinity;
+      if (left > 0) return void (timer = setTimeout(watch, Math.min(left, 2000)));
       killTree(child);
-      reject(new Error(`no answer after ${Math.round(timeoutMs / 60000)} minutes, so CrossTalk stopped it.`));
-    }, timeoutMs);
+      reject(Object.assign(new Error(`no answer after ${Math.round(max / 60000)} minutes, so CrossTalk stopped it.`), { late: true }));
+    };
+    watch();
     child.on("error", (e) => {
       clearTimeout(timer);
       if (promptFile) fs.rmSync(promptFile, { force: true });

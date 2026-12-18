@@ -155,7 +155,7 @@ const VERSION = JSON.parse(fs.readFileSync(path.join(PUBLIC, "..", "package.json
 const tokensText = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M` : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n));
 const sizeText = (n) => (n < 1024 ? `${n} bytes` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
-export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, contextSize = 30, lookDelay = 3000, connector = realConnector, pickFolder = realPickFolder, showInFolder = realShowInFolder, voice: givenVoice, speech: givenSpeech, updates = null, desktop = null, version = VERSION, limitsReader = readLimits }) {
+export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextSize = 30, lookDelay = 3000, connector = realConnector, pickFolder = realPickFolder, showInFolder = realShowInFolder, voice: givenVoice, speech: givenSpeech, updates = null, desktop = null, version = VERSION, limitsReader = readLimits }) {
   const rooms = loadRooms(home);
   const roomById = (id) => rooms.find((r) => r.id === id);
   // A room's working folder for the AIs: its project folder, or an empty folder of its own.
@@ -194,6 +194,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   const key = (room, id) => `${room.id}|${id}`;
   const secret = randomBytes(24).toString("hex");
   const clients = new Set();
+  const limitNow = () => settings.timeLimit * minute; // (how long an answer may take, picked in Settings; 0: as long as it needs)
   const stoppers = new Map(); // "room|agent" → stop the AI that's thinking
   const queues = new Map(); // "room|agent" → its turns, one at a time
   const setup = {}; // id → { step } while connecting, { error } if connecting failed
@@ -275,7 +276,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   const progressOf = (k) => {
     const w = working.get(k);
     if (!w) return null;
-    return { since: w.since, limit: w.limit, about: w.about, look: w.look, steps: w.steps.slice(-40), earlier: Math.max(0, w.steps.length - 40) };
+    return { since: w.since, limit: w.limit, about: w.about, look: w.look, last: w.last, steps: w.steps.slice(-40), earlier: Math.max(0, w.steps.length - 40) };
   };
   function tellSteps(k) {
     const w = working.get(k);
@@ -427,15 +428,36 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     if (byAI) rounds.get(room.id)?.asked.add(id);
     busy.set(k, (busy.get(k) ?? 0) + 1);
     if (look) looking.set(k, look);
+    const job = look ?? { off: false }; // (off: it was stopped, so it isn't started, or what went wrong isn't said)
+    jobs.set(k, [...(jobs.get(k) ?? []), job]);
     const next = (queues.get(k) ?? Promise.resolve())
-      .then(() => track(room, turn(room, id, hop, extra, open, look)))
+      .then(() => track(room, turn(room, id, hop, extra, open, look, job)))
       .catch(() => {})
       .finally(() => {
         busy.set(k, Math.max(0, (busy.get(k) ?? 0) - 1));
         if (look && looking.get(k) === look) looking.delete(k);
+        jobs.set(k, (jobs.get(k) ?? []).filter((j) => j !== job));
         lookSoon(room);
       });
     queues.set(k, next);
+  }
+
+  // Stop: the owner stops what one AI is doing now. Messages it still has to answer aren't dropped, and the others
+  // carry on. (One waiting for its turn in the folder keeps its place there, so the ones after it still wait.)
+  const jobs = new Map(); // "room|agent" → its answers waiting or running, the one it's on first
+  function stopOne(room, id) {
+    const k = key(room, id);
+    const job = (jobs.get(k) ?? []).find((j) => !j.off);
+    const now = activity.get(k);
+    if (!job || (now !== "thinking" && now !== "waiting")) return false;
+    const look = looking.get(k) === job;
+    job.off = true;
+    if (now === "thinking") stoppers.get(k)?.();
+    else activity.delete(k);
+    rounds.get(room.id)?.asked.delete(id); // (no quick looks for it either, until the owner's next message)
+    if (look) broadcast();
+    else post(room, "system", `You stopped ${byId(id).name}.`);
+    return true;
   }
 
   // Quick looks (part of a room's teamwork switch): the AIs the owner's message went to see what the others posted while
@@ -513,8 +535,8 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     settled.then(() => folderSaves.get(at) === settled && folderSaves.delete(at));
     return job;
   }
-  async function turn(room, id, hop, extra = "", open = false, look = null) {
-    if (look || !room.folder || room.coding || !byId(id) || !folderFor(room, byId(id)).writable) return answer(room, id, hop, extra, open, look);
+  async function turn(room, id, hop, extra = "", open = false, look = null, job = {}) {
+    if (look || !room.folder || room.coding || !byId(id) || !folderFor(room, byId(id)).writable) return answer(room, id, hop, extra, open, look, job);
     const k = key(room, id);
     const at = folderKey(room.folder);
     const before = folderTurns.get(at);
@@ -523,20 +545,20 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     folderTurns.set(at, mine);
     try {
       if (before) {
-        if (ready(byId(id)) && !spent.has(id) && !paused) activity.set(k, "waiting"), broadcast();
+        if (ready(byId(id)) && !spent.has(id) && !paused && !job.off) activity.set(k, "waiting"), broadcast();
         await before;
         activity.delete(k);
       }
-      return await answer(room, id, hop, extra, open);
+      return await answer(room, id, hop, extra, open, null, job);
     } finally {
       done();
       if (folderTurns.get(at) === mine) folderTurns.delete(at), savedThere.delete(at);
       if (before) broadcast();
     }
   }
-  async function answer(room, id, hop, extra = "", open = false, look = null) {
+  async function answer(room, id, hop, extra = "", open = false, look = null, job = {}) {
     const agent = byId(id);
-    if (look?.off || paused || !agent || !rooms.includes(room)) return;
+    if (job.off || paused || !agent || !rooms.includes(room)) return;
     const k = key(room, id);
     if (spent.has(id)) return look ? undefined : owe(k, { hop, extra, open }); // (its plan ran out while this waited)
     if (!agent.adapter) return post(room, "system", `${agent.name} can't join CrossTalk yet. It's coming in a later version.`);
@@ -590,15 +612,15 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       const moved = (started || Boolean(s.fork)) && path.resolve(s.cwd ?? workDir(room, id)) !== path.resolve(cwd);
       const again = started && !moved;
       const codeNow = code.text ? digest(code.text) : "";
-      if (look?.off || (look && !again) || paused || room.muted.includes(id) || !rooms.includes(room)) {
+      if (job.off || (look && !again) || paused || room.muted.includes(id) || !rooms.includes(room)) {
         activity.delete(k);
         return broadcast();
       }
       const intro = moved && started ? "You're carrying on in a new conversation in this room (your working folder changed), so here are the recent messages again.\n\n" : "";
-      const limit = look ? Math.min(timeoutMs, 3 * 60_000) : code.writable || folder ? Math.max(timeoutMs, 20 * 60_000) : s.fork ? Math.max(timeoutMs, 10 * 60_000) : timeoutMs; // (a long earlier conversation takes a while to load; writing code, or whole files, takes longer)
+      const limit = look ? 3 * minute : limitNow();
       const about = fresh.filter((m) => m.from !== "system").at(-1);
       const aboutText = about && ((about.text || (about.attachments ?? []).map((a) => a.name).join(", ")).replace(/\s+/g, " ").trim());
-      const w = { room: room.id, agent: id, since: Date.now(), limit, about: about ? { from: about.from, text: aboutText.length > 80 ? `${aboutText.slice(0, 79)}…` : aboutText } : null, look: Boolean(look), steps: [{ do: "start", what: "", at: Date.now() }], timer: null, told: 0 };
+      const w = { room: room.id, agent: id, since: Date.now(), limit, about: about ? { from: about.from, text: aboutText.length > 80 ? `${aboutText.slice(0, 79)}…` : aboutText } : null, look: Boolean(look), last: Date.now(), steps: [{ do: "start", what: "", at: Date.now() }], timer: null, told: 0 };
       working.set(k, w);
       tellSteps(k);
       const run = runAgent(agent, prompt(room, agent, moved ? room.messages.slice(Math.max(0, upTo - contextSize), upTo).filter((m) => m.from !== id) : fresh, !again, intro + extra + switched + (look ? "" : again && (s.coding ?? "") !== codeNow ? (code.text ? `${code.text}\n\n` : "What you may do here changed: you can read files, but not change them.\n\n") : !again && code.text ? `${code.text}\n\n` : ""), s.summary, rules, again && (s.rules ?? "") !== rulesNow, mem, again && (s.memory ?? "") !== memNow), {
@@ -606,7 +628,11 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         cwd,
         session: again ? s.session : moved ? null : s.session,
         fork: Boolean(s.fork) && !moved,
-        timeoutMs: limit,
+        timeoutMs: () => w.limit,
+        onSign: () => {
+          w.last = Date.now();
+          if (w.last - w.told > 20_000) tellSteps(k); // (thinking with nothing new to show: the window hears it's alive)
+        },
         onSteps: (steps) => {
           w.steps = steps;
           tellSteps(k);
@@ -632,14 +658,16 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       record(room, id, out.usage);
       checkLimits(id, { thread: id === "codex" ? out.session : null });
       activity.delete(k);
+      // (stopped just as it finished: its answer isn't posted and its files aren't saved, as if it had stopped in time)
+      const off = () => paused || job.off;
       // (what it changed in its copy, saved as a commit on its branch; the owner is told after its answer)
       const { text: said, files: blocks } = extractFiles(out.text.trim());
       const toSave = blocks.filter((f) => f.save);
       const files = blocks.filter((f) => !f.save);
-      const kept = folder && toSave.length && !paused ? await saveThere(toSave, folder, mayReplace) : { saved: [], problems: [], aside: [] };
+      const kept = folder && toSave.length && !off() ? await saveThere(toSave, folder, mayReplace) : { saved: [], problems: [], aside: [] };
       for (const f of kept.aside) kept.problems.push(`${f.rel} changed while ${agent.name} was answering, so its version was saved as ${f.as}.`);
-      if (toSave.length && look && !paused) kept.problems.push(`${toSave.map((f) => f.name.slice(0, 120)).join(", ")} wasn't saved: ${agent.name} was only having a quick look. Ask it to add that if you want it.`);
-      else if (toSave.length && !folder && !paused) kept.problems.push(`${toSave.map((f) => f.name.slice(0, 120)).join(", ")} wasn't saved: ${agent.name} can't write in this room's folder. You can let it in Project.`);
+      if (toSave.length && look && !off()) kept.problems.push(`${toSave.map((f) => f.name.slice(0, 120)).join(", ")} wasn't saved: ${agent.name} was only having a quick look. Ask it to add that if you want it.`);
+      else if (toSave.length && !folder && !off()) kept.problems.push(`${toSave.map((f) => f.name.slice(0, 120)).join(", ")} wasn't saved: ${agent.name} can't write in this room's folder. You can let it in Project settings.`);
       if (kept.saved.length) {
         room.made = [...new Set([...room.made, ...kept.saved.filter((f) => !f.replaced).map((f) => f.rel)])].slice(-2000);
         save(room);
@@ -650,7 +678,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         for (const p of kept.problems) post(room, "system", `From ${agent.name}: ${p}`);
         return told || kept.problems.length > 0;
       };
-      if (paused) return tellWork() || broadcast();
+      if (off()) return tellWork() || broadcast();
       const { text: rest, notes } = extractMemory(said);
       const { text, ask } = extractAsk(rest); // (a question with choices: buttons under its answer)
       // (notes it saved: this room's memory, which every AI here gets from their next message)
@@ -660,7 +688,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         room.sessions[id].memory = digest(memoryText(memory, room.memory));
         save(room);
       }
-      const remembered = () => saved.length && post(room, "system", `${agent.name} saved to this room's memory: ${saved.map((n) => `"${n.text}"`).join(", ")}. See it (or remove it) in Project.`);
+      const remembered = () => saved.length && post(room, "system", `${agent.name} saved to this room's memory: ${saved.map((n) => `"${n.text}"`).join(", ")}. See it (or remove it) in Project settings.`);
       if (open && !ask && !files.length && !toSave.length && (!text || PASS.test(text))) return [remembered(), tellWork()].some(Boolean) || broadcast(); // (nothing to add: stays quiet)
       const made = files.length ? await saveOutputs(files, filesDir) : { attachments: [], problems: [] };
       if (!text && !ask && !made.attachments.length) return [remembered(), tellWork(), ...made.problems.map((p) => post(room, "system", `From ${agent.name}: ${p}`))].some(Boolean) || post(room, "system", `${agent.name} answered with an empty message.`);
@@ -675,7 +703,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       }
       for (const c of called) wake(room, c, reply.hop, { byAI: true });
     } catch (err) {
-      if (look?.off || paused || room.muted.includes(id) || !rooms.includes(room)) {
+      if (job.off || paused || room.muted.includes(id) || !rooms.includes(room)) {
         activity.delete(k);
         return broadcast();
       }
@@ -693,7 +721,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       }
       // (a look that didn't work out: nobody asked for it, and it reads those messages with the next one)
       if (look) return activity.delete(k), broadcast();
-      post(room, "system", `${agent.name} couldn't answer: ${err.message}`);
+      post(room, "system", `${agent.name} couldn't answer: ${err.message}${err.late ? " You can change the time limit in Settings." : ""}`);
     } finally {
       stoppers.delete(k);
     }
@@ -820,7 +848,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       const base = (await repoInfo(room.folder)).branch;
       const done = base ? await branchWork(await codeRoot(room), base, w.branch).catch(() => null) : null;
       const sum = done?.files.length ? ` In all, its branch changes ${done.files.length} file${done.files.length === 1 ? "" : "s"} (+${done.add} −${done.del}) compared with ${base}.` : "";
-      return `${agent.name} saved its work on ${w.branch}.${sum} Look at it and merge it (or not) in Project.`;
+      return `${agent.name} saved its work on ${w.branch}.${sum} Look at it and merge it (or not) in Project settings.`;
     } catch (err) {
       return `Couldn't save ${agent.name}'s work as a commit: ${err.message}`;
     }
@@ -861,7 +889,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         cwd: s.cwd && fs.existsSync(s.cwd) ? s.cwd : workDir(room, id),
         session: s.session,
         fork: Boolean(s.fork),
-        timeoutMs,
+        timeoutMs: 5 * minute,
         readable: [filesDir, ...(room.folder && accessOf(room, id) !== "write" ? [room.folder] : []), ...room.shared.filter((p) => p !== room.folder || accessOf(room, id) !== "write")].filter((p) => fs.existsSync(p)),
         onKill: (stop) => stoppers.set(k, stop),
       });
@@ -1113,7 +1141,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     ].flatMap(([a, what]) => (who(a).length ? [`${names(who(a))} ${what}.`] : []));
     const writers = who("both").length + who("write").length;
     const editors = who("both").filter((id) => byId(id).codes);
-    return `${said.join(" ")}${editors.length > 1 ? ` ${names(editors)} ${sameTime ? SAME_TIME : TURNS}.` : ""}${writers ? " CrossTalk says which files were changed." : ""} You can change this in Project.`;
+    return `${said.join(" ")}${editors.length > 1 ? ` ${names(editors)} ${sameTime ? SAME_TIME : TURNS}.` : ""}${writers ? " CrossTalk says which files were changed." : ""} You can change this in Project settings.`;
   };
   // What the owner picked, from the window: { access, accessFor }, or why not.
   function pickedAccess(body, folder) {
@@ -1130,22 +1158,23 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
   const SAME_TIME = "work at the same time, and CrossTalk saves their files so they don't write over each other";
   const sameText = (access, sameTime) =>
     access === "both"
-      ? `The AIs here can read, add and change files in that folder, and nowhere else. Claude and Codex ${sameTime ? SAME_TIME : TURNS}. CrossTalk says which files each one changed. You can change this in Project.`
+      ? `The AIs here can read, add and change files in that folder, and nowhere else. Claude and Codex ${sameTime ? SAME_TIME : TURNS}. CrossTalk says which files each one changed. You can change this in Project settings.`
       : access === "write"
-        ? "The AIs here can add files to that folder, without reading what's in it. You can change this in Project."
-        : "The AIs here work inside that folder: they can read it, not change it. You can change this in Project.";
+        ? "The AIs here can add files to that folder, without reading what's in it. You can change this in Project settings."
+        : "The AIs here work inside that folder: they can read it, not change it. You can change this in Project settings.";
 
-  function createRoom({ name, folder, claudeFrom, access = "read", accessFor = {} }) {
-    const room = { id: randomBytes(6).toString("hex"), name, folder: folder ?? null, createdAt: Date.now(), claudeFrom: claudeFrom ?? null, messages: [], sessions: {}, shared: [], choices: structuredClone(defaults), usage: {}, muted: [], quiet: [...settings.quiet], instructions: "", memory: [], coding: false, access, accessFor, made: [], pins: [], team: false, sameTime: false, worktrees: {} };
+  function createRoom({ name, folder, claudeFrom, access = "read", accessFor = {}, team = true, sameTime = false }) {
+    const room = { id: randomBytes(6).toString("hex"), name, folder: folder ?? null, createdAt: Date.now(), claudeFrom: claudeFrom ?? null, messages: [], sessions: {}, shared: [], choices: structuredClone(defaults), usage: {}, muted: [], quiet: [...settings.quiet], instructions: "", memory: [], coding: false, access, accessFor, made: [], pins: [], team, sameTime, worktrees: {} };
     if (claudeFrom) room.sessions.claude = { session: claudeFrom.id, fork: true };
+    const teamNote = !team ? "" : " Teamwork is on: for a job they share, the AIs plan together before anyone builds. You can turn it off in Project settings.";
     rooms.push(room);
     saveRoomList(home, rooms);
     post(
       room,
       "system",
-      folder
+      (folder
         ? `Project room for ${folder}. ${accessText(room)}${claudeFrom ? ` Claude is carrying on your Claude Code conversation "${claudeFrom.title}".` : ""}`
-        : "New room. Write to everyone, or @mention an AI to talk to just that one. Share a folder or attach files with +.",
+        : "New room. Write to everyone, or @mention an AI to talk to just that one. Share a folder or attach files with +.") + teamNote,
     );
     // Claude, carrying on an earlier conversation, starts by catching the others up.
     if (claudeFrom) {
@@ -1175,6 +1204,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
       busy.clear();
       rounds.clear();
       looking.clear();
+      jobs.clear();
       for (const t of lookTimers.values()) clearTimeout(t);
       lookTimers.clear();
       for (const [k, v] of activity) if (v === "thinking" || v === "waiting") activity.delete(k);
@@ -1182,7 +1212,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
     broadcast();
   }
 
-  // ---------- the Project panel: the room's code (git) ----------
+  // ---------- the Project settings panel: the room's code (git) ----------
   //
   // It works on the room's project folder or one of the folders shared in it, nothing else. Reading what changed
   // happens when the owner looks; committing, switching branches, linking GitHub, pushing and pulling only when they
@@ -1233,7 +1263,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
             room,
             "system",
             on
-              ? `Writing code is on here. ${writers().map((a) => a.name).join(" and ")} each get their own copy of the project, on their own branch, the next time they answer, and can edit only that copy. Nothing reaches your branch until you merge it in Project. ${agents.filter((a) => !a.codes && a.adapter).map((a) => a.name).join(" and ")} can read their work and review it.`
+              ? `Writing code is on here. ${writers().map((a) => a.name).join(" and ")} each get their own copy of the project, on their own branch, the next time they answer, and can edit only that copy. Nothing reaches your branch until you merge it in Project settings. ${agents.filter((a) => !a.codes && a.adapter).map((a) => a.name).join(" and ")} can read their work and review it.`
               : "Writing code is off here. The AIs can read again, but not change files. Their branches stay, with all their work.",
           );
         }
@@ -1493,7 +1523,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         uploads.set(fid, meta);
         return reply(res, 200, meta, "application/json");
       }
-      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/speech-setup", "/api/speak", "/api/rooms/create", "/api/rooms/delete", "/api/room-access", "/api/room-team", "/api/find-files", "/api/show-file", "/api/claude-history", "/api/updates", "/api/export", "/api/models", "/api/agent-choice", "/api/compact", "/api/room-agent", "/api/agent-retry", "/api/pin", "/api/answer", "/api/show-window", "/api/room-instructions", "/api/settings", "/api/limits", "/api/search", "/api/backup", "/api/restore", "/api/delete-old", "/api/desktop", "/api/quit", "/api/memory", "/api/project", "/api/project/diff", "/api/project/branches", "/api/project/switch", "/api/project/commit", "/api/project/link", "/api/project/push", "/api/project/pull", "/api/project/coding", "/api/project/ai-diff", "/api/project/merge", "/api/project/update", "/api/project/remove-copy"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/speech-setup", "/api/speak", "/api/rooms/create", "/api/rooms/delete", "/api/room-access", "/api/room-team", "/api/agent-stop", "/api/find-files", "/api/show-file", "/api/claude-history", "/api/updates", "/api/export", "/api/models", "/api/agent-choice", "/api/compact", "/api/room-agent", "/api/agent-retry", "/api/pin", "/api/answer", "/api/show-window", "/api/room-instructions", "/api/settings", "/api/limits", "/api/search", "/api/backup", "/api/restore", "/api/delete-old", "/api/desktop", "/api/quit", "/api/memory", "/api/project", "/api/project/diff", "/api/project/branches", "/api/project/switch", "/api/project/commit", "/api/project/link", "/api/project/push", "/api/project/pull", "/api/project/coding", "/api/project/ai-diff", "/api/project/merge", "/api/project/update", "/api/project/remove-copy"].includes(url.pathname)) {
         if (!okPage(req)) return reply(res, 403, "Only the CrossTalk window on this PC can do that. Reload it and try again.");
         let body;
         try {
@@ -1512,6 +1542,8 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
         if (url.pathname === "/api/settings") {
           settings = applySettings(settings, body, agents.map((a) => a.id));
           saveSettings(home, settings);
+          // (AIs already at work get the new limit too, unless they'd be stopped on the spot)
+          for (const w of working.values()) if (body.timeLimit !== undefined && !w.look && (!limitNow() || w.since + limitNow() > Date.now())) w.limit = limitNow();
           if (body.keepDays !== undefined) tidy();
           broadcast();
           return reply(res, 200, { ok: true }, "application/json");
@@ -1600,6 +1632,11 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
           }
           broadcast();
           return reply(res, 200, { ok: true }, "application/json");
+        }
+        if (url.pathname === "/api/agent-stop") {
+          const agent = byId(String(body.id ?? ""));
+          if (!room || !agent) return reply(res, 400, "That room or AI isn't there anymore.");
+          return reply(res, 200, { ok: true, stopped: stopOne(room, agent.id) }, "application/json");
         }
         if (url.pathname === "/api/agent-retry") {
           const agent = byId(String(body.id ?? ""));
@@ -1747,7 +1784,9 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
             if (!claudeFrom) return reply(res, 400, "CrossTalk can't find that Claude conversation anymore.");
             claudeFrom = { id: claudeFrom.id, title: claudeFrom.title };
           }
-          const made = createRoom({ name: name || (folder ? path.basename(folder) : "New room"), folder, claudeFrom, ...can });
+          // (taking turns or not is only a choice while Claude and Codex can both change the folder's files)
+          const sameTime = body.sameTime === true && Boolean(folder) && agents.filter((a) => a.codes).every((a) => accessOf(can, a.id) === "both");
+          const made = createRoom({ name: name || (folder ? path.basename(folder) : "New room"), folder, claudeFrom, ...can, team: body.team !== false, sameTime });
           return reply(res, 200, { ok: true, id: made.id }, "application/json");
         }
         if (url.pathname === "/api/room-access") {
@@ -1760,7 +1799,7 @@ export function createApp({ home, agents, maxHops = 3, timeoutMs = 5 * 60_000, c
           save(room);
           if (agents.map((a) => accessOf(room, a.id)).join() === was) broadcast();
           else {
-            post(room, "system", `You changed what the AIs can do in ${room.folder}. ${accessText(room)}`.replace(" You can change this in Project.", ""));
+            post(room, "system", `You changed what the AIs can do in ${room.folder}. ${accessText(room)}`.replace(" You can change this in Project settings.", ""));
           }
           return reply(res, 200, { ok: true }, "application/json");
         }

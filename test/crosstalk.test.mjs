@@ -1133,6 +1133,7 @@ test("writing code: each AI edits only its own copy on its own branch; the owner
   try {
     const picked = await (await t.post("/api/pick-folder", {})).json();
     const { id } = await (await t.post("/api/rooms/create", { name: "Build", folder: picked.path })).json();
+    await t.post("/api/room-team", { room: id, team: false }); // (no quick looks: each answer here is counted)
     const p = async (route, body = {}) => {
       const res = await t.post(`/api/project${route}`, { room: id, ...body });
       return res.ok ? res.json() : { status: res.status, error: await res.text() };
@@ -1856,17 +1857,35 @@ test("a file that changed while an AI was answering isn't written over", async (
   }
 });
 
-test("an AI that writes whole files for a room's folder gets longer, and pausing clears who's waiting", async () => {
+test("the time limit is the owner's choice, also for an AI already at work, and pausing clears who's waiting", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-longer-"));
-  const t = await start({ claude: "long", codex: "chat", gemini: "slowsave" }, { pickFolder: async () => dir, timeoutMs: 700 });
+  // (a minute here is 35 ms, so the usual 20 are 700 ms, and Gemini needs 1200)
+  const t = await start({ claude: "long", codex: "chat", gemini: "slowsave" }, { pickFolder: async () => dir, minute: 35 });
   try {
     const picked = await (await t.post("/api/pick-folder", {})).json();
-    const make = async (access) => (await (await t.post("/api/rooms/create", { name: access, folder: picked.path, access })).json()).id;
-    const [read, both] = [await make("read"), await make("both")];
-    await Promise.all([read, both].map((room) => t.post("/api/send", { room, text: "@Gemini go" })));
-    await t.until((s) => s.messages.some((m) => m.from === "gemini"), 8000, both);
-    const s = await t.until((s) => s.messages.some((m) => /couldn't answer: no answer after/.test(m.text)), 8000, read);
+    const both = (await (await t.post("/api/rooms/create", { name: "both", folder: picked.path, access: "both" })).json()).id;
+    const limit = async () => (await t.state()).settings.timeLimit;
+    assert.equal(await limit(), 20);
+    await t.post("/api/send", { room: both, text: "@Gemini go" });
+    let s = await t.until((s) => s.messages.some((m) => /Gemini couldn't answer: no answer after .* You can change the time limit in Settings\./.test(m.text)), 8000, both);
     assert.ok(!s.messages.some((m) => m.from === "gemini"));
+    // (only the choices there are)
+    for (const bad of [15, -1, "30", null, 1e9]) await t.post("/api/settings", { timeLimit: bad });
+    assert.equal(await limit(), 20);
+    for (const ok of [10, 20, 30, 40, 50, 60, 0]) {
+      await t.post("/api/settings", { timeLimit: ok });
+      assert.equal(await limit(), ok);
+    }
+    assert.equal(JSON.parse(fs.readFileSync(path.join(t.home, "settings.json"), "utf8")).timeLimit, 0);
+    // (changed to never while it works, so it gets to finish; a limit it's already past doesn't stop it on the spot)
+    await t.post("/api/settings", { timeLimit: 20 });
+    await t.post("/api/send", { room: both, text: "@Gemini go" });
+    await t.until((s) => s.rooms.find((r) => r.id === both).progress?.gemini?.limit === 700, 5000, both);
+    await t.post("/api/settings", { timeLimit: 0 });
+    await new Promise((r) => setTimeout(r, 500));
+    await t.post("/api/settings", { timeLimit: 10 });
+    s = await t.until((s) => s.messages.some((m) => m.from === "gemini"), 8000, both);
+    await t.post("/api/settings", { timeLimit: 0 });
     await t.post("/api/send", { room: both, text: "@Claude @Codex go" });
     await t.until((s) => s.activity.codex === "waiting", 5000, both);
     await t.post("/api/pause", { paused: true });
@@ -2109,7 +2128,8 @@ test("teamwork: an AI that's free looks while another works, changes nothing the
     await t.post("/api/room-team", { room: id, team: true, sameTime: true });
     await t.post("/api/send", { room: id, text: "build it" });
     // Claude is free and looks at Gemini's message while Codex is still at work
-    const s = await t.until((s) => s.rooms.find((r) => r.id === id).progress?.claude?.look === true, 6000, id);
+    // (its line shows a moment before the stand-in has written down what it was asked)
+    const s = await t.until((s) => s.rooms.find((r) => r.id === id).progress?.claude?.look === true && toldTo(dir, "claude").some((x) => x.kind === "look"), 6000, id);
     assert.equal(s.activity.codex, "thinking");
     assert.ok(!s.messages.some((m) => m.from === "codex"));
     assert.equal(toldTo(dir, "claude").find((x) => x.kind === "look").w, "-");
@@ -2123,7 +2143,7 @@ test("teamwork: an AI that's free looks while another works, changes nothing the
     assert.deepEqual(fs.readdirSync(folder), []);
   } finally {
     await t.stop();
-    for (const d of [dir, folder]) fs.rmSync(d, { recursive: true, force: true });
+    for (const d of [dir, folder]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -2212,4 +2232,105 @@ test("a quick look: Gemini and Grok think as little as they can, whatever the ow
   assert.equal((await runChoice({ id: "gemini" }, choice, [{ ...gemini[0], efforts: ["medium", "high"] }], true)).model, "g-medium");
   assert.equal((await runChoice({ id: "grok" }, { model: "k", effort: "high" }, grok, true)).effort, "low");
   assert.equal((await runChoice({ id: "claude" }, { model: "opus", effort: "high" }, null, true)).effort, "high");
+});
+
+test("Stop: one AI stops, its next message and the others carry on, and one waiting for its turn can be stopped too", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-stop-"));
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-stopdir-"));
+  const agents = teamAgents(dir, { claude: { else: ["from Claude", 1500] }, codex: { else: ["from Codex", 300] }, gemini: { else: ["from Gemini", 900] } });
+  const t = await start("echo", { agents, pickFolder: async () => folder });
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const { id } = await (await t.post("/api/rooms/create", { name: "Stop", folder: picked.path, access: "both" })).json();
+    const stop = async (who) => (await (await t.post("/api/agent-stop", { room: id, id: who })).json()).stopped;
+    const from = (s, who) => s.messages.filter((m) => m.from === who).length;
+    assert.equal(await stop("claude"), false); // (nothing to stop)
+    await t.post("/api/send", { room: id, text: "go" });
+    await t.until((s) => s.activity.claude === "thinking" && s.activity.codex === "waiting" && toldTo(dir, "claude").length === 1, 5000, id);
+    assert.equal(await stop("codex"), true);
+    let s = await t.state(id);
+    assert.deepEqual([s.activity.codex, s.messages.at(-1).text], [undefined, "You stopped Codex."]);
+    await t.post("/api/send", { room: id, text: "@Claude one more" });
+    assert.equal(await stop("claude"), true);
+    // (Gemini's answer still comes, and so does Claude's to the second message, once)
+    s = await t.until((s) => from(s, "claude") === 1 && from(s, "gemini") === 1 && !Object.keys(s.activity).length, 8000, id);
+    assert.equal(toldTo(dir, "claude").length, 2);
+    assert.equal(fs.readFileSync(path.join(dir, "claude.done"), "utf8").trim(), "else"); // (the first one really stopped)
+    assert.deepEqual([from(s, "codex"), toldTo(dir, "codex").length], [0, 0]);
+    assert.ok(!s.messages.some((m) => /couldn't answer/.test(m.text)));
+    // (and Codex answers again when it's asked)
+    await t.post("/api/send", { room: id, text: "@Codex now you" });
+    await t.until((s) => from(s, "codex") === 1 && !Object.keys(s.activity).length, 5000, id);
+    assert.equal((await t.post("/api/agent-stop", { room: id, id: "nobody" })).status, 400);
+  } finally {
+    await t.stop();
+    for (const d of [dir, folder]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("Stop: an AI that finishes just as it's stopped doesn't answer or save files anyway", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-late-"));
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-latedir-"));
+  // (stopping a program takes Windows a moment, and this one is done 40 ms after it starts)
+  const agents = teamAgents(dir, { gemini: { else: ["```save:late.txt\nhello\n```\ntoo late", 40] } });
+  const t = await start("echo", { agents, pickFolder: async () => folder });
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const { id } = await (await t.post("/api/rooms/create", { name: "Late", folder: picked.path, access: "both" })).json();
+    for (let i = 1; i <= 8; i++) {
+      const before = (await t.state(id)).messages.length;
+      await t.post("/api/send", { room: id, text: "@Gemini go" });
+      while (toldTo(dir, "gemini").length < i) await quietFor(2);
+      await quietFor(i * 4);
+      const { stopped } = await (await t.post("/api/agent-stop", { room: id, id: "gemini" })).json();
+      await t.until((s) => !Object.keys(s.activity).length, 5000, id);
+      await quietFor(60);
+      const now = (await t.state(id)).messages.slice(before);
+      if (stopped) {
+        assert.deepEqual(now.map((m) => m.text), ["@Gemini go", "You stopped Gemini."], `round ${i}`);
+        assert.ok(!fs.existsSync(path.join(folder, "late.txt")), `round ${i}`);
+      }
+      fs.rmSync(path.join(folder, "late.txt"), { force: true });
+    }
+  } finally {
+    await t.stop();
+    for (const d of [dir, folder]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("teamwork is on in new rooms, with or without a folder, and stays off where the owner turned it off", async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-teamon-"));
+  let t = await start("echo", { pickFolder: async () => folder, keepHome: true });
+  const { home } = t;
+  const team = async (id) => (await t.state()).rooms.find((r) => r.id === id).team;
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const make = async (body) => (await (await t.post("/api/rooms/create", body)).json()).id;
+    const [plain, project] = [await make({ name: "Plain" }), await make({ name: "Project", folder: picked.path, access: "both" })];
+    for (const id of [plain, project]) {
+      assert.equal(await team(id), true);
+      assert.match((await t.state(id)).messages[0].text, /Teamwork is on: .* You can turn it off in Project settings\.$/);
+    }
+    assert.equal(await team("general"), false); // (a room from before keeps what it had)
+    await t.post("/api/room-team", { room: plain, team: false });
+    // (picked in the New room window: off, and working at the same time, which needs both to read and write)
+    const off = await make({ name: "Off", team: false });
+    assert.equal(await team(off), false);
+    assert.doesNotMatch((await t.state(off)).messages[0].text, /Teamwork/);
+    const same = async (body) => {
+      const id = await make({ name: "Same", sameTime: true, ...body });
+      return { on: (await t.state()).rooms.find((r) => r.id === id).sameTime, said: (await t.state(id)).messages[0].text };
+    };
+    const both = await same({ folder: picked.path, access: "both" });
+    assert.equal(both.on, true);
+    assert.match(both.said, /Claude and Codex work at the same time/);
+    assert.equal((await same({ folder: picked.path, accessFor: { claude: "both", codex: "both" } })).on, true);
+    for (const body of [{}, { folder: picked.path, access: "read" }, { folder: picked.path, accessFor: { claude: "both", codex: "read" } }, { folder: picked.path, access: "both", sameTime: "yes" }]) assert.equal((await same(body)).on, false);
+    await t.stop();
+    t = await start("echo", { home });
+    assert.deepEqual([await team(plain), await team(project)], [false, true]);
+  } finally {
+    await t.stop();
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
 });

@@ -10,6 +10,7 @@ export const DEFAULTS = {
   quiet: [], // AIs that answer only when @mentioned, in new rooms (each room keeps its own list)
   instructions: { all: "" }, // the owner's instructions for every AI, and for each one ("claude": "...")
   keepDays: 0, // delete messages older than this many days (0: keep everything)
+  timeLimit: 20, // stop an AI that isn't done after this many minutes (0: never)
   notify: true, // a Windows notification when an AI answers while the owner isn't looking
   // quick prompts: type / in the message box to put one in
   prompts: [
@@ -19,6 +20,7 @@ export const DEFAULTS = {
     { name: "summary", text: "Summarize where we are: what's decided, what's done, and what's still open." },
   ],
 };
+export const TIME_LIMITS = [10, 20, 30, 40, 50, 60, 0];
 export const MAX_PROMPTS = 50;
 // (a name is one word, as it's typed after the /)
 const cleanPrompts = (list) =>
@@ -38,6 +40,7 @@ export function loadSettings(home) {
     quiet: Array.isArray(saved.quiet) ? saved.quiet.filter((x) => typeof x === "string") : [],
     instructions: { ...DEFAULTS.instructions, ...(saved.instructions && typeof saved.instructions === "object" ? saved.instructions : {}) },
     keepDays: Number.isInteger(saved.keepDays) && saved.keepDays >= 0 ? saved.keepDays : 0,
+    timeLimit: TIME_LIMITS.includes(saved.timeLimit) ? saved.timeLimit : DEFAULTS.timeLimit,
     notify: saved.notify !== false,
     prompts: Array.isArray(saved.prompts) ? cleanPrompts(saved.prompts) : structuredClone(DEFAULTS.prompts),
   };
@@ -71,6 +74,7 @@ export function applySettings(settings, change, agentIds) {
       out.instructions[who] = String(text ?? "").replace(/\r\n/g, "\n").slice(0, 4000);
     }
   }
+  if (TIME_LIMITS.includes(change.timeLimit)) out.timeLimit = change.timeLimit;
   if (typeof change.notify === "boolean") out.notify = change.notify;
   if (Array.isArray(change.prompts)) out.prompts = cleanPrompts(change.prompts);
   if (change.keepDays !== undefined) {

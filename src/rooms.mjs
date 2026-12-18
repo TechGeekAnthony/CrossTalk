@@ -61,7 +61,8 @@ export function loadRooms(home) {
       accessFor: cleanAccessFor(data.accessFor), // (agent id → its own, when the owner picked one for each AI)
       made: Array.isArray(data.made) ? data.made.filter((x) => typeof x === "string") : [],
       // (teamwork: plan shared jobs first, and quick looks at each other's messages; and Claude and Codex working in the
-      // folder at the same time instead of taking turns; both off unless the owner turns them on, see app.mjs)
+      // folder at the same time instead of taking turns. New rooms start with teamwork on; rooms from before that keep
+      // what they had; see app.mjs)
       team: data.team === true,
       sameTime: data.sameTime === true,
       // (the messages the owner pinned: their ids, in the order they were pinned)

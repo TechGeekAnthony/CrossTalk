@@ -2,7 +2,7 @@
 // Codex: see agents.mjs) gets its own copy of the project, a git worktree in CrossTalk's own folder
 // (~/.crosstalk/rooms/<room>/code/<ai>), on its own branch (crosstalk/<ai>), started from the owner's branch. It edits
 // there and only there, so the AIs never overwrite each other's work or the owner's. After each answer CrossTalk saves
-// what it changed as a commit on its branch. The owner looks at each branch in the Project panel and decides: merge it
+// what it changed as a commit on its branch. The owner looks at each branch in the Project settings panel and decides: merge it
 // into their own branch, or bring their branch's newest work into the AI's copy (how one AI gets another's merged
 // work). Nothing reaches the owner's branch, or another AI's copy, without the owner's click.
 
