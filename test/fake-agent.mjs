@@ -12,6 +12,8 @@
 //   chat      answers with the whole chat it was given
 //   docs      answers with one of each kind of document, as file blocks
 //   save      answers with files for the room's folder, as save blocks
+//   ask       answers with a question and choices, and then with what it was told
+//   slowsave  like save, but takes a moment; slowcode like code, but takes a moment after writing its file
 //   may       answers with what it was told it may do in the room's folder, and the folder it runs in
 //   where     answers with the folder it was started in
 //   (echo also adds [catch-up] or [rules] when CrossTalk asked for a catch-up or passed on a project's CLAUDE.md, and
@@ -51,6 +53,7 @@ if (mode === "spent") {
 }
 const other = name === "Claude" ? "Codex" : "Claude";
 if (mode === "slow") await new Promise((r) => setTimeout(r, 400));
+if (mode === "slowsave") await new Promise((r) => setTimeout(r, 1200));
 if (mode === "long") await new Promise((r) => setTimeout(r, 4000));
 const flags = `${prompt.includes("short catch-up") ? " [catch-up]" : ""}${prompt.includes("its CLAUDE.md") ? " [rules]" : ""}${prompt.includes("the summary you wrote") ? " [summary]" : ""}${prompt.match(/switched you to ([^.]*?) for this room/) ? ` [switched to ${prompt.match(/switched you to ([^.]*?) for this room/)[1]}]` : ""}`;
 // (draw: answers with a drawing, a 3D model and a file, as file blocks, plus one block that's broken)
@@ -82,9 +85,10 @@ const remember = lastLine.match(/remember (.+)$/i)?.[1];
 const memory = remember ? `Noted.\n\`\`\`memory\n- ${remember}\n\`\`\`` : `memory: ${memo ? `${prompt.includes("memory changed") ? "changed: " : ""}${memo[1].split("\n").join(" | ")}` : prompt.includes("memory notes were removed") ? "removed" : "none"}`;
 // (code: writes <name>-was-here.txt in the folder it was started in, as an AI writing code would)
 let coded = "";
-if (mode === "code" && !prompt.startsWith("CrossTalk is compacting")) {
+if ((mode === "code" || mode === "slowcode") && !prompt.startsWith("CrossTalk is compacting")) {
   fs.writeFileSync(`${name.toLowerCase()}-was-here.txt`, `${name} was here\n`);
   coded = `I added a file. folder=${process.cwd().split(/[\\/]/).slice(-2).join("/")}${prompt.includes("your own copy of the project at") ? " [coding]" : ""}${prompt.includes("Writing code is off") ? " [off]" : ""}`;
 }
-const text = mode === "chat" ? chat.replaceAll("@", "") : mode === "code" && coded ? coded : mode === "memory" ? memory : mode === "rules" ? `rules: ${rules}` : prompt.startsWith("CrossTalk is compacting") ? `Summary from ${name}: we said hello.` : mode === "model" ? `model=${passedModel} effort=${passedEffort}` : mode === "roster" ? roster.replaceAll("@", "") : mode === "quiet" && toAll && name === "Codex" ? "PASS." : mode === "draw" ? DRAWING : mode === "docs" ? DOCS : mode === "save" ? SAVES : mode === "may" ? `may: ${prompt.match(/the owner lets you ([a-z, ]+)/i)?.[1] ?? "not told"} cwd=${process.cwd().split(/[\\/]/).at(-1)}` : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
+if (mode === "slowcode") await new Promise((r) => setTimeout(r, 1500));
+const text = mode === "chat" ? chat.replaceAll("@", "") : (mode === "code" || mode === "slowcode") && coded ? coded : mode === "memory" ? memory : mode === "rules" ? `rules: ${rules}` : prompt.startsWith("CrossTalk is compacting") ? `Summary from ${name}: we said hello.` : mode === "model" ? `model=${passedModel} effort=${passedEffort}` : mode === "roster" ? roster.replaceAll("@", "") : mode === "quiet" && toAll && name === "Codex" ? "PASS." : mode === "draw" ? DRAWING : mode === "docs" ? DOCS : mode === "save" || mode === "slowsave" ? SAVES : mode === "ask" ? (/^ ?\(replying to this message from you/.test(prompt.split("--- End ---")[0].split("[Owner]").at(-1)) ? `got: ${prompt.split("--- Chat ---")[1].split("--- End ---")[0].trim().replaceAll("@", "").replaceAll("\n", " | ")}` : "I looked at both.\n```ask\nWhich database should we use?\n- SQLite\n- Postgres, on a server\n- Other\n```") : mode === "may" ? `may: ${prompt.match(/the owner lets you ([a-z, ]+)/i)?.[1] ?? "not told"} cwd=${process.cwd().split(/[\\/]/).at(-1)}` : mode === "where" ? `cwd: ${process.cwd()}` : mode === "pingpong" ? `@${other} your turn` : mode === "nudge" ? `Go ahead, @${other}.` : `${name} heard: ${mode === "slow" ? lastLine.replaceAll("@", "") : lastLine}${flags}`;
 process.stdout.write(JSON.stringify({ type: "result", is_error: false, result: text, session_id: how === "fork" ? `${session}-copy` : session, usage: { input_tokens: Math.ceil(prompt.length / 4), output_tokens: 7 }, modelUsage: { fake: { inputTokens: Math.ceil(prompt.length / 4), contextWindow: 200000 } } }) + "\n");

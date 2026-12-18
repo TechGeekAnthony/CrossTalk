@@ -183,6 +183,53 @@ function quoteView(q) {
   return b;
 }
 
+// An AI's question with choices: a button for each, one for writing your own answer, and × to put it away. Once it's
+// answered, the buttons stay to show what was picked.
+let answering = null; // (the question being answered now, so a second click doesn't send twice)
+function askView(m) {
+  const { options, question, answer } = m.ask;
+  const box = el("div", `ask${answer === undefined ? "" : " done"}`);
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", question);
+  const here = room().id;
+  const send = async (body) => {
+    if (answering === m.id) return;
+    answering = m.id;
+    for (const b of box.querySelectorAll("button")) b.disabled = true;
+    try {
+      await call("/api/answer", { room: here, id: m.id, ...body });
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      answering = null;
+      drawMessages();
+    }
+  };
+  options.forEach((label, i) => {
+    const b = el("button", `${i === 0 ? "first" : ""}${answer === i ? " picked" : ""}`.trim(), `${answer === i ? "✓ " : ""}${label}`);
+    b.type = "button";
+    b.disabled = answer !== undefined || answering === m.id;
+    b.onclick = () => send({ option: i });
+    box.append(b);
+  });
+  const own = el("button", `own${answer === "own" ? " picked" : ""}`, answer === "own" ? "✓ You wrote your own answer" : "Write my own…");
+  own.type = "button";
+  own.disabled = answer !== undefined || answering === m.id;
+  own.onclick = () => answerOwn(m);
+  if (answer === undefined || answer === "own") box.append(own);
+  if (answer === undefined) {
+    const x = el("button", "close", "×");
+    x.type = "button";
+    x.title = "Put this question away without answering";
+    x.setAttribute("aria-label", x.title);
+    x.onclick = () => send({ close: true });
+    box.append(x);
+  }
+  return box;
+}
+// (what's read aloud: the choices too, while there's still one to pick)
+const toSay = (m) => (m.ask && m.ask.answer === undefined ? `${m.text}\n\nYour choices: ${m.ask.options.map((o) => o.replace(/[.!?]+$/, "")).join(". ")}. Or say your own answer.` : m.text);
+
 // The buttons on a message (they show when the mouse is on it): Reply, Ask for a review, Pin.
 function messageActions(m) {
   const box = el("span", "actions");
@@ -236,7 +283,7 @@ function drawMessages() {
       const say = el("button", `speak${speaking === m.id ? " on" : ""}`, speaking === m.id ? "■" : "🔊");
       say.type = "button";
       say.title = speaking === m.id ? "Stop reading" : "Read this aloud";
-      say.onclick = () => (speaking === m.id ? stopSpeaking() : speak([{ id: m.id, text: m.text, from: m.from }]));
+      say.onclick = () => (speaking === m.id ? stopSpeaking() : speak([{ id: m.id, text: toSay(m), from: m.from }]));
       meta.append(say);
     }
     meta.append(messageActions(m));
@@ -244,6 +291,7 @@ function drawMessages() {
     if (m.replyTo) body.append(quoteView(m.replyTo));
     if (m.text) body.append(richText(m.text));
     if (m.attachments?.length) body.append(attachmentsView(m.attachments));
+    if (m.ask && m.ask.answer !== "closed") body.append(askView(m));
     row.dataset.id = m.id;
     row.append(avatar(a.name, a.color), body);
     log.append(row);
@@ -261,6 +309,7 @@ const STATUS = {
   ready: "Ready",
   out: "Out of usage",
   thinking: "Thinking…",
+  waiting: "Waiting for its turn",
   compacting: "Compacting…",
   error: "Had a problem",
   missing: "Not connected",
@@ -387,7 +436,10 @@ function drawAgents() {
     chips.append(c);
   }
   const thinking = state.agents.filter((a) => statusHere(a) === "thinking").map((a) => a.name);
-  $("typing").textContent = thinking.length ? `${thinking.join(" and ")} ${thinking.length > 1 ? "are" : "is"} thinking…` : "";
+  // (Claude and Codex take turns in a folder they edit: the one waiting isn't thinking yet)
+  const waiting = state.agents.filter((a) => statusHere(a) === "waiting").map((a) => a.name);
+  const are = (names) => `${names.join(", ").replace(/, ([^,]+)$/, " and $1")} ${names.length > 1 ? "are" : "is"}`;
+  $("typing").textContent = [thinking.length && `${are(thinking)} thinking…`, waiting.length && `${are(waiting)} waiting for ${waiting.length > 1 ? "their" : "its"} turn`].filter(Boolean).join("  ·  ");
   const sharedList = $("shared");
   sharedList.replaceChildren();
   const shared = room().shared;
@@ -1356,7 +1408,7 @@ function openSettings(tab) {
 $("auto-update").onchange = (e) => updates({ action: "auto", on: e.target.checked });
 $("check-now").onclick = () => updates({ action: state.updates?.status === "ready" ? "install" : "check" });
 $("update-restart").onclick = () => {
-  const answering = state.rooms.some((r) => Object.values(r.activity ?? {}).some((s) => s === "thinking" || s === "compacting"));
+  const answering = state.rooms.some((r) => Object.values(r.activity ?? {}).some((s) => ["thinking", "waiting", "compacting"].includes(s)));
   if (answering && !confirm("An AI is answering right now.\n\nUpdating closes CrossTalk, which stops it. Update anyway?")) return;
   updates({ action: "install" });
 };
@@ -1443,10 +1495,22 @@ function replyTo(m) {
   keepDraft();
   text.focus();
 }
+// Writing your own answer to an AI's question: the message box, with the question above it.
+function answerOwn(m) {
+  clearAt();
+  reply = { id: m.id, from: m.from, text: oneLine(m.ask.question).slice(0, 300), part: "", answers: true };
+  if (!text.value.trim()) {
+    mention(nameOf(m.from));
+    reply.at = text.value;
+  }
+  drawReply();
+  keepDraft();
+  text.focus();
+}
 function drawReply() {
   $("reply-bar").hidden = !reply;
   if (!reply) return;
-  $("reply-who").textContent = `Replying to ${reply.from === "owner" ? "your message" : nameOf(reply.from)}`;
+  $("reply-who").textContent = reply.answers ? `Your answer to ${nameOf(reply.from)}` : `Replying to ${reply.from === "owner" ? "your message" : nameOf(reply.from)}`;
   $("reply-text").textContent = reply.text;
 }
 // (the @mention a reply put in the box goes when the reply does, unless something was written after it)
@@ -1814,7 +1878,7 @@ $("composer").addEventListener("submit", async (e) => {
   const sent = [...pending];
   if (state.settings.notify) askToNotify();
   try {
-    await call("/api/send", { room: from, text: value, attachments: sent.map((p) => (p.kind === "folder" ? { kind: "folder", path: p.path } : { id: p.id })), ...(reply ? { replyTo: { id: reply.id, part: reply.part } } : {}) });
+    await call("/api/send", { room: from, text: value, attachments: sent.map((p) => (p.kind === "folder" ? { kind: "folder", path: p.path } : { id: p.id })), ...(reply ? { replyTo: { id: reply.id, part: reply.part, answers: reply.answers } } : {}) });
     for (const p of sent) {
       if (p.preview) URL.revokeObjectURL(p.preview);
       dropPending(p);
@@ -2246,7 +2310,7 @@ function listenAgain(h) {
   h.listener.reset();
   h.step = "listening";
 }
-const aiBusy = () => Boolean(speaking || speakQueue.length || Object.values(room().activity).includes("thinking"));
+const aiBusy = () => Boolean(speaking || speakQueue.length || Object.values(room().activity).some((s) => s === "thinking" || s === "waiting"));
 // (called whenever something changes: whose turn is it?)
 function callStep() {
   const h = hands;
@@ -2594,7 +2658,7 @@ function notifyNew() {
       const a = agentById(m.from);
       if (!a) continue;
       try {
-        const n = new Notification(`${a.name} answered in ${r.name}`, { body: oneLine(m.text).slice(0, 180) || "Shared a file.", icon: "/icon.png", tag: `answer|${r.id}|${a.id}`, renotify: true });
+        const n = new Notification(m.ask ? `${a.name} has a question in ${r.name}` : `${a.name} answered in ${r.name}`, { body: oneLine(m.ask?.question ?? m.text).slice(0, 180) || "Shared a file.", icon: "/icon.png", tag: `answer|${r.id}|${a.id}`, renotify: true });
         n.onclick = () => {
           n.close();
           window.focus();
@@ -2996,7 +3060,7 @@ function readNew() {
   heard[r.id] = last;
   if (!speakAuto() && hands?.room !== r.id) return; // (hands-free reads the answers in its room either way)
   const answers = fresh.filter((m) => m.from !== "owner" && m.from !== "system" && m.text);
-  if (answers.length) speak(answers.map((m) => ({ id: m.id, text: m.text, from: m.from, who: agentById(m.from)?.name })), true);
+  if (answers.length) speak(answers.map((m) => ({ id: m.id, text: toSay(m), from: m.from, who: agentById(m.from)?.name })), true);
 }
 // (the voices to pick from: the natural ones, then Windows' own)
 function voiceOptions() {

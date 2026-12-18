@@ -77,11 +77,22 @@ export function placeFor(folder, name) {
   return { file, rel: parts.join("/"), exists: Boolean(now) };
 }
 
-// Saves what an AI put in ```save: blocks. `mayReplace(rel)` says whether a file that's there already can be written
-// over; if not, it's saved next to it as "name (2).ext". Returns { saved: [{ rel, replaced }], problems }.
+// Was this file made or changed after `at`? (An AI that answers while others work may have read it before that.)
+export function changedSince(file, at) {
+  const s = fs.statSync(file, { throwIfNoEntry: false });
+  return Boolean(s) && Math.floor(Math.max(s.mtimeMs, s.birthtimeMs)) > at;
+}
+
+// Saves what an AI put in ```save: blocks. `mayReplace(rel, file)` says whether a file that's there already can be
+// written over: true, false, or "changed" when someone else changed it while this AI was answering. If not, it's saved
+// next to it as "name (2).ext", so nobody's work is lost. Returns { saved: [{ rel, replaced }], problems, aside }:
+// aside are the ones saved next to a file that changed, { rel, as }.
 export async function saveInFolder(files, folder, mayReplace = () => true) {
   const saved = [];
   const problems = [];
+  const aside = [];
+  // (a file it saved itself, earlier in this same answer, is its own to replace)
+  const may = (to) => saved.some((x) => x.rel === to.rel) || mayReplace(to.rel, to.file);
   for (const f of files) {
     try {
       let to = placeFor(folder, f.name);
@@ -89,7 +100,9 @@ export async function saveInFolder(files, folder, mayReplace = () => true) {
       const named = (base) => placeFor(folder, path.posix.join(path.posix.dirname(to.rel), base));
       if (made.name !== path.basename(to.rel)) to = named(made.name); // (report.doc is made as report.docx)
       const end = path.extname(made.name);
-      for (let n = 2; to.exists && !mayReplace(to.rel); n++) to = named(`${path.basename(made.name, end)} (${n})${end}`);
+      const wanted = to.rel;
+      const changed = to.exists && may(to) === "changed";
+      for (let n = 2; to.exists && (changed || may(to) !== true); n++) to = named(`${path.basename(made.name, end)} (${n})${end}`);
       fs.mkdirSync(path.dirname(to.file), { recursive: true });
       // (written next to it first, so a file is never left half-written)
       const tmp = `${to.file}.${process.pid}.crosstalk`;
@@ -100,12 +113,14 @@ export async function saveInFolder(files, folder, mayReplace = () => true) {
         fs.rmSync(tmp, { force: true });
       }
       saved.push({ rel: to.rel, replaced: to.exists });
+      if (changed) aside.push({ rel: wanted, as: to.rel });
     } catch (err) {
       problems.push(`${String(f.name).slice(0, 120)} wasn't saved: ${err.code === "EPERM" || err.code === "EBUSY" || err.code === "EACCES" ? "another program has it open, or it's read-only" : String(err.message).split("\n")[0]}.`);
     }
   }
-  return { saved, problems };
+  return { saved, problems, aside };
 }
+export const signature = (s) => `${s.size}|${s.mtimeMs}`;
 
 // What's in the folder now: a Map of each file → its size and time, to see what an AI changed. (null: too many files
 // to look through each time)
@@ -119,10 +134,10 @@ export async function lookThrough(folder, limit = 20_000) {
     for (const d of list) {
       const at = rel ? `${rel}/${d.name}` : d.name;
       if (d.isDirectory()) SKIP.has(d.name) || dirs.push(at);
-      else if (d.isFile()) {
+      else if (d.isFile() && !d.name.endsWith(".crosstalk")) {
         if (files.size >= limit) return null;
         const s = await fs.promises.stat(path.join(folder, at)).catch(() => null);
-        if (s) files.set(at, `${s.size}|${s.mtimeMs}`);
+        if (s) files.set(at, signature(s));
       }
     }
   }

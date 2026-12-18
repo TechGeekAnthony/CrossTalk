@@ -8,6 +8,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { choicesText } from "./ask.mjs";
 
 const PICTURE_TYPES = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
 const MAX_INLINE_PICTURE = 4 * 1024 * 1024; // (bigger pictures are listed by name in the web page, not put inside it)
@@ -43,6 +44,7 @@ export function toMarkdown(room, agents, { version } = {}) {
     lines.push(``, `**${speaker(m, agents)}** · ${when(m.at)}`, ``);
     if (m.replyTo) lines.push(`> Replying to ${speaker(m.replyTo, agents)}: ${m.replyTo.text.replace(/\s+/g, " ").slice(0, 200)}`, ``);
     if (m.text) lines.push(m.text);
+    if (m.ask) lines.push(``, choicesText(m.ask));
     for (const a of m.attachments ?? []) lines.push(`- (${attachmentLine(a)})`);
   }
   lines.push(``, `---`, ``, `End of the chat (${room.messages.length} messages).`, ``);
@@ -84,7 +86,7 @@ export function toHtml(room, agents, { version, filesDir } = {}) {
     .map((m) =>
       m.from === "system"
         ? `<div class="system">${escapeHtml(m.text)}</div>`
-        : `<div class="msg${m.from === "owner" ? " owner" : ""}"><div class="who" style="color:${color(m)}">${escapeHtml(speaker(m, agents))} <span>${escapeHtml(when(m.at))}</span></div>${m.replyTo ? `<div class="quote">${escapeHtml(speaker(m.replyTo, agents))}: ${escapeHtml(m.replyTo.text.replace(/\s+/g, " ").slice(0, 200))}</div>` : ""}${body(m.text)}${(m.attachments ?? [])
+        : `<div class="msg${m.from === "owner" ? " owner" : ""}"><div class="who" style="color:${color(m)}">${escapeHtml(speaker(m, agents))} <span>${escapeHtml(when(m.at))}</span></div>${m.replyTo ? `<div class="quote">${escapeHtml(speaker(m.replyTo, agents))}: ${escapeHtml(m.replyTo.text.replace(/\s+/g, " ").slice(0, 200))}</div>` : ""}${body(m.text)}${m.ask ? `<p>${escapeHtml(choicesText(m.ask))}</p>` : ""}${(m.attachments ?? [])
             .map((a) => (a.kind === "picture" ? picture(a) : `<div class="file">${escapeHtml(attachmentLine(a))}</div>`))
             .join("")}</div>`,
     )

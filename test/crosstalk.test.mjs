@@ -21,6 +21,7 @@ import { callNames, createListener, saysGoodbye } from "../public/listen.js";
 import { githubUrl, remoteInfo } from "../src/git.mjs";
 import { execFileSync } from "node:child_process";
 import { accessOf, changeNote, cleanAccessFor, guarded, placeFor, saveInFolder, whyNotWritable } from "../src/access.mjs";
+import { choicesText, extractAsk } from "../src/ask.mjs";
 import { extractFiles, makeFile } from "../src/outputs.mjs";
 import { officeText } from "../src/office.mjs";
 import { parseMarkdown, parseSheets, plainText } from "../public/markdown.js";
@@ -58,9 +59,9 @@ test("Claude's answer: an error it reports is shown as it is", () => {
 // ---------- the whole chat, with stand-in AIs ----------
 
 function fakeAgents(mode) {
-  // (the stand-ins are Claude and Codex; Gemini and Grok aren't set up in these tests)
+  // (the stand-ins are Claude and Codex; Gemini and Grok are set up only in the tests that give them a mode)
   return AGENTS.map((a) =>
-    a.adapter && ["claude", "codex"].includes(a.id)
+    a.adapter && (["claude", "codex"].includes(a.id) || mode?.[a.id])
       ? {
           ...a,
           exe: process.execPath,
@@ -1622,7 +1623,7 @@ test("a room's folder: read only, read and write, and write only", async () => {
   }
 });
 
-test("where the AIs can write, they answer one at a time and see each other's answers", async () => {
+test("where they can write, Claude and Codex take turns and see each other's answers", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-turns-"));
   const t = await start({ claude: "slow", codex: "chat" }, { pickFolder: async () => dir });
   try {
@@ -1726,5 +1727,162 @@ test("each AI is told what it may do, works where it should, and one that only r
   } finally {
     await t.stop();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------- an AI's question, with choices ----------
+
+test("a question block becomes buttons, or stays as text when it can't", () => {
+  const { text, ask } = extractAsk("Both work.\r\n```ask\r\n**Which** one?\r\n1. `SQLite`\r\n- Postgres,\r\n  on a server\r\n- sqlite\r\n- Other (please say)\r\n```\r\nThanks!");
+  assert.equal(text, "Both work.\n\nThanks!");
+  assert.deepEqual(ask, { question: "Which one?", options: ["SQLite", "Postgres, on a server"] });
+  // (never closed: to the end)
+  assert.deepEqual(extractAsk("```ask\nGo?\n- Yes\n- No").ask, { question: "Go?", options: ["Yes", "No"] });
+  // (what a button says is what it sends: no hidden or reversing characters)
+  assert.deepEqual(extractAsk("```ask\nGo?\n- Ye\u202es\u200b\u0007 now\n- No\n```").ask.options, ["Ye s now", "No"]);
+  // (no choices, no question, too many or too long: plain text, nothing lost)
+  for (const bad of ["How are you?", "- Yes\n- No", `Q?\n${Array.from({ length: 7 }, (_, i) => `- o${i}`).join("\n")}`, `Q?\n- ${"x".repeat(121)}\n- b`]) assert.deepEqual(extractAsk(`Hi\n\`\`\`ask\n${bad}\n\`\`\``), { text: `Hi\n\n${bad}`, ask: null }, bad);
+  assert.deepEqual(extractAsk("no ```ask here"), { text: "no ```ask here", ask: null });
+  assert.equal(choicesText({ options: ["A", "B"], answer: 1 }), '(Choices: 1. A  2. B; the owner picked "B")');
+});
+
+test("answering an AI's question: a click, your own words, or putting it away", async () => {
+  const t = await start({ claude: "ask", codex: "chat" });
+  try {
+    const post = async (body) => (await t.post("/api/answer", { room: "general", ...body })).status;
+    const asked = async (n) => (await t.until((s) => s.messages.filter((m) => m.ask).length >= n)).messages.filter((m) => m.ask)[n - 1];
+    await t.send("@Claude which one?");
+    let q = await asked(1);
+    assert.equal(q.text, "I looked at both.\n\nWhich database should we use?");
+    assert.deepEqual(q.ask, { question: "Which database should we use?", options: ["SQLite", "Postgres, on a server"] });
+    // (only a real choice, of a message that asked)
+    for (const bad of [{ id: q.id }, { id: q.id, option: 2 }, { id: q.id, option: -1 }, { id: q.id, option: "0" }, { id: "nope", option: 0 }]) assert.equal(await post(bad), 400, JSON.stringify(bad));
+    assert.equal((await fetch(`http://127.0.0.1:${t.port}/api/answer`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ room: "general", id: q.id, option: 0 }) })).status, 403);
+
+    // a click goes to the AI that asked, about its question; a second one isn't sent
+    assert.deepEqual((await Promise.all([post({ id: q.id, option: 1 }), post({ id: q.id, option: 0 })])).sort(), [200, 400]);
+    let s = await t.until((s) => s.messages.some((m) => /^got:/.test(m.text)));
+    const mine = s.messages.filter((m) => m.from === "owner");
+    assert.equal(mine.length, 2);
+    q = s.messages.find((m) => m.id === q.id);
+    assert.equal(mine[1].text, `@Claude ${q.ask.options[q.ask.answer]}`);
+    assert.deepEqual(mine[1].replyTo, { id: q.id, from: "claude", text: "Which database should we use?" });
+    assert.match(s.messages.find((m) => /^got:/.test(m.text)).text, /replying to this message from you: "Which database should we use\?"/);
+    assert.ok(!s.messages.some((m) => m.from === "codex"));
+
+    // the other AIs see the choices and what was picked
+    await t.send("@Codex and you?");
+    await t.until((s) => s.messages.some((m) => m.from === "codex"));
+    const { toMarkdown } = await import("../src/export.mjs");
+    const out = toMarkdown({ name: "General", messages: s.messages }, AGENTS);
+    assert.ok(out.includes(choicesText(q.ask)) && /the owner picked/.test(out));
+
+    // your own answer: a reply that answers the question; a normal reply leaves the buttons
+    await t.send("@Claude ask me again");
+    let q2 = await asked(2);
+    await t.post("/api/send", { room: "general", text: "@Codex what do you think?", replyTo: { id: q2.id } });
+    assert.equal((await t.state()).messages.find((m) => m.id === q2.id).ask.answer, undefined);
+    await t.post("/api/send", { room: "general", text: "@Claude MariaDB", replyTo: { id: q2.id, answers: true } });
+    s = await t.state();
+    assert.equal(s.messages.find((m) => m.id === q2.id).ask.answer, "own");
+    assert.equal(s.messages.findLast((m) => m.from === "owner").replyTo.text, "Which database should we use?");
+    assert.equal(await post({ id: q2.id, option: 0 }), 400);
+
+    // put away: nothing is sent
+    await t.until((s) => !Object.keys(s.activity).length && s.messages.filter((m) => /^got:/.test(m.text)).length === 2);
+    await t.send("@Claude once more");
+    const q3 = await asked(3);
+    const before = (await t.state()).messages.length;
+    assert.equal(await post({ id: q3.id, close: true }), 200);
+    s = await t.state();
+    assert.deepEqual([s.messages.length, s.messages.find((m) => m.id === q3.id).ask.answer], [before, "closed"]);
+  } finally {
+    await t.stop();
+  }
+});
+
+// ---------- who waits for whom in a room's folder ----------
+
+test("in a folder they can write in, only Claude and Codex take turns; the others answer at the same time", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-same-"));
+  const base = path.basename(dir);
+  const t = await start({ claude: "slowcode", codex: "chat", gemini: "save", grok: "save" }, { pickFolder: async () => dir });
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const { id } = await (await t.post("/api/rooms/create", { name: "Same", folder: picked.path, access: "both" })).json();
+    assert.match((await t.state(id)).messages[0].text, /Claude and Codex take turns/);
+    await t.post("/api/send", { room: id, text: "@Claude @Codex @Gemini @Grok go" });
+    // (Codex is shown as waiting, not thinking, while Claude works)
+    const s1 = await t.until((s) => s.activity.codex === "waiting", 5000, id);
+    assert.equal(s1.activity.claude, "thinking");
+    const s = await t.until((s) => s.messages.some((m) => m.from === "codex"), 15000, id);
+    const order = s.messages.filter((m) => ["claude", "codex", "gemini", "grok"].includes(m.from)).map((m) => m.from);
+    assert.deepEqual([order.slice(0, 2).sort(), order.slice(2)], [["gemini", "grok"], ["claude", "codex"]]);
+    const notes = s.messages.filter((m) => m.from === "system").map((m) => m.text);
+    // (what CrossTalk saved for the others while Claude worked isn't put down to Claude)
+    assert.ok(notes.includes(`Claude added claude-was-here.txt in ${base}.`), notes.join("\n"));
+    // (both made the same files at the same time: nobody's is lost)
+    const made = fs.readdirSync(dir).filter((f) => /^mine/.test(f)).map((f) => fs.readFileSync(path.join(dir, f), "utf8"));
+    assert.deepEqual(made.sort(), ["Gemini", "Grok"]);
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a file that changed while an AI was answering isn't written over", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-since-"));
+  const t = await start({ gemini: "slowsave" }, { pickFolder: async () => dir });
+  try {
+    fs.mkdirSync(path.join(dir, "notes"));
+    for (const [f, text] of [["mine.txt", "v1"], ["mine (2).txt", "an older copy"], ["notes/plan.md", "old plan"]]) fs.writeFileSync(path.join(dir, f), text);
+    await new Promise((r) => setTimeout(r, 30));
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const { id } = await (await t.post("/api/rooms/create", { name: "Since", folder: picked.path, access: "both" })).json();
+    await t.post("/api/send", { room: id, text: "@Gemini go" });
+    await t.until((s) => s.activity.gemini === "thinking", 5000, id);
+    await new Promise((r) => setTimeout(r, 300));
+    fs.writeFileSync(path.join(dir, "mine.txt"), "v2, by the owner");
+    const s = await t.until((s) => s.messages.some((m) => /^Gemini added/.test(m.text)) && s.messages.some((m) => /was answering/.test(m.text)), 10000, id);
+    const read = (f) => fs.readFileSync(path.join(dir, f), "utf8");
+    assert.deepEqual([read("mine.txt"), read("mine (2).txt"), read("mine (3).txt")], ["v2, by the owner", "an older copy", "Gemini"]);
+    assert.ok(s.messages.some((m) => m.text === "From Gemini: mine.txt changed while Gemini was answering, so its version was saved as mine (3).txt."));
+    // (one that didn't change is replaced, as asked)
+    assert.match(read("notes/plan.md"), /by Gemini/);
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an AI that writes whole files for a room's folder gets longer, and pausing clears who's waiting", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-longer-"));
+  const t = await start({ claude: "long", codex: "chat", gemini: "slowsave" }, { pickFolder: async () => dir, timeoutMs: 700 });
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const make = async (access) => (await (await t.post("/api/rooms/create", { name: access, folder: picked.path, access })).json()).id;
+    const [read, both] = [await make("read"), await make("both")];
+    await Promise.all([read, both].map((room) => t.post("/api/send", { room, text: "@Gemini go" })));
+    await t.until((s) => s.messages.some((m) => m.from === "gemini"), 8000, both);
+    const s = await t.until((s) => s.messages.some((m) => /couldn't answer: no answer after/.test(m.text)), 8000, read);
+    assert.ok(!s.messages.some((m) => m.from === "gemini"));
+    await t.post("/api/send", { room: both, text: "@Claude @Codex go" });
+    await t.until((s) => s.activity.codex === "waiting", 5000, both);
+    await t.post("/api/pause", { paused: true });
+    await t.until((s) => !Object.keys(s.activity).length, 5000, both);
+  } finally {
+    await t.stop();
+    // (Windows takes a moment to let go of the folder of an AI that was just stopped: well under the 4 seconds it
+    // would have gone on for, so this also shows that pausing really stopped it)
+    const until = Date.now() + 2500;
+    for (;;) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+        break;
+      } catch (err) {
+        if (Date.now() > until) throw err;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    }
   }
 });

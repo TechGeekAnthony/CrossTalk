@@ -100,6 +100,8 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 - **Pictures, files and folders:** attach pictures and files with **+**, by pasting, or by dragging them in. **Share a
   folder** lets the AIs read it where it is. Claude can only read what you share; Codex, Gemini and Grok can read files on your PC but
   not change them (except in a room's folder, if you let them: see below).
+- **Questions with choices:** when an AI needs you to decide, it can give you buttons to click, with a last one for
+  writing your own answer. A click sends that choice to the AI that asked; × puts the question away.
 - **Files from the AIs, shown in the chat:** pictures (drawn as SVG), 3D models to turn around (`.obj`, `.stl`, `.ply`,
   `.dae`, `.gltf`), real PDF, Word, PowerPoint and Excel files (CrossTalk makes them on your PC from what the AI writes),
   web pages that run closed off from the internet and your files, tables, Markdown, code and text. Each shows a small
@@ -108,7 +110,9 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 - **What the AIs can do in a folder:** pick it when you make a room, or later in **Project**: **Read only** (the usual),
   **Write only** (add files without reading what's there) or **Read and write**, the same for every AI or one for each. Claude and Codex edit files in that
   folder themselves; Gemini and Grok can't be kept to one folder, so they write the file in their answer and CrossTalk
-  saves it, only inside that folder. They answer one at a time there, and CrossTalk lists what each one changed. It
+  saves it, only inside that folder. Claude and Codex take turns there, so they don't write over each
+  other; the others answer at the same time, and if a file changed meanwhile, theirs is saved next to it under a new
+  name. CrossTalk lists what each one changed. It
   can't undo a change, so keep a copy of what matters or use git.
 - **Files:** the **Files** button lists every picture, model, file and folder shared in the chat, filtered by kind, by
   who shared it, by name, and by this room or all rooms.

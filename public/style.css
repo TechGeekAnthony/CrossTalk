@@ -119,6 +119,10 @@ body {
   background: #f5c451;
   animation: pulse 1s infinite;
 }
+.dot.waiting {
+  background: none;
+  box-shadow: inset 0 0 0 2px #f5c451;
+}
 .dot.error {
   background: var(--danger);
 }
@@ -634,7 +638,9 @@ a.file:hover {
 .toggle input { width: 16px; height: 16px; accent-color: var(--accent); }
 
 /* ---------- export ---------- */
-.room-head .attach { position: relative; }
+/* (in the middle like the buttons next to it, not at the bottom as by the message box) */
+.room-head .attach { position: relative; align-self: center; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#delete-room { margin-left: -6px; white-space: nowrap; }
 .menu.right { right: 0; left: auto; top: calc(100% + 6px); bottom: auto; min-width: 300px; }
 .menu button span { display: block; color: var(--dim); font-size: 12px; font-weight: 400; margin-top: 2px; }
 
@@ -849,11 +855,11 @@ textarea.rules:focus { border-color: var(--accent); }
 .bmc-button { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; padding: 5px 12px; background: #ffdd00; color: #000; border: 2px solid #000; border-radius: 10px; font-family: "Bree Serif", "Rockwell", "Roboto Slab", Georgia, serif; font-weight: 700; font-size: 14px; white-space: nowrap; text-decoration: none; box-shadow: 0 1px 2px rgba(190, 190, 190, 0.5); transition: transform 0.1s, box-shadow 0.1s; }
 .bmc-button:hover { box-shadow: 0 2px 8px rgba(255, 221, 0, 0.35); transform: translateY(-1px); }
 .bmc-emoji { font-size: 16px; line-height: 1; }
-.room-head .attach { white-space: nowrap; flex-shrink: 0; }
+.room-head .attach { white-space: nowrap; flex-shrink: 0; flex-wrap: nowrap; }
 .room-title { min-width: 60px; }
 @media (max-width: 1100px) { .bmc-more { display: none; } }
 /* (a narrow window: the buttons go on a second line rather than off the edge) */
-@media (max-width: 1100px) { .room-head { flex-wrap: wrap; row-gap: 8px; } .room-title { flex-basis: 160px; } .room-head .attach { white-space: normal; flex-shrink: 1; } }
+@media (max-width: 1100px) { .room-head { flex-wrap: wrap; row-gap: 8px; } .room-title { flex-basis: 160px; } .room-head .attach { flex-shrink: 1; flex-wrap: wrap; } }
 
 /* ---------- the Project panel: code changes, branch, GitHub, instructions and memory ---------- */
 .project-panel { width: min(460px, 100%); }
@@ -1063,3 +1069,15 @@ button.file-look:focus-visible { outline: 2px solid var(--accent); outline-offse
 .access-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .access-one select { width: auto; flex: none; margin: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--text); font: inherit; font-size: 13px; }
 .access-choice .access-list { margin-top: 8px; }
+
+/* ---------- an AI's question, with choices to click ---------- */
+.ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: fit-content; max-width: 100%; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.ask button { max-width: 100%; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--text); font: inherit; font-size: 13.5px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.ask button:hover:not(:disabled) { border-color: var(--accent); }
+.ask button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ask:not(.done) .first { background: var(--text); border-color: var(--text); color: var(--bg); font-weight: 600; }
+.ask .own { border-style: dashed; background: none; }
+.ask .close { padding: 4px 8px; border-color: transparent; background: none; color: var(--dim); font-size: 17px; line-height: 1; }
+.ask button:disabled { cursor: default; }
+.ask.done button { color: var(--dim); background: none; }
+.ask.done .picked { border-color: var(--accent); border-style: solid; color: var(--text); font-weight: 600; }
