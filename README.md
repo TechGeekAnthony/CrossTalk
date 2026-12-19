@@ -30,6 +30,8 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   alone in every room until you click **Try again** next to it. Then it answers what it missed in the room you're in.
 - **Notifications:** a Windows notification when an AI answers while CrossTalk is minimized, behind another window, or
   showing another room. Click it to go to the answer. Turn them off in Settings → App.
+- **Formatting:** chat messages show Markdown headings, bold and italic text, lists, tables, quotes and code.
+  Wide tables scroll sideways. Project file names in backticks still open in File Explorer.
 - **Reply:** put the mouse on a message and click **Reply** to answer that message, or select part of it first to reply
   to just that part. The AI is told exactly what you mean.
 - **Ask for a review:** on any AI's answer, one click asks another AI (or all of them) to check it.
@@ -55,9 +57,13 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 - **Custom instructions:** Settings → Instructions has instructions for every AI and for each one (like "Claude is the
   reviewer, Codex writes the plan"), and each room can add its own (the Instructions button). They're sent with an
   AI's first message in a conversation, and again when you change them.
-- **Search:** the box at the top of the sidebar (Ctrl+K) searches every room; click a result to jump to it.
-- **Data:** Settings → Data backs up everything (chats, shared files, settings) to a folder and restores it, and can
-  delete messages older than a week, a month or more. Backups never hold sign-ins: CrossTalk doesn't keep any.
+- **Search:** the box at the top of the sidebar (Ctrl+K) shows the newest 200 matches across all rooms.
+  Open a result, pin, quote or file to see the surrounding chat, even for older messages. Use **Older** and
+  **Newer** to read more, or **Back to latest** to return to the live chat.
+- **Data:** Settings → Data backs up chats, their attachments and settings to a new folder each time. You can
+  restore a backup or delete messages older than a week, a month or more. Deleting a room also removes CrossTalk's
+  copies of attachments used only in that room. Your original files and project folders stay where they are.
+  Backups never hold sign-ins. CrossTalk doesn't keep any.
 - **Appearance:** dark or light (or Windows'), text size, and the sidebar on the left or right, tighter, or wider
   (drag its edge).
 - **Starting up:** the installed app starts with Windows (turn it off in Settings → App), opens full size, and can
@@ -98,7 +104,8 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 - **Secret files:** Claude can't read `.env` files, keys or `.ssh` here, even inside a shared or project folder.
   Codex, Gemini and Grok can't be limited that way, so the window says so (none of them can change anything unless you let them write in a room's folder). CrossTalk also switches off Codex's browser control,
   computer control, plugins and helper servers for its runs (your Codex app keeps its own settings).
-- **Pictures, files and folders:** attach pictures and files with **+**, by pasting, or by dragging them in. **Share a
+- **Pictures, files and folders:** attach pictures and files with **+**, by pasting, or by dragging them in.
+  CrossTalk checks the full list before sending. If an attachment is missing, you can fix it and send again. **Share a
   folder** lets the AIs read it where it is. Claude can only read what you share; Codex, Gemini and Grok can read files on your PC but
   not change them (except in a room's folder, if you let them: see below).
 - **What they're doing:** while an AI works, a line above the message box shows its step (thinking, reading a file,
@@ -106,11 +113,13 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   next to it stops just that AI. CrossTalk also stops one that isn't done after 20 minutes: pick another limit (10
   minutes to 1 hour, or never) in Settings → AI models.
 - **Teamwork:** on in every new room, unless you untick it in the New room window; turn it on or off later in
-  **Project settings** → Working together. When you ask for one thing they make together, one AI writes a short plan (who makes what, in which files), the others
-  answer it, and they build once you say go. While some are still at work, the ones that are free get a quick look at
-  what was posted, and everyone gets one more when the last is done: at most two looks each per message from you, and
-  none when nothing is new. On a look they only read and reply. It uses more of your plans. Rooms you already had keep
-  their setting.
+  **Project settings** → Working together. When you ask for work, the AIs are told to start their parts right away
+  and keep the roles already agreed. One AI suggests a split if a shared job still needs one. You can ask for a
+  plan or review only, or tell them to wait for your approval. Each turn includes a reminder of recent work.
+  While working together, each AI can read new replies from teammates in a temporary text file on your PC.
+  CrossTalk removes it when the turn ends and leaves it out of backups. A free AI can also check new replies once while others work
+  and once when they finish. These checks use more of your plans. They can only read and reply. Turning Teamwork
+  off stops the checks and lets work already underway continue.
 - **Questions with choices:** when an AI needs you to decide, it can give you buttons to click, with a last one for
   writing your own answer. A click sends that choice to the AI that asked; × puts the question away.
 - **Files from the AIs, shown in the chat:** pictures (drawn as SVG), 3D models to turn around (`.obj`, `.stl`, `.ply`,

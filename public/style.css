@@ -218,6 +218,32 @@ body {
   flex-direction: column;
   gap: 14px;
 }
+.chat-history:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 13px;
+}
+#history-range { margin-right: auto; }
+.chat-history button, .older-messages {
+  align-self: center;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.chat-history button:disabled { opacity: .5; cursor: default; }
+.chat-history button:enabled:hover, .older-messages:hover { border-color: var(--accent); }
+#history-latest { color: var(--accent); }
 .empty {
   margin: auto;
   max-width: 440px;
@@ -579,6 +605,8 @@ textarea {
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 8px;
+  max-height: 24vh;
+  overflow-y: auto;
 }
 .pending {
   display: flex;
@@ -1038,7 +1066,7 @@ textarea.rules:focus { border-color: var(--accent); }
   .main[data-panel] .files-panel { bottom: var(--composer-h, 0px); border-bottom: 1px solid var(--line); }
 }
 @media (min-width: 1000px) {
-  .main[data-panel] .log, .main[data-panel] .typing, .main[data-panel] .composer { margin-right: var(--panel-w, 420px); }
+  .main[data-panel] .chat-history, .main[data-panel] .log, .main[data-panel] .typing, .main[data-panel] .composer { margin-right: var(--panel-w, 420px); }
   .main[data-panel] .files-panel { box-shadow: none; }
 }
 
@@ -1161,6 +1189,37 @@ button.file-look:focus-visible { outline: 2px solid var(--accent); outline-offse
 .doc-text table { border-collapse: collapse; margin: 0 0 1em; max-width: 100%; }
 .doc-text th, .doc-text td { border: 1px solid var(--line); padding: 4px 9px; vertical-align: top; }
 .doc-text th { background: var(--panel-2); }
+/* In a message, only a wide table or code sample scrolls sideways. */
+.msg .doc-text { white-space: normal; line-height: 1.5; }
+.msg .doc-text > :first-child { margin-top: 0; }
+.msg .doc-text > :last-child { margin-bottom: 0; }
+.msg .doc-text :is(p, li, blockquote, td, th) { white-space: pre-wrap; }
+.msg .doc-text h1 { font-size: 1.32em; }
+.msg .doc-text h2 { font-size: 1.18em; }
+.msg .doc-text h3 { font-size: 1.08em; }
+.msg .doc-text li + li, .msg .doc-text li > :is(ul, ol) { margin-top: .25em; }
+.msg .doc-text li::marker { color: var(--dim); }
+.msg .doc-text blockquote { color: var(--text); border-left-color: var(--accent); }
+.msg .doc-text pre { white-space: pre; overflow: auto; background: var(--panel); }
+.chat-table {
+  max-width: 100%;
+  margin: .7em 0 1em;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  overflow: auto;
+}
+.chat-table table { width: 100%; margin: 0; border-spacing: 0; border-collapse: separate; }
+.chat-table th, .chat-table td {
+  min-width: 6em;
+  padding: .48em .75em;
+  border: 0;
+  background: var(--panel);
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+.chat-table th { background: var(--panel-2); font-weight: 650; }
+.chat-table :is(th, td) + :is(th, td) { border-left: 1px solid var(--line); }
+.chat-table td { border-top: 1px solid var(--line); }
 .doc-slides { display: flex; flex-direction: column; gap: 18px; }
 .doc-slide { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 26px 32px; aspect-ratio: 16 / 9; overflow: auto; }
 .file-look .doc-slide { aspect-ratio: auto; overflow: hidden; }

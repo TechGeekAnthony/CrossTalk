@@ -60,6 +60,12 @@
         <!-- (Buy Me a Coffee's button, drawn here rather than loaded from their site: opens in the browser) -->
         <a id="support" class="bmc-button" href="https://buymeacoffee.com/techgeekanthony" target="_blank" rel="noopener noreferrer" title="Opens Buy Me a Coffee in your browser"><span class="bmc-emoji" aria-hidden="true">🤖</span><span>Support<span class="bmc-more">&nbsp;The Project</span></span></a>
       </header>
+      <nav id="chat-history" class="chat-history" aria-label="Chat history" hidden>
+        <span id="history-range"></span>
+        <button type="button" id="history-older">← Older</button>
+        <button type="button" id="history-newer">Newer →</button>
+        <button type="button" id="history-latest">Back to latest ↓</button>
+      </nav>
       <div id="log" class="log" aria-live="polite"></div>
       <div id="typing" class="typing" role="group" aria-label="What the AIs are doing"></div>
       <aside id="search-panel" class="files-panel" hidden>

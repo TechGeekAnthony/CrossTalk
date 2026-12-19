@@ -2,7 +2,7 @@
 // documents and tables are drawn by CrossTalk as text, never as HTML. A web page an AI made runs only inside a closed
 // frame (see /files/ in app.mjs): it can't reach CrossTalk, this PC or the internet.
 
-import { parseCsv, parseMarkdown, parseSheets, parseSlides } from "/markdown.js";
+import { parseCsv, parseMarkdown, parseSheets, parseSlides } from "./markdown.js";
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -52,7 +52,7 @@ async function read(a, name) {
 
 // ---------- documents ----------
 
-function addRuns(box, runs) {
+function addRuns(box, runs, chat) {
   for (const r of runs) {
     let at = box;
     const wrap = (tag) => ((at = at.appendChild(el(tag))), at);
@@ -61,48 +61,65 @@ function addRuns(box, runs) {
     if (r.italic) wrap("em");
     if (r.strike) wrap("s");
     if (r.code) wrap("code");
-    r.text.split("\n").forEach((line, i) => {
-      if (i) at.append(el("br"));
-      at.append(document.createTextNode(line));
-    });
+    if (chat && !r.link) {
+      if (r.code) chat.code(at, r.text);
+      else at.append(...chat.words(r.text));
+    } else {
+      r.text.split("\n").forEach((line, i) => {
+        if (i) at.append(el("br"));
+        at.append(document.createTextNode(line));
+      });
+    }
   }
   return box;
 }
-function listOf(items, at = { i: 0 }, level = items[0].level) {
+function listOf(items, at, level, chat) {
   const numbered = items[at.i].number != null;
   const box = el(numbered ? "ol" : "ul");
   if (numbered) box.start = items[at.i].number;
   while (at.i < items.length && items[at.i].level >= level) {
-    if (items[at.i].level > level) (box.lastChild ?? box.appendChild(el("li"))).append(listOf(items, at, items[at.i].level));
+    if (items[at.i].level > level) (box.lastChild ?? box.appendChild(el("li"))).append(listOf(items, at, items[at.i].level, chat));
     else if ((items[at.i].number != null) !== numbered) break;
-    else box.append(addRuns(el("li"), items[at.i++].runs));
+    else box.append(addRuns(el("li"), items[at.i++].runs, chat));
   }
   return box;
 }
-export function drawBlocks(blocks) {
-  const box = el("div", "doc-text");
+// The same safe elements as a document, with the chat's own mentions and file links.
+export function drawChat(text, chat) {
+  return drawBlocks(parseMarkdown(text, { chat: true }), chat);
+}
+export function drawBlocks(blocks, chat) {
+  const box = el("div", chat ? "text doc-text" : "doc-text");
   for (const b of blocks) {
-    if (b.type === "heading") box.append(addRuns(el(`h${b.level}`), b.runs));
-    else if (b.type === "text") box.append(addRuns(el("p"), b.runs));
-    else if (b.type === "quote") box.append(addRuns(el("blockquote"), b.runs));
+    if (b.type === "heading") box.append(addRuns(el(`h${b.level}`), b.runs, chat));
+    else if (b.type === "text") box.append(addRuns(el("p"), b.runs, chat));
+    else if (b.type === "quote") box.append(addRuns(el("blockquote"), b.runs, chat));
     else if (b.type === "code") box.append(el("pre", null, b.text));
     else if (b.type === "rule") box.append(el("hr"));
     else if (b.type === "list") {
       const at = { i: 0 };
-      while (at.i < b.items.length) box.append(listOf(b.items, at, b.items[at.i].level));
+      while (at.i < b.items.length) box.append(listOf(b.items, at, b.items[at.i].level, chat));
     } else if (b.type === "table") {
       const row = (cells, tag) => {
         const tr = el("tr");
         cells.forEach((c, n) => {
-          const cell = addRuns(el(tag), c);
+          const cell = addRuns(el(tag), c, chat);
           cell.style.textAlign = b.align[n];
           tr.append(cell);
         });
         return tr;
       };
       const table = el("table");
-      table.append(row(b.head, "th"), ...b.rows.map((r) => row(r, "td")));
-      box.append(table);
+      const head = el("thead");
+      const body = el("tbody");
+      head.append(row(b.head, "th"));
+      for (const r of b.rows) body.append(row(r, "td"));
+      table.append(head, body);
+      if (chat) {
+        const frame = el("div", "chat-table");
+        frame.append(table);
+        box.append(frame);
+      } else box.append(table);
     }
   }
   return box;

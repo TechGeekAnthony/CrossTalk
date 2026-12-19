@@ -43,6 +43,8 @@ const cells = (line) =>
   line
     .trim()
     .replace(/^\||(?<!\\)\|$/g, "")
+    // A pipe in inline code belongs to that cell, just like an escaped pipe.
+    .replace(/(`+)[^`]+\1/g, (code) => code.replace(/(?<!\\)\|/g, "\\|"))
     .split(/(?<!\\)\|/)
     .map((c) => c.trim().replace(/\\\|/g, "|"));
 const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/;
@@ -52,8 +54,9 @@ const RULE = /^ {0,3}([-*_])\s*(?:\1\s*){2,}$/;
 
 // Markdown → blocks: heading { level, runs }, text { runs }, quote { runs }, list { items: [{ level, number, runs }] },
 // code { lang, text }, table { head, rows, align } (cells are runs), and rule.
-export function parseMarkdown(src) {
-  const lines = String(src ?? "").replace(/\r\n?/g, "\n").replace(/^\uFEFF/, "").replace(/^---\n(?:[\w-]+:.*\n)+---\n/, "").split("\n");
+export function parseMarkdown(src, { chat = false } = {}) {
+  const text = String(src ?? "").replace(/\r\n?/g, "\n").replace(/^\uFEFF/, "");
+  const lines = (chat ? text : text.replace(/^---\n(?:[\w-]+:.*\n)+---\n/, "")).split("\n");
   const blocks = [];
   let i = 0;
   while (i < lines.length) {
@@ -91,6 +94,8 @@ export function parseMarkdown(src) {
         i += 2;
         while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
           const row = cells(lines[i++]);
+          // A stray pipe in a chat message shouldn't make the rest of the line disappear.
+          if (chat && row.length > first.length) row.push(row.splice(first.length - 1).join(" | "));
           rows.push(first.map((_, n) => inline(row[n] ?? "")));
         }
         blocks.push({ type: "table", head: first.map((c) => inline(c)), rows, align });

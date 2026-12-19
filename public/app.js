@@ -7,6 +7,8 @@ const log = $("log");
 const text = $("text");
 let state = null;
 let shown = ""; // the last message drawn, to know when to scroll
+let past = null; // an earlier page, separate from the live messages used for notifications and speech
+let jump = 0;
 // The room on screen (remembered between visits), and the last message seen in each room (for the "new" dot).
 let current = localStorage.getItem("crosstalk-room") || "general";
 const seen = JSON.parse(localStorage.getItem("crosstalk-seen") || "{}");
@@ -28,6 +30,7 @@ async function call(route, body) {
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(await res.text());
+  if (past && body.room === past.room && (route === "/api/send" || (route === "/api/answer" && !body.close))) backToLatest();
   return res.json();
 }
 
@@ -36,21 +39,23 @@ async function call(route, body) {
 const agentById = (id) => state.agents.find((a) => a.id === id);
 const time = (at) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
-// Message text: ```code blocks```, `code` and @mentions picked out; everything else as plain text.
+// Keep file names and @mentions working inside lists, tables and emphasis too.
 function richText(s) {
-  const box = el("div", "text");
-  s.split(/```/).forEach((part, i) => {
-    if (i % 2) {
-      box.append(el("pre", null, part.replace(/^[\w+-]*\n/, "").replace(/\n$/, "")));
-      return;
-    }
-    part.split(/(`[^`\n]+`|@[A-Za-z][\w-]*)/).forEach((bit) => {
-      if (/^`[^`\n]+`$/.test(bit)) box.append(fileName(el("code", null, bit.slice(1, -1)), bit.slice(1, -1)));
-      else if (/^@/.test(bit) && state.agents.some((a) => a.name.toLowerCase() === bit.slice(1).toLowerCase() || ["everyone", "all", "chatgpt", "gpt"].includes(bit.slice(1).toLowerCase()))) box.append(el("span", "mention", bit));
-      else if (bit) box.append(...withFiles(bit));
-    });
+  if (!viewers) return el("div", "text", s);
+  return viewers.drawChat(s, {
+    code(spot, name) {
+      spot.textContent = name;
+      fileName(spot, name);
+    },
+    words(part) {
+      return part.split(/((?<![\w.])@[A-Za-z][\w-]*)/).flatMap((bit, i) => {
+        if (!bit) return [];
+        const name = bit.slice(1).toLowerCase();
+        if (i % 2 && (state.agents.some((a) => a.name.toLowerCase() === name) || ["everyone", "all", "chatgpt", "gpt"].includes(name))) return [el("span", "mention", bit)];
+        return withFiles(bit);
+      });
+    },
   });
-  return box;
 }
 
 // Files and folders named in the chat: a click shows them in File Explorer. CrossTalk says which of the names are really
@@ -266,6 +271,7 @@ function askView(m) {
     for (const b of box.querySelectorAll("button")) b.disabled = true;
     try {
       await call("/api/answer", { room: here, id: m.id, ...body });
+      if (body.close) m.ask.answer = "closed";
     } catch (err) {
       showError(err.message);
     } finally {
@@ -318,7 +324,18 @@ function messageActions(m) {
 
 function drawMessages() {
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
-  const messages = room().messages;
+  const r = room();
+  if (past && (past.room !== r.id || past.firstMessage !== r.firstMessage || r.messageCount < past.total)) past = null;
+  const messages = past?.messages ?? r.messages;
+  $("chat-history").hidden = !past;
+  if (past) {
+    const end = past.start + messages.length;
+    $("history-range").textContent = `Messages ${past.start + 1}–${end} of ${r.messageCount}`;
+    $("history-older").disabled = !past.start;
+    $("history-newer").disabled = end >= r.messageCount;
+    const added = r.messageCount - past.total;
+    $("history-latest").textContent = added ? `${added} new · Back to latest ↓` : "Back to latest ↓";
+  }
   log.replaceChildren();
   if (!messages.length) {
     const empty = el("div", "empty");
@@ -326,6 +343,12 @@ function drawMessages() {
     empty.append(el("p", null, "Write to everyone and each AI answers if it has something to add, or @mention one (like @Claude or @Codex) to talk to just that AI. AIs can @mention each other too."));
     log.append(empty);
     return;
+  }
+  if (!past && r.messageCount > messages.length) {
+    const older = el("button", "older-messages", "Show earlier messages");
+    older.type = "button";
+    older.onclick = () => showInChat({ room: r.id, message: messages[0].id }, "before");
+    log.append(older);
   }
   for (const m of messages) {
     if (m.from === "system") {
@@ -367,6 +390,7 @@ function drawMessages() {
     row.append(avatar(a.name, a.color), body);
     log.append(row);
   }
+  if (past) return;
   const last = messages.at(-1).id;
   if (atBottom || last !== shown) log.scrollTop = log.scrollHeight;
   shown = last;
@@ -423,6 +447,8 @@ function drawRooms() {
 }
 
 function openRoom(id) {
+  jump++;
+  past = null;
   current = id;
   localStorage.setItem("crosstalk-room", id);
   shown = "";
@@ -855,12 +881,45 @@ function drawFiles() {
   }
 }
 
-function showInChat(f) {
-  if (f.room !== room().id) openRoom(f.room);
+function backToLatest() {
+  jump++;
+  past = null;
+  shown = "";
+  drawMessages();
+}
+$("history-latest").onclick = backToLatest;
+$("history-older").onclick = () => showInChat({ room: past.room, message: past.messages[0].id }, "before");
+$("history-newer").onclick = () => showInChat({ room: past.room, message: past.messages.at(-1).id }, "after");
+
+async function showInChat({ room: id, message }, side) {
+  if (!state.rooms.some((r) => r.id === id)) return showError("That room is no longer here.");
+  if (id !== room().id) openRoom(id);
+  if (matchMedia("(max-width: 999px)").matches) showPanel(null);
+  const mine = ++jump;
+  if (side || !(past?.messages ?? room().messages).some((m) => m.id === message)) {
+    if (!side && room().messages.some((m) => m.id === message)) past = null;
+    else {
+      try {
+        const page = await call("/api/history", { room: id, id: message, side });
+        if (mine !== jump || id !== room().id) return;
+        if (!page.messages.length || page.firstMessage !== room().firstMessage) return showError("The chat changed. Try again.");
+        past = { ...page, room: id, total: room().messageCount };
+      } catch (err) {
+        if (mine === jump) showError(err.message);
+        return;
+      }
+    }
+    drawMessages();
+  }
   requestAnimationFrame(() => {
-    const row = log.querySelector(`[data-id="${f.message}"]`);
-    if (!row) return alert("That message is too far back to show here.");
-    row.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (mine !== jump || id !== room().id) return;
+    if (side) {
+      log.scrollTop = side === "before" ? log.scrollHeight : 0;
+      return;
+    }
+    const row = log.querySelector(`[data-id="${CSS.escape(message)}"]`);
+    if (!row) return showError("That message is no longer here.");
+    row.scrollIntoView({ block: row.offsetHeight > log.clientHeight ? "start" : "center" });
     row.classList.add("flash");
     setTimeout(() => row.classList.remove("flash"), 1800);
   });
@@ -985,7 +1044,7 @@ function drawTeamOptions(box, r, pick) {
     box.append(row);
     if (on === id) input.focus({ preventScroll: true });
   };
-  option("team", "checkbox", r.team, "Teamwork", "For a job they share, one AI writes a plan and the others answer it before anyone builds; you say go. They also look at each other's messages while they work, at most twice each per message. This uses more of your plans.", (e) => pick({ team: e.target.checked }));
+  option("team", "checkbox", r.team, "Teamwork", "The AIs divide shared jobs, start their parts and can read new replies as they work. You can ask for a plan first. Each AI can also take up to two extra looks per message from you. This uses more of your plans.", (e) => pick({ team: e.target.checked }));
   if (!r.folder || r.coding) return;
   if (!["claude", "codex"].every((id) => accessOf(r, id) === "both"))
     return void box.append(el("div", "team-title", "When Claude and Codex can both read and write in the folder, you can also pick whether they take turns there or work at the same time."));
@@ -1817,7 +1876,7 @@ function drawPins() {
       b.onclick = fn;
       actions.append(b);
     };
-    if (p.recent) action("Show in chat", () => showInChat({ room: room().id, message: p.id }));
+    action("Show in chat", () => showInChat({ room: room().id, message: p.id }));
     action("Unpin", () => pin(p.id, false));
     item.append(meta, el("div", "hit-text", p.text), actions);
     list.append(item);
@@ -2807,7 +2866,7 @@ for (const b of exportMenu.querySelectorAll("button")) {
 
 $("delete-room").onclick = () => {
   const r = room();
-  const ok = confirm(`Delete the room "${r.name}" and its chat history in CrossTalk?${r.folder ? `\n\nThe project folder itself (${r.folder}) isn't touched${r.claudeFrom ? ", and neither is your original Claude Code conversation" : ""}.` : ""}\n\nThis can't be undone.`);
+  const ok = confirm(`Delete the room "${r.name}", its chat and CrossTalk's copies of attachments used only here?${r.folder ? `\n\nThe project folder itself (${r.folder}) isn't touched${r.claudeFrom ? ", and neither is your original Claude Code conversation" : ""}.` : ""}\n\nThis can't be undone.`);
   if (ok) call("/api/rooms/delete", { room: r.id }).catch((err) => alert(err.message));
 };
 
@@ -3106,7 +3165,7 @@ async function runSearch() {
     results = [];
     $("search-count").textContent = err.message;
   }
-  if (seq !== searchSeq) return;
+  if (seq !== searchSeq || search.value.trim() !== q) return;
   for (const [p, b] of [["files-panel", "files-button"], ["project-panel", "project-button"], ["pins-panel", "pins-button"]]) {
     $(p).hidden = true;
     $(b).classList.remove("on");
@@ -3124,7 +3183,7 @@ async function runSearch() {
     const who = r.from === "owner" ? "You" : r.from === "system" ? "CrossTalk" : agentById(r.from)?.name ?? r.from;
     meta.append(el("strong", null, who), el("span", null, `in ${r.roomName}`), el("span", null, `· ${new Date(r.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`));
     hit.append(meta, highlight(r.text, words));
-    hit.onclick = () => (r.recent ? showInChat({ room: r.room, message: r.id }) : alert("That message is too far back to show in the chat; the search shows the part with your words."));
+    hit.onclick = () => showInChat({ room: r.room, message: r.id });
     list.append(hit);
   }
 }
