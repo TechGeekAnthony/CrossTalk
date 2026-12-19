@@ -30,8 +30,9 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   alone in every room until you click **Try again** next to it. Then it answers what it missed in the room you're in.
 - **Notifications:** a Windows notification when an AI answers while CrossTalk is minimized, behind another window, or
   showing another room. Click it to go to the answer. Turn them off in Settings → App.
-- **Formatting:** chat messages show Markdown headings, bold and italic text, lists, tables, quotes and code.
-  Wide tables scroll sideways. Project file names in backticks still open in File Explorer.
+- **Formatting:** chat messages show Markdown headings, bold and italic text, lists, tables, quotes, links and code.
+  Wide tables scroll sideways. Click the name of a project file to see it in File Explorer. Windows paths and code you
+  paste stay as you wrote them.
 - **Reply:** put the mouse on a message and click **Reply** to answer that message, or select part of it first to reply
   to just that part. The AI is told exactly what you mean.
 - **Ask for a review:** on any AI's answer, one click asks another AI (or all of them) to check it.

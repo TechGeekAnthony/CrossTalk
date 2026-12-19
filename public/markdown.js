@@ -3,37 +3,54 @@
 // what's in the file. Nothing here makes HTML: every piece of text stays text.
 
 const LINK = /^(https?:\/\/|mailto:)/i;
+// A Windows path stays as it's written: to Markdown, a backslash before a sign only says "show this sign", which would
+// turn C:\Users\me\.claude into C:\Users\me.claude. (From a drive, a server, %NAME%, ~ or a dot; or any word with a
+// backslash before a letter.)
+const PATH = /(?<![\w\\])(?:[A-Za-z]:|%\w+%|~|\.\.?|\\)\\[^\s`"<>|]*|(?<![^\s("'[=])[^\s\\`"<>|*()[\]]{0,200}(?:\\[^\sA-Za-z0-9`"<>|][^\s\\`"<>|]{0,200}){0,20}\\[A-Za-z0-9][^\s`"<>|]*/g;
 
-// One line of text → runs: [{ text, bold, italic, code, strike, link }]
+// One line of text → runs: [{ text, bold, italic, code, strike, link, file }] (file: where a link to a file, not to a
+// web page, goes; it's on the last of the link's words)
 export function inline(s, style = {}) {
   const runs = [];
   const put = (text, more = {}) => text && runs.push({ text, ...style, ...more });
   const RULES = [
-    [/(`+)([\s\S]+?)\1/, (m) => put(m[2].replace(/^ (.+) $/, "$1"), { code: true })],
-    [/!?\[([^\]\n]*)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/, (m) => runs.push(...inline(m[1] || m[2], { ...style, ...(LINK.test(m[2]) ? { link: m[2] } : {}) }))],
-    [/\*\*(?=\S)([\s\S]*?\S)\*\*|(?<!\w)__(?=\S)([\s\S]*?\S)__(?!\w)/, (m) => runs.push(...inline(m[1] ?? m[2], { ...style, bold: true }))],
-    [/~~(?=\S)([\s\S]*?\S)~~/, (m) => runs.push(...inline(m[1], { ...style, strike: true }))],
-    [/(?<![\w*])\*(?=[^\s*])([^*]*?[^\s*])\*(?![\w*])|(?<!\w)_(?=[^\s_])([^_]*?[^\s_])_(?!\w)/, (m) => runs.push(...inline(m[1] ?? m[2], { ...style, italic: true }))],
-    [/\bhttps?:\/\/[^\s<>()]+[^\s<>().,;:!?'"]/, (m) => put(m[0], { link: m[0] })],
-    [/\\([\\`*_{}[\]()#+\-.!|~>])/, (m) => put(m[1])],
-    [/<br\s*\/?>/i, () => put("\n")],
+    [/(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g, (m) => put(m[2].replace(/^ (.+) $/, "$1"), { code: true })],
+    [
+      /!?\[([^\]\n]*)\]\((?:<([^<>\n]+)>|((?:[^()\s<>]|\([^()\s]*\))+))(?:\s+"[^"]*")?\)/g,
+      (m) => {
+        const to = m[2] ?? m[3];
+        const words = inline(m[1] || to, { ...style, ...(LINK.test(to) ? { link: to } : {}) });
+        if (m[1] && words.length && !LINK.test(to) && !to.startsWith("#")) words.at(-1).file = to.replaceAll("%20", " ");
+        runs.push(...words);
+      },
+    ],
+    [/\*\*(?=\*?[^\s*])([\s\S]*?\S)\*\*(?!\*)|(?<!\w)__(?=_?[^\s_])([\s\S]*?\S)__(?!\w)/g, (m) => runs.push(...inline(m[1] ?? m[2], { ...style, bold: true }))],
+    [/~~(?=\S)([\s\S]*?\S)~~/g, (m) => runs.push(...inline(m[1], { ...style, strike: true }))],
+    [/(?<![\w*])\*(?=[^\s*])([^*]*?[^\s*])\*(?![\w*])|(?<!\w)_(?=[^\s_])([^_]*?[^\s_])_(?!\w)/g, (m) => runs.push(...inline(m[1] ?? m[2], { ...style, italic: true }))],
+    [/\bhttps?:\/\/(?:\([^\s<>()]*\)|[^\s<>()])*(?:\([^\s<>()]*\)|[^\s<>().,;:!?'"])/g, (m) => put(m[0], { link: m[0] })],
+    [PATH, (m) => put(m[0])],
+    [/\\([\\`*_{}[\]()#+\-!|~>]|\.(?!\w))/g, (m) => put(m[1])],
+    [/<br\s*\/?>/gi, () => put("\n")],
   ];
   // (links inside a link's own text stay text)
   const rules = style.link ? RULES.filter((_, i) => i !== 1 && i !== 5) : RULES;
-  let rest = String(s ?? "");
-  while (rest) {
+  const text = String(s ?? "");
+  // (where each rule comes up next, only looked up again once we're past it: a long paste can have thousands of links)
+  const next = rules.map(() => ({ at: -1 }));
+  for (let at = 0; at < text.length; ) {
     let first = null;
-    for (const [re, take] of rules) {
-      const m = re.exec(rest);
-      if (m && (!first || m.index < first.m.index)) first = { m, take };
-    }
-    if (!first) {
-      put(rest);
-      break;
-    }
-    put(rest.slice(0, first.m.index));
+    rules.forEach(([re, take], n) => {
+      if (next[n].at < at) {
+        re.lastIndex = at;
+        const m = re.exec(text);
+        next[n] = { m, take, at: m ? m.index : Infinity };
+      }
+      if (next[n].m && (!first || next[n].at < first.at)) first = next[n];
+    });
+    put(text.slice(at, first?.at));
+    if (!first) break;
     first.take(first.m);
-    rest = rest.slice(first.m.index + first.m[0].length);
+    at = first.at + first.m[0].length;
   }
   return runs;
 }
@@ -47,7 +64,30 @@ const cells = (line) =>
     .replace(/(`+)[^`]+\1/g, (code) => code.replace(/(?<!\\)\|/g, "\\|"))
     .split(/(?<!\\)\|/)
     .map((c) => c.trim().replace(/\\\|/g, "|"));
-const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/;
+// (however far in: a list often has code under one of its points. ```code``` on one line is just code in a sentence)
+const FENCE = /^(\s*)(`{3,}(?=[^`]*$)|~{3,})\s*([\w+#.-]*)(.*)$/;
+// In a chat, people type code right behind their words ("Look at this:```js") and go on right behind the code. This puts
+// those marks on a line of their own, if the ones after them still pair up: if not, they're only part of the text.
+function ownLines(lines) {
+  const marks = lines.map((l) => /^(?!\s*>)([^`]*)(`{3,})([^`]*)$/.exec(l)); // (a quote keeps its code)
+  let open = ""; // (the mark that started the code we're in)
+  return lines.flatMap((line, i) => {
+    if (!marks[i]) return line;
+    const [, before, mark, after] = marks[i];
+    const alone = !before.trim();
+    const later = () => marks.filter((m, n) => n > i && m?.[2].length >= mark.length);
+    if (open) {
+      if (mark.length < open.length || !/^(\s|$)/.test(after) || ((!alone || after.trim()) && later().length % 2)) return line;
+      open = "";
+      return [...(alone ? [before + mark] : [before, mark]), ...(after.trim() ? [after.trim()] : [])];
+    }
+    if (!alone && !(/^[\w+#.-]*\s*$/.test(after) && later().length % 2)) return line;
+    open = mark;
+    if (alone) return line;
+    const [, margin] = later()[0]; // (as far in as where it ends)
+    return [before, `${margin.trim() ? "" : margin}${mark}${after}`];
+  });
+}
 const ITEM = /^(\s*)(?:([-*+•])|(\d{1,9})[.)])\s+(.*)$/;
 const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 const RULE = /^ {0,3}([-*_])\s*(?:\1\s*){2,}$/;
@@ -56,7 +96,7 @@ const RULE = /^ {0,3}([-*_])\s*(?:\1\s*){2,}$/;
 // code { lang, text }, table { head, rows, align } (cells are runs), and rule.
 export function parseMarkdown(src, { chat = false } = {}) {
   const text = String(src ?? "").replace(/\r\n?/g, "\n").replace(/^\uFEFF/, "");
-  const lines = (chat ? text : text.replace(/^---\n(?:[\w-]+:.*\n)+---\n/, "")).split("\n");
+  const lines = chat ? ownLines(text.split("\n")) : text.replace(/^---\n(?:[\w-]+:.*\n)+---\n/, "").split("\n");
   const blocks = [];
   let i = 0;
   while (i < lines.length) {
@@ -67,15 +107,18 @@ export function parseMarkdown(src, { chat = false } = {}) {
     }
     const fence = FENCE.exec(line);
     if (fence) {
-      const body = [];
+      const [, pad, mark, lang, more] = fence;
+      // (in a chat, code can start right behind the fence)
+      const body = chat && more.trim() ? [lang + more] : [];
       i++;
-      const end = new RegExp(`^ {0,3}${fence[1][0]}{${fence[1].length},}\\s*$`);
-      while (i < lines.length && !end.test(lines[i])) body.push(lines[i++]);
+      const end = new RegExp(`^\\s{0,${pad.length + 3}}${mark[0]}{${mark.length},}\\s*$`);
+      const margin = new RegExp(`^\\s{0,${pad.length}}`);
+      while (i < lines.length && !end.test(lines[i])) body.push(lines[i++].replace(margin, ""));
       i++;
-      blocks.push({ type: "code", lang: fence[2], text: body.join("\n") });
+      blocks.push({ type: "code", lang, text: body.join("\n") });
       continue;
     }
-    const head = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+    const head = /^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(line);
     if (head) {
       blocks.push({ type: "heading", level: head[1].length, runs: inline(head[2]) });
       i++;
@@ -128,7 +171,8 @@ export function parseMarkdown(src, { chat = false } = {}) {
     }
     const body = [];
     while (i < lines.length && lines[i].trim() && !(body.length && (FENCE.test(lines[i]) || /^ {0,3}#{1,6}\s/.test(lines[i]) || RULE.test(lines[i]) || /^ {0,3}>/.test(lines[i]) || ITEM.test(lines[i]) || (lines[i].includes("|") && TABLE_RULE.test(lines[i + 1] ?? "") && lines[i + 1].includes("-"))))) body.push(lines[i++].trimEnd());
-    blocks.push({ type: "text", runs: inline(body.map((l) => l.trimStart()).join("\n")) });
+    // (a chat keeps the spaces in front: people paste code as it is)
+    blocks.push({ type: "text", runs: inline((chat ? body : body.map((l) => l.trimStart())).join("\n")) });
   }
   return blocks;
 }

@@ -3239,7 +3239,10 @@ const sayable = (s) =>
     .replace(/```[\s\S]*?(```|$)/g, " (code) ")
     .replace(/`([^`\n]+)`/g, "$1")
     .replace(/https?:\/\/\S+/g, " (a link) ")
-    .replace(/[*_#>|]+/g, " ")
+    .replace(/^(?=.*-)[ \t|:-]+$/gm, " ") // (a line, and the one under a table's headings)
+    .replace(/^[ \t]*\|[ \t]*(.*?)[ \t]*\|[ \t]*$/gm, "$1.") // (a table's row, said like a sentence)
+    .replace(/(?:[ \t]*\|)+[ \t]*/g, ", ")
+    .replace(/[*_#>]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 // (long answers in pieces of a sentence or so: some voices stop partway through a very long one)

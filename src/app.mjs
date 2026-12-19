@@ -325,10 +325,14 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     } catch {} // The normal prompt and quick looks still work if the folder can't be made.
   }
   function closeChat(w) {
-    const { dir, file, last } = w.chat;
+    const { dir, again } = w.chat;
     w.chat = null;
+    clearTimeout(again);
+    removeChat(dir);
+  }
+  function removeChat(dir) {
     try {
-      if (last) fs.rmSync(file, { force: true });
+      for (const f of ["chat.txt", "next.txt"]) fs.rmSync(path.join(dir, f), { force: true });
       fs.rmdirSync(dir);
     } catch {} // Never remove anything else in the folder.
   }
@@ -350,15 +354,16 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     if (c.last === text) return;
     // Swap in a complete copy so an AI never reads half a message.
     const tmp = path.join(c.dir, "next.txt");
-    let fd;
     try {
-      fd = fs.openSync(tmp, "wx", 0o600);
-      try { fs.writeFileSync(fd, text); } finally { fs.closeSync(fd); }
+      fs.writeFileSync(tmp, text, { flag: "wx", mode: 0o600 });
       fs.renameSync(tmp, c.file);
       c.last = text;
     } catch {
-      if (fd !== undefined) try { fs.rmSync(tmp, { force: true }); } catch {}
-      closeChat(w);
+      try { fs.rmSync(tmp, { force: true }); } catch {}
+      // Windows won't swap in the new copy while the AI has the old one open: try again in a moment.
+      clearTimeout(c.again);
+      c.again = setTimeout(() => w.chat === c && refreshChat(w), 250);
+      c.again.unref?.();
     }
   }
   // (what's pinned in a room, with the start of each message: it may be further back than the window shows)
@@ -1188,7 +1193,10 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     if (!gone.size) return;
     const kept = chatFiles();
     for (const id of gone) {
-      if (!kept.has(id) && !uploads.has(id)) fs.rmSync(path.join(filesDir, id), { recursive: true, force: true, maxRetries: 5 });
+      if (kept.has(id) || uploads.has(id)) continue;
+      try {
+        fs.rmSync(path.join(filesDir, id), { recursive: true, force: true, maxRetries: 5 });
+      } catch {} // (open in another program: that copy stays, and what the owner asked for goes on)
     }
   }
 
@@ -1292,7 +1300,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   // else on the PC, not through a shortcut to another folder either.
   const placesIn = (room) => [...new Set([room.folder, ...room.shared, ...Object.values(room.worktrees ?? {}).map((w) => w.dir)])].filter((p) => p && fs.existsSync(p));
   function placeOf(room, name) {
-    const said = name.trim().replace(/^file:\/\/\//i, "").replace(/(:\d+){1,2}$/, "");
+    const said = name.trim().replace(/^file:\/\/\//i, "").replace(/(:\d+){1,2}$|#L\d+(-L?\d+)?$/, ""); // (with or without a line: a.js:12, a.js#L12)
     if (!said || said.length > 400 || /[\u0000-\u001f"<>|*?]/.test(said) || /^[\\/]{2}/.test(said)) return null;
     for (const root of placesIn(room)) {
       const base = real(root);
@@ -2098,6 +2106,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         server.once("error", reject);
         server.listen(p, "127.0.0.1", () => {
           port = server.address().port;
+          // (team chats a crash left behind; only now, as a CrossTalk that's running already may be using its own)
+          for (const name of fs.readdirSync(home)) if (/^team-chat-\w{6}$/.test(name)) removeChat(path.join(home, name));
           resolve(port);
         });
       }),

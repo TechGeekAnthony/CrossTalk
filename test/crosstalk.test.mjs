@@ -1857,6 +1857,105 @@ test("chat formatting draws a plan as safe text, including file names and mentio
   assert.ok(!made.some((e) => e.tag === "img" || e.tag === "script" || e.href?.startsWith("javascript:")));
 });
 
+// What a message looks like as text: `code` in ‹›, code blocks in [], one line for each block.
+const asText = (text) => {
+  const words = (runs) => runs.map((r) => (r.code ? `‹${r.text}›` : r.text)).join("");
+  return parseMarkdown(text, { chat: true })
+    .map((b) => (b.type === "code" ? `[${b.text}]` : b.type === "list" ? b.items.map((i) => words(i.runs)).join("\n") : b.type === "table" ? [b.head, ...b.rows].map((r) => r.map(words).join("|")).join("\n") : words(b.runs ?? [])))
+    .join("\n");
+};
+
+test("chat formatting leaves Windows paths exactly as written", () => {
+  for (const said of [
+    String.raw`It's in C:\Users\me\.claude\settings.json now`,
+    String.raw`Saved to C:\Projects\_old\house_v2.ply, (D:\a\.b) and "E:\-x\y"`,
+    String.raw`Delete C:\temp\*.log and D:\a\*.tmp`,
+    String.raw`Look in \\server\_share\plans, %USERPROFILE%\.grok\bin, ~\.crosstalk and ..\_lib\a.js`,
+    String.raw`C:\Program Files\.tools\x.exe and src\_lib\a.js`,
+    String.raw`Use \d+\.\d+ to find a number`,
+  ]) assert.equal(asText(said), said);
+  // (bold around a path still works, and a backslash still turns formatting off)
+  const [bold] = parseMarkdown(String.raw`**C:\Users\me\.claude** is it`, { chat: true })[0].runs;
+  assert.deepEqual([bold.text, bold.bold], [String.raw`C:\Users\me\.claude`, true]);
+  assert.equal(asText(String.raw`Use \*stars\* and snake\_case. 1\. not a list`), "Use *stars* and snake_case. 1. not a list");
+});
+
+test("chat formatting keeps code in a list, pasted code and every word around a code fence", () => {
+  const code = "if (a) {\n  b();\n}";
+  const inList = (pad) => `1. Do this:\n\n${pad}\`\`\`js\n${code.split("\n").map((l) => pad + l).join("\n")}\n${pad}\`\`\`\n\n2. Then that`;
+  for (const pad of ["", "  ", "   ", "    ", "        ", "\t"]) assert.equal(asText(inList(pad)), `Do this:\n[${code}]\nThen that`);
+  const pasted = "def f(x):\n    if x:\n        return x * 2";
+  assert.equal(asText(pasted), pasted);
+  assert.equal(asText("```npm test``` runs the tests"), "‹npm test› runs the tests");
+  assert.equal(asText("```const a = 1;\nconst b = 2;\n```"), "[const a = 1;\nconst b = 2;]");
+  assert.equal(asText("````md\n```js\nx\n```\n````"), "[```js\nx\n```]");
+  // (typed by hand: right behind the words, and with more words right behind the code)
+  assert.equal(asText("What's wrong here?```js\nlet a = 1;\n  b();\n```\nThanks"), "What's wrong here?\n[let a = 1;\n  b();]\nThanks");
+  assert.equal(asText("```\nlet a = 1;\nb();``` thanks\n\n```js\nc\n```"), "[let a = 1;\nb();]\nthanks\n[c]");
+  assert.equal(asText("- Here:```js\n  a {\n    b\n  }\n  ```\n- Then that"), "Here:\n[a {\n  b\n}]\nThen that");
+  assert.equal(asText("Type ``` to start code"), "Type ``` to start code");
+  assert.equal(asText("Code starts and ends with ```\n\n```js\na\n```"), "Code starts and ends with ```\n[a]");
+  assert.equal(asText("```js\na(); // ends with ```\nb();\n```\nDone"), "[a(); // ends with ```\nb();]\nDone");
+  assert.equal(asText("## Using C#\n\n### Closed ###"), "Using C#\nClosed");
+  assert.equal(asText("Name: ______ Password: ********"), "Name: ______ Password: ********");
+  const [both] = parseMarkdown("***both***", { chat: true })[0].runs;
+  assert.deepEqual(both, { text: "both", bold: true, italic: true });
+});
+
+test("chat formatting never loses a word, whatever an AI writes", () => {
+  const bits = ["word", "**bold**", "*it*", "***both***", "`code`", "```js\nlet a = 1;\n```", "```one line```", "    ```\n    x y\n    ```", "- item", "  - deeper", "1. first", "> said", "## Head #", "| a | b |\n|---|---|\n| c | d | e |", "[site](https://a.b/c_(d))", "[app.js](src/app.js)", String.raw`C:\a\.b\*.c`, "__init__", "a_b_c", "~~gone~~", "---", "\n", "\n\n", "   ", "\t", "***", "```", "~~~", "|", "\\", "[", "](", "x < y", "<br>", "# ", "#"];
+  let n = 7;
+  const next = (max) => (n = (n * 48271) % 2147483647) % max;
+  const all = (text) => parseMarkdown(text, { chat: true }).flatMap((b) => (b.type === "code" ? [b.lang, b.text] : b.type === "list" ? b.items.flatMap((i) => [i.number, ...i.runs.flatMap((r) => [r.text, r.link, r.file])]) : b.type === "table" ? [b.head, ...b.rows].flat(2).flatMap((r) => [r.text, r.link, r.file]) : (b.runs ?? []).flatMap((r) => [r.text, r.link, r.file]))).join(" ");
+  for (let i = 0; i < 4000; i++) {
+    const text = Array.from({ length: 1 + next(9) }, () => bits[next(bits.length)] + ["", " ", "\n", "\n\n"][next(4)]).join("");
+    const shown = all(text);
+    const lost = (text.replace(/<br>/g, " ").match(/[A-Za-z0-9]+/g) ?? []).filter((w) => !shown.includes(w));
+    assert.deepEqual(lost, [], `lost from ${JSON.stringify(text)}`);
+  }
+});
+
+test("chat formatting stays quick with a long paste", () => {
+  const pastes = { links: "[a](https://x.y/z) ", paths: "C:\\Users\\me\\.git\\a_b.js\n", bold: "**a** b ", code: "`a` b " };
+  for (const [what, bit] of Object.entries(pastes)) {
+    const from = performance.now();
+    parseMarkdown(bit.repeat(5000), { chat: true });
+    const took = performance.now() - from;
+    assert.ok(took < 1000, `5,000 ${what}: ${Math.round(took)} ms`);
+  }
+});
+
+test("reading aloud: a table is said row by row, without its lines", () => {
+  // (the window's own script isn't a module, so this takes the function out of it)
+  const script = fs.readFileSync(path.join(import.meta.dirname, "..", "public", "app.js"), "utf8");
+  const sayable = new Function(`${/^const sayable =[\s\S]*?\.trim\(\);/m.exec(script)[0]}; return sayable;`)();
+  assert.equal(sayable("The plan:\n\n| AI | Work |\n|---|:---:|\n| Claude | **Roof** |\n| Codex | `street.js` |\n\n---\n\n10:30 - 11:00, a || b"), "The plan: AI, Work. Claude, Roof . Codex, street.js. 10:30 - 11:00, a, b");
+});
+
+test("chat formatting shows where a link to a file goes, and keeps web links whole", async (t) => {
+  const { drawChat } = await import("../public/files.js");
+  const node = (tag) => {
+    const children = [];
+    return { tag, style: {}, children, append: (...x) => void children.push(...x), appendChild: (x) => (children.push(x), x), get lastChild() { return children.at(-1); }, get textContent() { return children.map((c) => c.textContent ?? c).join(""); }, set textContent(v) { children.splice(0, children.length, v); } };
+  };
+  globalThis.document = { createElement: node, createTextNode: (s) => s };
+  t.after(() => { delete globalThis.document; });
+  const chat = { words: (s) => [s], code: (spot, name) => { spot.textContent = `‹${name}›`; } };
+  const shown = (text) => drawChat(text, chat).textContent;
+  assert.equal(shown("Open [app.js](src/app.js)"), "Open ‹src/app.js›");
+  assert.equal(shown("Open [`app.js`](src/app.js)"), "Open ‹src/app.js›");
+  assert.equal(shown("Read [the **plan**](docs/plan.md) first"), "Read the plan (‹docs/plan.md›) first");
+  assert.equal(shown("See [app.js](<C:/My work/src/app.js:42>)"), "See ‹C:/My work/src/app.js:42›");
+  assert.equal(shown("See [roof plan.md](roof%20plan.md)"), "See ‹roof plan.md›");
+  assert.equal(shown("See [Setup](#setup)"), "See Setup");
+  assert.equal(shown("[x](javascript:alert(1))"), "x (‹javascript:alert(1)›)");
+  const links = (text) => parseMarkdown(text, { chat: true })[0].runs.filter((r) => r.link).map((r) => r.link);
+  assert.deepEqual(links("[Foo](https://en.wikipedia.org/wiki/Foo_(bar)) and https://en.wikipedia.org/wiki/Foo_(bar)."), ["https://en.wikipedia.org/wiki/Foo_(bar)", "https://en.wikipedia.org/wiki/Foo_(bar)"]);
+  assert.deepEqual(links("(see https://example.com/a)"), ["https://example.com/a"]);
+  // (a made document shows a link's words only, as before)
+  assert.equal(plainText(parseMarkdown("[app.js](src/app.js)")[0].runs), "app.js");
+});
+
 test("documents: Markdown and CSV become real files, with the same words in them", async () => {
   const md = "# Plan\n\nDig, **then** plant & <water>.\n\n1. One\n2. Two\n\n| A | B |\n|---|--:|\n| x | 1 |";
   const pdf = await makeFile("plan.pdf", `${md}\n\nEspañol 你好 안녕 😀`);
@@ -2673,6 +2772,63 @@ test("teamwork: a working AI can check new replies before it finishes, in its ro
   }
 });
 
+test("teamwork: a reply that comes in while an AI is reading the team chat still gets there", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-reading-"));
+  const agents = teamAgents(dir, { claude: { plan: ["Porch finished.", 2600], check: true }, codex: { wait: ["Cabin ready in cedar.glb", 700] } });
+  const t = await start(null, { agents, lookDelay: 30_000 });
+  try {
+    await t.post("/api/room-team", { room: "general", team: true });
+    await t.send("Improve the models together");
+    await t.until(() => toldTo(dir, "claude").length && fs.existsSync(toldTo(dir, "claude")[0].live));
+    // (Windows won't swap a file that's open, so the new copy has to wait for this to close)
+    const open = fs.openSync(toldTo(dir, "claude")[0].live, "r");
+    await t.until((s) => s.messages.some((m) => /cedar/.test(m.text)));
+    await quietFor(150);
+    fs.closeSync(open);
+    await t.until((s) => s.messages.some((m) => m.text === "Porch finished."));
+    assert.match(fs.readFileSync(path.join(dir, "claude.check"), "utf8"), /Cabin ready in cedar\.glb/);
+    assert.deepEqual(fs.readdirSync(t.home).filter((n) => n.startsWith("team-chat-")), []);
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("a team chat that a crash left behind is removed at the next start, and nothing else is", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-crash-"));
+  const put = (folder, file) => (fs.mkdirSync(path.join(home, folder), { recursive: true }), fs.writeFileSync(path.join(home, folder, file), "words"));
+  put("team-chat-aB3dE9", "chat.txt");
+  put("team-chat-aB3dE9", "next.txt");
+  put("team-chat-Zz9yX1", "mine.txt");
+  put("team-chat-notes", "chat.txt");
+  const t = await start(null, { home, agents: [] });
+  try {
+    assert.deepEqual(fs.readdirSync(home).filter((n) => n.startsWith("team-chat-")).sort(), ["team-chat-Zz9yX1", "team-chat-notes"]);
+    assert.ok(fs.existsSync(path.join(home, "team-chat-Zz9yX1", "mine.txt")));
+  } finally {
+    await t.stop();
+  }
+});
+
+test("deleting a room works while one of its files is open in another program", async (t) => {
+  const c = await start("echo");
+  try {
+    const { id } = await (await c.post("/api/rooms/create", { name: "Plans" })).json();
+    const up = await (await fetch(`http://127.0.0.1:${c.port}/api/upload`, { method: "POST", headers: { "X-Crosstalk-Secret": c.secret, "X-File-Name": "plan.docx" }, body: "words" })).json();
+    await c.post("/api/send", { room: id, text: "@Nobody see this", attachments: [{ id: up.id }] });
+    const remove = fs.rmSync;
+    t.mock.method(fs, "rmSync", (p, o) => {
+      if (String(p).endsWith(up.id)) throw Object.assign(new Error("EPERM, Permission denied"), { code: "EPERM" });
+      return remove(p, o);
+    });
+    assert.equal((await c.post("/api/rooms/delete", { room: id })).status, 200);
+    assert.ok(!(await c.state()).rooms.some((r) => r.id === id));
+  } finally {
+    t.mock.restoreAll();
+    await c.stop();
+  }
+});
+
 test("teamwork: continue the owner's work without another go, including after a look, compact and restart", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-houses-"));
   const room = "general";
@@ -2938,7 +3094,7 @@ test("a file named in the chat can be shown in File Explorer, but only one in th
   try {
     const picked = await (await t.post("/api/pick-folder", {})).json();
     const { id } = await (await t.post("/api/rooms/create", { name: "Links", folder: picked.path })).json();
-    const good = ["street (2).html", "houses/red.obj", "houses\\red.obj", "houses", "houses/red.obj:12", path.join(folder, "houses", "red.obj"), "my street/houses/red.obj", folder];
+    const good = ["street (2).html", "houses/red.obj", "houses\\red.obj", "houses", "houses/red.obj:12", "houses/red.obj#L12", "houses/red.obj#L12-L20", path.join(folder, "houses", "red.obj"), "my street/houses/red.obj", folder];
     const bad = ["nothing.txt", "../private/secret.txt", path.join(other, "secret.txt"), "way-out/secret.txt", "\\\\server\\share\\a.txt", "street*.html", "", "C:\\Windows\\win.ini", 7, null];
     if (process.platform !== "win32") good.splice(2, 1);
     const { found } = await (await t.post("/api/find-files", { room: id, names: [...good, ...bad] })).json();

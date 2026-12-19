@@ -62,8 +62,13 @@ function addRuns(box, runs, chat) {
     if (r.strike) wrap("s");
     if (r.code) wrap("code");
     if (chat && !r.link) {
-      if (r.code) chat.code(at, r.text);
+      // (a link to a file shows where it goes, so nothing is hidden and a click can find the file)
+      const named = r.file?.endsWith(r.text) || r.file?.replace(/(:\d+)+$|#L\d.*$/, "").endsWith(r.text);
+      const file = (spot) => (chat.code(spot, r.file), spot);
+      if (named) r.code ? file(at) : at.append(file(el("span")));
+      else if (r.code) chat.code(at, r.text);
       else at.append(...chat.words(r.text));
+      if (r.file && !named) box.append(" (", file(el("span")), ")");
     } else {
       r.text.split("\n").forEach((line, i) => {
         if (i) at.append(el("br"));
