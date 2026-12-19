@@ -177,6 +177,22 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   // (rooms from before each of these existed get the defaults as they are now)
   function fillIn(r) {
     let changed = false;
+    // Older chats have only the system notices. Work backwards in case the first mute was deleted.
+    const muted = new Set(r.muted);
+    const missed = new Map();
+    for (let i = r.messages.length - 1; i >= 0; i--) {
+      const m = r.messages[i];
+      if (m.from === "system") {
+        for (const a of agents) {
+          if (m.text === muteText(a.name, true)) muted.delete(a.id);
+          if (m.text === muteText(a.name, false)) muted.add(a.id);
+        }
+      } else if (!m.muted && muted.size) m.muted = [...muted];
+      if (m.muted) missed.set(m.id, m.muted);
+    }
+    if (missed.size) for (const { replyTo } of r.messages) {
+      if (replyTo && missed.has(replyTo.id)) replyTo.muted = missed.get(replyTo.id);
+    }
     if (!r.choices) (r.choices = structuredClone(defaults)), (changed = true);
     if (!r.quiet) (r.quiet = [...settings.quiet]), (changed = true);
     r.worktrees ??= {};
@@ -305,7 +321,12 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   function post(room, from, text, hop = 0, attachments = [], { replyTo = null, voice = false, ask = null } = {}) {
     const m = { id: randomBytes(6).toString("hex"), from, text, at: Date.now(), hop };
     if (attachments.length) m.attachments = attachments;
-    if (replyTo) m.replyTo = replyTo;
+    if (room.muted.length && from !== "system") m.muted = [...room.muted];
+    if (replyTo) {
+      // Keep the original's mute list with the quote, even if the original is deleted later.
+      const muted = room.messages.findLast((x) => x.id === replyTo.id)?.muted;
+      m.replyTo = muted ? { ...replyTo, muted } : replyTo;
+    }
     if (voice) m.voice = true;
     if (ask) m.ask = ask;
     room.messages.push(m);
@@ -346,10 +367,13 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     // (who's here changes as AIs are connected, so every message says who's here now, not just the first one)
     const here = `AIs in this room right now: you (@${agent.name})${others ? `, ${others}` : ""}. Any AI not listed can't answer right now; if the owner talks to one, say so instead of answering for it.`;
     // (and who's at work on what, so two don't do the same thing)
+    // A quote or a preview can point back to a message the AI missed while muted.
+    const visible = (m) => m.from === agent.id || !m.muted?.includes(agent.id);
     const atWork = agents
       .filter((a) => a.id !== agent.id && (busy.get(key(room, a.id)) ?? 0) > (looking.has(key(room, a.id)) ? 1 : 0))
       .map((a) => {
-        const on = working.get(key(room, a.id))?.about;
+        const w = working.get(key(room, a.id));
+        const on = w?.about && visible(w.about) ? w.about : null;
         return `${a.name}${on?.text ? ` (on ${on.from === "owner" ? "the owner's" : `${byId(on.from)?.name ?? "a"}${on.from === "system" ? "" : "'s"}`} message "${on.text}")` : ""}`;
       });
     const now = atWork.length ? `\nAt work right now, with nothing to show yet: ${atWork.join(", ")}.` : "";
@@ -384,7 +408,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       const whole = m.replyTo.cut && !fresh.some((x) => x.id === m.replyTo.id) && room.messages.find((x) => x.id === m.replyTo.id);
       return whole ? whole.text.slice(0, MAX_QUOTED) : m.replyTo.text;
     };
-    const about = (m) => (m.replyTo ? `(replying to this message from ${m.replyTo.from === agent.id ? "you" : who(m.replyTo)}: "${quoted(m)}")\n` : "") + (m.voice ? "(said out loud, hands-free: the answers are read aloud, so keep yours short and easy to listen to, unless the owner asks for more)\n" : "");
+    const about = (m) => (m.replyTo && visible(m.replyTo) ? `(replying to this message from ${m.replyTo.from === agent.id ? "you" : who(m.replyTo)}: "${quoted(m)}")\n` : "") + (m.voice ? "(said out loud, hands-free: the answers are read aloud, so keep yours short and easy to listen to, unless the owner asks for more)\n" : "");
     const chat = fresh.map((m) => `[${who(m)}] ${about(m)}${m.text}${m.ask ? `\n${choicesText(m.ask)}` : ""}${attached(m)}`).join("\n\n");
     const folders = room.shared.length ? `\n\nShared folders you can read: ${room.shared.join("; ")}` : "";
     let project = "";
@@ -513,13 +537,14 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   // read, or CrossTalk saves their files for them, one answer's at a time, never over a file that changed while they
   // were answering.
   const folderTurns = new Map(); // folder → the turn using it
+  const inFolder = new Map(); // "room|agent" → only the current job, through its last save
   const folderSaves = new Map(); // folder → the last save there (the next one waits for it)
   const savedThere = new Map(); // folder → the files CrossTalk saved there while an AI was editing: { rel, now }
   const folderKey = (folder) => path.resolve(folder).toLowerCase();
-  function saveThere(files, folder, mayReplace) {
+  function saveThere(files, folder, mayReplace, maySave) {
     const at = folderKey(folder);
     const job = (folderSaves.get(at) ?? Promise.resolve()).then(async () => {
-      const done = await saveInFolder(files, folder, mayReplace);
+      const done = await saveInFolder(files, folder, mayReplace, maySave);
       // (so an AI editing there now isn't said to have made these)
       if (folderTurns.has(at)) {
         const log = savedThere.get(at) ?? savedThere.set(at, []).get(at);
@@ -571,9 +596,11 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     const cut0 = trimmed.get(room) ?? 0;
     // (after a compact: the messages since, as far back as a new conversation gets, on top of its summary)
     // (and never anything from while it was muted: `floor`)
-    const from = Math.max(s.floor ?? 0, started ? (s.seen ?? 0) : s.summary ? Math.max(s.seen ?? 0, upTo - contextSize) : Math.max(0, upTo - contextSize));
+    const recent = Math.max(s.floor ?? 0, upTo - contextSize);
+    const from = started ? Math.max(s.floor ?? 0, s.seen ?? 0) : s.summary ? Math.max(recent, s.seen ?? 0) : recent;
     const fresh = room.messages.slice(from, upTo).filter((m) => m.from !== id);
     if (!fresh.length) return; // (woken twice for the same messages: it has answered them already)
+    if (room.folder && !room.coding) inFolder.set(k, job);
     activity.set(k, "thinking");
     broadcast();
     try {
@@ -620,10 +647,11 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       const limit = look ? 3 * minute : limitNow();
       const about = fresh.filter((m) => m.from !== "system").at(-1);
       const aboutText = about && ((about.text || (about.attachments ?? []).map((a) => a.name).join(", ")).replace(/\s+/g, " ").trim());
-      const w = { room: room.id, agent: id, since: Date.now(), limit, about: about ? { from: about.from, text: aboutText.length > 80 ? `${aboutText.slice(0, 79)}…` : aboutText } : null, look: Boolean(look), last: Date.now(), steps: [{ do: "start", what: "", at: Date.now() }], timer: null, told: 0 };
+      const w = { room: room.id, agent: id, since: Date.now(), limit, about: about ? { from: about.from, muted: about.muted, text: aboutText.length > 80 ? `${aboutText.slice(0, 79)}…` : aboutText } : null, look: Boolean(look), last: Date.now(), steps: [{ do: "start", what: "", at: Date.now() }], timer: null, told: 0 };
       working.set(k, w);
       tellSteps(k);
-      const run = runAgent(agent, prompt(room, agent, moved ? room.messages.slice(Math.max(0, upTo - contextSize), upTo).filter((m) => m.from !== id) : fresh, !again, intro + extra + switched + (look ? "" : again && (s.coding ?? "") !== codeNow ? (code.text ? `${code.text}\n\n` : "What you may do here changed: you can read files, but not change them.\n\n") : !again && code.text ? `${code.text}\n\n` : ""), s.summary, rules, again && (s.rules ?? "") !== rulesNow, mem, again && (s.memory ?? "") !== memNow), {
+      const chat = moved ? room.messages.slice(recent, upTo).filter((m) => m.from !== id) : fresh;
+      const run = runAgent(agent, prompt(room, agent, chat, !again, intro + extra + switched + (look ? "" : again && (s.coding ?? "") !== codeNow ? (code.text ? `${code.text}\n\n` : "What you may do here changed: you can read files, but not change them.\n\n") : !again && code.text ? `${code.text}\n\n` : ""), s.summary, rules, again && (s.rules ?? "") !== rulesNow, mem, again && (s.memory ?? "") !== memNow), {
         ...pick,
         cwd,
         session: again ? s.session : moved ? null : s.session,
@@ -653,7 +681,10 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         activity.delete(k);
         return broadcast();
       }
-      room.sessions[id] = { session: out.session ?? (moved ? null : s.session), seen: Math.max(0, upTo - ((trimmed.get(room) ?? 0) - cut0)), rules: rulesNow, memory: memNow, model: modelNow, modelName, cwd, coding: look ? s.coding : codeNow, ...(look ? { model: s.model, modelName: s.modelName } : {}) };
+      // It may have been muted and unmuted while the tool was finishing.
+      const floor = room.sessions[id]?.floor;
+      const seen = Math.max(floor ?? 0, upTo - ((trimmed.get(room) ?? 0) - cut0));
+      room.sessions[id] = { session: out.session ?? (moved ? null : s.session), seen, floor, rules: rulesNow, memory: memNow, model: modelNow, modelName, cwd, coding: look ? s.coding : codeNow, ...(look ? { model: s.model, modelName: s.modelName } : {}) };
       if (!look) owed.delete(k);
       record(room, id, out.usage);
       checkLimits(id, { thread: id === "codex" ? out.session : null });
@@ -664,10 +695,16 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       const { text: said, files: blocks } = extractFiles(out.text.trim());
       const toSave = blocks.filter((f) => f.save);
       const files = blocks.filter((f) => !f.save);
-      const kept = folder && toSave.length && !off() ? await saveThere(toSave, folder, mayReplace) : { saved: [], problems: [], aside: [] };
+      // The folder was picked for this turn. Switching writing code affects the next one.
+      const maySave = () => !off() && rooms.includes(room) && accessOf(room, id) !== "read";
+      const kept = folder && toSave.length && maySave() ? await saveThere(toSave, folder, mayReplace, maySave) : { saved: [], problems: [], aside: [] };
+      // Each file tried has either a save or a problem. Report any left when saving couldn't start or continue.
+      const skipped = toSave.slice(kept.saved.length + kept.problems.length);
+      if (skipped.length && !off()) {
+        const why = look ? "was only having a quick look. Ask it to add that if you want it." : "can't write in this room's folder for this answer. Check Project settings.";
+        kept.problems.push(`${skipped.map((f) => f.name.slice(0, 120)).join(", ")} wasn't saved: ${agent.name} ${why}`);
+      }
       for (const f of kept.aside) kept.problems.push(`${f.rel} changed while ${agent.name} was answering, so its version was saved as ${f.as}.`);
-      if (toSave.length && look && !off()) kept.problems.push(`${toSave.map((f) => f.name.slice(0, 120)).join(", ")} wasn't saved: ${agent.name} was only having a quick look. Ask it to add that if you want it.`);
-      else if (toSave.length && !folder && !off()) kept.problems.push(`${toSave.map((f) => f.name.slice(0, 120)).join(", ")} wasn't saved: ${agent.name} can't write in this room's folder. You can let it in Project settings.`);
       if (kept.saved.length) {
         room.made = [...new Set([...room.made, ...kept.saved.filter((f) => !f.replaced).map((f) => f.rel)])].slice(-2000);
         save(room);
@@ -691,6 +728,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       const remembered = () => saved.length && post(room, "system", `${agent.name} saved to this room's memory: ${saved.map((n) => `"${n.text}"`).join(", ")}. See it (or remove it) in Project settings.`);
       if (open && !ask && !files.length && !toSave.length && (!text || PASS.test(text))) return [remembered(), tellWork()].some(Boolean) || broadcast(); // (nothing to add: stays quiet)
       const made = files.length ? await saveOutputs(files, filesDir) : { attachments: [], problems: [] };
+      if (off()) return tellWork() || broadcast();
       if (!text && !ask && !made.attachments.length) return [remembered(), tellWork(), ...made.problems.map((p) => post(room, "system", `From ${agent.name}: ${p}`))].some(Boolean) || post(room, "system", `${agent.name} answered with an empty message.`);
       const reply = post(room, id, ask ? [text, ask.question].filter(Boolean).join("\n\n") : text, hop + 1, made.attachments, { ask });
       remembered();
@@ -723,6 +761,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       if (look) return activity.delete(k), broadcast();
       post(room, "system", `${agent.name} couldn't answer: ${err.message}${err.late ? " You can change the time limit in Settings." : ""}`);
     } finally {
+      if (inFolder.get(k) === job) inFolder.delete(k);
       stoppers.delete(k);
     }
   }
@@ -879,11 +918,13 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     if (paused || !agent || !ready(agent) || spent.has(id) || !rooms.includes(room) || !s?.session) return;
     const k = key(room, id);
     const before = room.usage[id]?.context ?? null;
+    const job = { off: false };
+    if (room.folder && !room.coding) inFolder.set(k, job);
     activity.set(k, "compacting");
     broadcast();
     try {
       const pick = await runChoice(agent, room.choices[id]);
-      if (paused || !rooms.includes(room)) return;
+      if (job.off || paused || !rooms.includes(room)) return;
       const out = await runAgent(agent, COMPACT, {
         ...pick,
         cwd: s.cwd && fs.existsSync(s.cwd) ? s.cwd : workDir(room, id),
@@ -893,20 +934,24 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         readable: [filesDir, ...(room.folder && accessOf(room, id) !== "write" ? [room.folder] : []), ...room.shared.filter((p) => p !== room.folder || accessOf(room, id) !== "write")].filter((p) => fs.existsSync(p)),
         onKill: (stop) => stoppers.set(k, stop),
       });
-      if (!rooms.includes(room)) return;
+      if (job.off || !rooms.includes(room)) return;
       const summary = out.text.trim().slice(0, 12_000);
       if (!summary) throw new Error("it answered with an empty summary.");
       record(room, id, out.usage ? { ...out.usage, context: null } : null);
-      room.sessions[id] = { session: null, seen: s.seen ?? room.messages.length, summary, floor: s.floor };
+      const { seen = room.messages.length, floor } = room.sessions[id];
+      room.sessions[id] = { session: null, seen, summary, floor };
       if (room.usage[id]) room.usage[id].context = Math.ceil(summary.length / 4); // (about how big it starts again)
       activity.delete(k);
       post(room, "system", `${agent.name}'s conversation here was compacted${before ? ` (it was about ${tokensText(before)} tokens)` : ""}. It carries on from its own summary next time.`);
     } catch (err) {
       activity.delete(k);
+      if (job.off) return;
       const gone = outOfUsage(err.message);
       if (gone && !paused && rooms.includes(room)) ranOut(room, agent, gone);
       else if (!paused && rooms.includes(room)) post(room, "system", `Couldn't compact ${agent.name}'s conversation: ${err.message}`);
     } finally {
+      if (inFolder.get(k) === job) inFolder.delete(k);
+      if (job.off) activity.delete(k);
       stoppers.delete(k);
       broadcast();
     }
@@ -965,17 +1010,21 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
 
   // Mute: the AI stops hearing the chat in this room (it's still connected, and still in other rooms). Unmuted, it
   // carries on from then: nothing said while it was muted reaches it.
+  function muteText(name, on) {
+    return on ? `${name} is muted in this room: it doesn't hear the chat until it's unmuted.` : `${name} is back: it hears the chat again from here on.`;
+  }
   function setMuted(room, id, on) {
     const i = room.muted.indexOf(id);
     if (on && i < 0) {
       room.muted.push(id);
+      for (const job of jobs.get(key(room, id)) ?? []) job.off = true;
       stoppers.get(key(room, id))?.(); // (stops it if it's answering right now)
     } else if (!on && i >= 0) {
       room.muted.splice(i, 1);
       room.sessions[id] = { ...(room.sessions[id] ?? {}), seen: room.messages.length, floor: room.messages.length };
     } else return;
     save(room);
-    post(room, "system", on ? `${byId(id).name} is muted in this room: it doesn't hear the chat until it's unmuted.` : `${byId(id).name} is back: it hears the chat again from here on.`);
+    post(room, "system", muteText(byId(id).name, on));
   }
 
   // ---------- plan limits (see limits.mjs) ----------
@@ -1793,13 +1842,23 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           if (!room?.folder) return reply(res, 400, "This room has no folder of its own.");
           const can = pickedAccess(body, room.folder);
           if (can.no) return reply(res, 400, can.no);
-          const was = agents.map((a) => accessOf(room, a.id)).join();
+          const changed = agents.filter((a) => accessOf(room, a.id) !== accessOf(can, a.id));
           room.access = can.access;
           room.accessFor = can.accessFor;
           save(room);
-          if (agents.map((a) => accessOf(room, a.id)).join() === was) broadcast();
+          if (!changed.length) broadcast();
           else {
             post(room, "system", `You changed what the AIs can do in ${room.folder}. ${accessText(room)}`.replace(" You can change this in Project settings.", ""));
+            // Any change except gaining both permissions takes away reading or writing.
+            for (const a of changed) {
+              const k = key(room, a.id);
+              const job = inFolder.get(k);
+              if (!job || job.off || accessOf(room, a.id) === "both") continue;
+              job.off = true;
+              stoppers.get(k)?.();
+              rounds.get(room.id)?.asked.delete(a.id);
+              post(room, "system", `CrossTalk stopped ${a.name} because you reduced its folder permissions.`);
+            }
           }
           return reply(res, 200, { ok: true }, "application/json");
         }

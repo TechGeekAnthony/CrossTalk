@@ -10,6 +10,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { MAKERS } from "./documents.mjs";
 import { makeFile } from "./outputs.mjs";
 
 //
@@ -83,32 +84,67 @@ export function changedSince(file, at) {
   return Boolean(s) && Math.floor(Math.max(s.mtimeMs, s.birthtimeMs)) > at;
 }
 
+// A hard link makes the finished file appear all at once. Some drives only allow a copy.
+// Either way, a name taken at the last moment means we need another one.
+function addNew(tmp, file) {
+  try {
+    fs.linkSync(tmp, file);
+  } catch (err) {
+    if (err.code === "EEXIST") return false;
+    try {
+      fs.copyFileSync(tmp, file, fs.constants.COPYFILE_EXCL);
+    } catch (copyErr) {
+      if (copyErr.code === "EEXIST") return false;
+      throw copyErr;
+    }
+  }
+  return true;
+}
+
 // Saves what an AI put in ```save: blocks. `mayReplace(rel, file)` says whether a file that's there already can be
 // written over: true, false, or "changed" when someone else changed it while this AI was answering. If not, it's saved
 // next to it as "name (2).ext", so nobody's work is lost. Returns { saved: [{ rel, replaced }], problems, aside }:
 // aside are the ones saved next to a file that changed, { rel, as }.
-export async function saveInFolder(files, folder, mayReplace = () => true) {
+export async function saveInFolder(files, folder, mayReplace = () => true, maySave = () => true) {
   const saved = [];
   const problems = [];
   const aside = [];
   // (a file it saved itself, earlier in this same answer, is its own to replace)
   const may = (to) => saved.some((x) => x.rel === to.rel) || mayReplace(to.rel, to.file);
   for (const f of files) {
+    if (!maySave()) break;
     try {
-      let to = placeFor(folder, f.name);
-      const made = await makeFile(path.basename(to.rel), f.content);
-      const named = (base) => placeFor(folder, path.posix.join(path.posix.dirname(to.rel), base));
-      if (made.name !== path.basename(to.rel)) to = named(made.name); // (report.doc is made as report.docx)
+      const asked = placeFor(folder, f.name);
+      const named = (base) => placeFor(folder, path.posix.join(path.posix.dirname(asked.rel), base));
+      const { base, name, ext } = path.parse(asked.rel);
+      const converted = MAKERS[ext.toLowerCase()]?.[1]; // (report.doc is made as report.docx)
+      const before = converted && converted !== ext ? named(name + converted) : asked;
+      const made = await makeFile(base, f.content);
+      // Making a document takes time. Check the path, the file and the owner's permission again.
+      let to = named(made.name);
       const end = path.extname(made.name);
       const wanted = to.rel;
-      const changed = to.exists && may(to) === "changed";
-      for (let n = 2; to.exists && (changed || may(to) !== true); n++) to = named(`${path.basename(made.name, end)} (${n})${end}`);
+      const existed = wanted === asked.rel ? asked.exists : before.exists;
+      let changed = to.exists && (!existed || may(to) === "changed");
+      let n = 2;
+      const next = () => named(`${path.basename(made.name, end)} (${n++})${end}`);
+      while (to.exists && (changed || may(to) !== true)) to = next();
+      if (!maySave()) break;
       fs.mkdirSync(path.dirname(to.file), { recursive: true });
-      // (written next to it first, so a file is never left half-written)
+      // Only clean up a temporary file we created, even when the write fails halfway.
       const tmp = `${to.file}.${process.pid}.crosstalk`;
+      const fd = fs.openSync(tmp, "wx");
       try {
-        fs.writeFileSync(tmp, made.data, { flag: "wx" });
-        fs.renameSync(tmp, to.file);
+        try {
+          fs.writeFileSync(fd, made.data);
+        } finally {
+          fs.closeSync(fd);
+        }
+        if (to.exists) fs.renameSync(tmp, to.file);
+        else while (!addNew(tmp, to.file)) {
+          changed = true;
+          do to = next(); while (to.exists);
+        }
       } finally {
         fs.rmSync(tmp, { force: true });
       }

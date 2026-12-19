@@ -50,7 +50,8 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   stays quiet if not. @mention an AI (`@Claude`, `@Codex`) to talk to just that one. An AI can be set to answer only
   when @mentioned (click it on the left; Settings has the default for new rooms), which saves usage.
 - **Mute:** a muted AI stops hearing the chat in that room, even @mentions, but stays connected and keeps working in
-  your other rooms. When unmuted, it carries on from then, without what was said while it was muted.
+  your other rooms. When unmuted, it carries on from then. Quotes and previews of other AIs' work leave out messages
+  posted during the mute. You can still quote earlier messages, including the AI's own answers.
 - **Custom instructions:** Settings → Instructions has instructions for every AI and for each one (like "Claude is the
   reviewer, Codex writes the plan"), and each room can add its own (the Instructions button). They're sent with an
   AI's first message in a conversation, and again when you change them.
@@ -123,8 +124,10 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   saves it, only inside that folder. Claude and Codex take turns there, so they don't write over each
   other; the others answer at the same time, and if a file changed meanwhile, theirs is saved next to it under a new
   name. (Or let Claude and Codex **work at the same time**, when you make the room or later in **Project settings**: CrossTalk then saves their files too, so Codex
-  can't run programs there.) CrossTalk lists what each one changed. It
-  can't undo a change, so keep a copy of what matters or use git.
+  can't run programs there.) If you take away read or write access while an AI is working in the folder, CrossTalk
+  stops that AI and tells you in the chat. Other AIs carry on, and anyone waiting starts with the new permissions.
+  Turning **AIs writing code** on or off affects the next answer. CrossTalk lists what each AI changed and tells
+  you if it couldn't save a file. It can't undo a change, so keep a copy of what matters or use git.
 - **Find a file from the chat:** a file or folder named in the chat is a link when it's in the room's own folders. Click
   it and File Explorer opens with it picked out; CrossTalk never opens or runs the file itself. The 📂 on a shared file
   does the same for CrossTalk's copy of it.
