@@ -84,9 +84,17 @@ export const claudeAdapter = {
   },
 };
 
-// Token use, from what each tool prints with its answer: { in, out } for this run (everything it read and wrote,
-// over every step), and { context, window } for how full the conversation is now (null where the tool doesn't say).
+// Token use: { in, out } for this run, or for the whole conversation on tools marked cumulativeUsage.
+// { context, window } say how full the conversation is now (null where the tool doesn't say).
 const n = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0);
+// Both tools include thinking in output_tokens. A missing count leaves the last reading in place.
+function runningUsage(u) {
+  return {
+    in: u.input_tokens == null ? null : n(u.input_tokens),
+    out: u.output_tokens == null ? null : n(u.output_tokens),
+    context: null, window: null,
+  };
+}
 export function claudeUsage(j) {
   const u = j.usage ?? {};
   const read = (x) => n(x.input_tokens) + n(x.cache_read_input_tokens) + n(x.cache_creation_input_tokens);
@@ -169,6 +177,7 @@ export const CODEX_ONLY_HERE = ["exclude_tmpdir_env_var=true", "exclude_slash_tm
 
 export const codexAdapter = {
   steps: "codex",
+  cumulativeUsage: true,
   newSession: null, // Codex makes its own id; CrossTalk reads it from the first answer
   args: ({ session, outFile, pictures = [], model, effort, context, writable = null }) => {
     // (writing code: its sandbox lets it change only the folder it runs in, its own copy of the project)
@@ -201,7 +210,7 @@ export const codexAdapter = {
       }
       if (e.type === "thread.started" && e.thread_id) thread = e.thread_id;
       if (e.type === "item.completed" && e.item?.type === "agent_message" && e.item.text) last = e.item.text;
-      if (e.type === "turn.completed" && e.usage) usage = { in: n(e.usage.input_tokens), out: n(e.usage.output_tokens) + n(e.usage.reasoning_output_tokens), context: null, window: null };
+      if (e.type === "turn.completed" && e.usage) usage = runningUsage(e.usage);
       if (e.type === "error" || e.type === "turn.failed") throw toolError(String(e.message ?? e.error?.message ?? "Codex reported an error."));
     }
     if (usage && thread) Object.assign(usage, codexContext(thread));
@@ -324,6 +333,7 @@ export const grokAdapter = {
 export const AGY_DENY = ["write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"];
 export const agyAdapter = {
   steps: "gemini",
+  cumulativeUsage: true,
   newSession: null,
   input: (prompt) => JSON.stringify({ event: "user", message: { content: prompt } }) + "\n",
   args: ({ session, readable = [], model }) => [
@@ -361,7 +371,13 @@ export const agyAdapter = {
     if (!result) throw new Error("Gemini didn't send an answer CrossTalk could read.");
     if (result.status && result.status !== "SUCCESS") throw toolError(String(result.error?.message ?? result.error ?? `Gemini stopped (${result.status}).`));
     const u = result.usage;
-    const usage = u ? { in: n(u.input_tokens), out: n(u.output_tokens) + n(u.thinking_tokens), context: lastStep ? n(lastStep.total_tokens) || n(lastStep.input_tokens) + n(lastStep.output_tokens) : null, window: null } : null;
+    const usage = u ? runningUsage(u) : null;
+    // Gemini leaves cached reads out of both totals. Only the last step's reads belong in its context.
+    if (usage?.in != null) usage.in += n(u.cache_read_tokens);
+    if (usage && lastStep) {
+      const total = n(lastStep.total_tokens) || n(lastStep.input_tokens) + n(lastStep.output_tokens);
+      usage.context = total + n(lastStep.cache_read_tokens);
+    }
     return { text: String(result.response ?? text), session: result.conversation_id ?? id, usage };
   },
 };

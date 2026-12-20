@@ -394,15 +394,28 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
 
   // ---------- waking the AIs ----------
 
-  // Tokens each AI used in a room (added up), and how full its conversation is (the latest run says).
-  function record(room, id, u) {
-    if (!u) return;
+  // Room totals span conversations. Only subtract a previous report from the same conversation.
+  function record(room, agent, { session, usage: u }, previous) {
+    const id = agent.id;
+    const cumulative = agent.adapter.cumulativeUsage;
+    const resumed = previous?.session && (session == null || session === previous.session);
+    const last = cumulative && resumed ? previous.tokenTotals : null;
+    if (!u) return cumulative ? last : undefined;
     const r = (room.usage[id] ??= { in: 0, out: 0, runs: 0, context: null, window: null });
-    r.in += u.in || 0;
-    r.out += u.out || 0;
+    const totals = cumulative ? { ...last } : undefined;
+    for (const field of ["in", "out"]) {
+      const total = u[field];
+      if (total == null) continue;
+      if (totals) totals[field] = total;
+      // Older rooms saved only the sum. Keep it and count any excess on this first report.
+      // A known counter that goes backwards has started over.
+      if (last === undefined) r[field] = Math.max(r[field], total);
+      else r[field] += last && total >= last[field] ? total - last[field] : total;
+    }
     r.runs += 1;
     if (u.context) r.context = u.context;
     if (u.window) r.window = u.window;
+    return totals;
   }
 
   // The owner's instructions for one AI in one room: for every AI, for this one, and for this room.
@@ -790,9 +803,9 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       // It may have been muted and unmuted while the tool was finishing.
       const floor = room.sessions[id]?.floor;
       const seen = Math.max(floor ?? 0, upTo - ((trimmed.get(room) ?? 0) - cut0));
-      room.sessions[id] = { session: out.session ?? (moved ? null : s.session), seen, floor, rules: rulesNow, memory: memNow, model: modelNow, modelName, cwd, coding: look ? s.coding : codeNow, ...(look ? { model: s.model, modelName: s.modelName } : {}) };
+      const tokenTotals = record(room, agent, out, again ? s : null);
+      room.sessions[id] = { session: out.session ?? (moved ? null : s.session), seen, floor, tokenTotals, rules: rulesNow, memory: memNow, model: modelNow, modelName, cwd, coding: look ? s.coding : codeNow, ...(look ? { model: s.model, modelName: s.modelName } : {}) };
       if (!look) owed.delete(k);
-      record(room, id, out.usage);
       checkLimits(id, { thread: id === "codex" ? out.session : null });
       activity.delete(k);
       // (stopped just as it finished: its answer isn't posted and its files aren't saved, as if it had stopped in time)
@@ -821,7 +834,12 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         for (const p of kept.problems) post(room, "system", `From ${agent.name}: ${p}`);
         return told || kept.problems.length > 0;
       };
-      if (off()) return tellWork() || broadcast();
+      // With no message to post, save the latest counts and the conversation's place ourselves.
+      const silent = () => {
+        save(room);
+        broadcast();
+      };
+      if (off()) return tellWork() || silent();
       const { text: rest, notes } = extractMemory(said);
       const { text, ask } = extractAsk(rest); // (a question with choices: buttons under its answer)
       // (notes it saved: this room's memory, which every AI here gets from their next message)
@@ -832,9 +850,9 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         save(room);
       }
       const remembered = () => saved.length && post(room, "system", `${agent.name} saved to this room's memory: ${saved.map((n) => `"${n.text}"`).join(", ")}. See it (or remove it) in Project settings.`);
-      if (open && !ask && !files.length && !toSave.length && (!text || PASS.test(text))) return [remembered(), tellWork()].some(Boolean) || broadcast(); // (nothing to add: stays quiet)
+      if (open && !ask && !files.length && !toSave.length && (!text || PASS.test(text))) return [remembered(), tellWork()].some(Boolean) || silent(); // (nothing to add: stays quiet)
       const made = files.length ? await saveOutputs(files, filesDir) : { attachments: [], problems: [] };
-      if (off()) return tellWork() || broadcast();
+      if (off()) return tellWork() || silent();
       if (!text && !ask && !made.attachments.length) return [remembered(), tellWork(), ...made.problems.map((p) => post(room, "system", `From ${agent.name}: ${p}`))].some(Boolean) || post(room, "system", `${agent.name} answered with an empty message.`);
       const reply = post(room, id, ask ? [text, ask.question].filter(Boolean).join("\n\n") : text, hop + 1, made.attachments, { ask });
       remembered();
@@ -1046,7 +1064,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       if (job.off || !rooms.includes(room)) return;
       const summary = out.text.trim().slice(0, 12_000);
       if (!summary) throw new Error("it answered with an empty summary.");
-      record(room, id, out.usage ? { ...out.usage, context: null } : null);
+      record(room, agent, out, s);
       const { seen = room.messages.length, floor } = room.sessions[id];
       room.sessions[id] = { session: null, seen, summary, floor };
       if (room.usage[id]) room.usage[id].context = Math.ceil(summary.length / 4); // (about how big it starts again)

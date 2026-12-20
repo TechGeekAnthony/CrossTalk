@@ -20,6 +20,9 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 - **Tokens and context:** under each AI on the left, a bar shows how full its conversation in this room is (its context
   window, where its tool says how big that is), and clicking the AI shows the tokens it has used in the room. Codex can
   be set to its larger context window (more usage). Each AI's own tool reports these numbers with its answers.
+  For Codex and Gemini, CrossTalk counts only the increase in each conversation's running total. Input includes
+  cached reads, and output already includes thinking. Gemini's context includes the cached reads from its last step.
+  Older rooms keep their saved counts, which may be high. The first report after upgrading sets the new starting point.
 - **Compact:** "Compact" under an AI (or "Compact all AIs here") asks it for a summary of its conversation, then
   carries on from that in a new one, freeing up its context window. It uses a little of your plan, like any answer.
 - **Plan limits and usage alerts:** Settings → Usage shows how much of each AI's 5-hour and weekly limits you've used,

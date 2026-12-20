@@ -911,15 +911,183 @@ test("each room counts the tokens its AIs use and how full their conversations a
   }
 });
 
+// Feed the real parsers a sequence of conversation totals from stand-ins.
+function tokenAgent(id, reports) {
+  const agent = AGENTS.find((a) => a.id === id);
+  const args = ({ session }) => {
+    const report = reports.shift();
+    const [input, output, text = "done", thread = session ?? "fake-first"] = Array.isArray(report) ? report : [];
+    const usage = report.usage ?? (input === null ? undefined : { input_tokens: input, output_tokens: output });
+    const events = id === "codex" ? [
+      { type: "thread.started", thread_id: thread },
+      { type: "item.completed", item: { type: "agent_message", text } },
+      { type: "turn.completed", usage },
+    ] : [
+      { event: "init", conversation_id: thread },
+      { event: "step_update", step_update: { usage: report.step ?? { total_tokens: 73 } } },
+      { event: "result", result: { status: "SUCCESS", response: text, usage } },
+    ];
+    return ["-e", "process.stdin.resume();console.log(process.argv[1])", events.map((e) => JSON.stringify(e)).join("\n")];
+  };
+  return { ...agent, exe: process.execPath, adapter: { ...agent.adapter, args } };
+}
+
+for (const id of ["codex", "gemini"]) {
+  test(id + " counts only new tokens across replies, a restart and a compact", async () => {
+    const agents = [tokenAgent(id, [
+      [100, 10], [145, 16], [170, 20, "PASS"], [190, 23], [210, 25, "summary"],
+      [300, 40, "new conversation", "fake-second"], [325, 44],
+    ])];
+    let t = await start(null, { agents, keepHome: true });
+    const usage = (s) => s.rooms.find((r) => r.id === "general").usage[id];
+    const check = async (runs, input, output) => {
+      await t.send("continue");
+      const u = usage(await t.until((s) => usage(s)?.runs === runs));
+      assert.deepEqual([u.in, u.out], [input, output]);
+      if (id === "gemini") assert.equal(u.context, 73);
+    };
+    try {
+      await check(1, 100, 10);
+      await check(2, 145, 16);
+      await check(3, 170, 20);
+      await t.stop();
+      t = await start(null, { agents, home: t.home, keepHome: true });
+      assert.equal(usage(await t.state()).runs, 3, "a silent reply is saved too");
+      await check(4, 190, 23);
+      await t.post("/api/compact", { room: "general", id });
+      const compact = usage(await t.until((s) => usage(s)?.runs === 5));
+      assert.deepEqual([compact.in, compact.out, compact.context], [210, 25, 2]);
+      await check(6, 510, 65);
+      await check(7, 535, 69);
+    } finally {
+      await t.stop();
+      fs.rmSync(t.home, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+}
+
+test("running token totals stay separate by room and handle repeated, missing and reset reports", async () => {
+  const agents = [tokenAgent("codex", [
+    [100, 20], [250, 50], [100, 20], [null, null], [115, 23], [8, 2], [104, 25, "changed", "fake-other"],
+  ])];
+  const t = await start(null, { agents });
+  try {
+    const { id } = await (await t.post("/api/rooms/create", { name: "Other", team: false })).json();
+    const check = async (room, answers, input, output) => {
+      await t.post("/api/send", { room, text: "continue" });
+      const s = await t.until((s) => s.messages.filter((m) => m.from === "codex").length === answers, 5000, room);
+      const u = s.rooms.find((r) => r.id === room).usage.codex;
+      assert.deepEqual([u.in, u.out], [input, output]);
+    };
+    await check("general", 1, 100, 20);
+    await check(id, 1, 250, 50);
+    await check("general", 2, 100, 20);
+    await check("general", 3, 100, 20);
+    await check("general", 4, 115, 23);
+    await check("general", 5, 123, 25);
+    await check("general", 6, 227, 50);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("an incomplete report doesn't make the next answer count old tokens again", async () => {
+  const agents = ["codex", "gemini"].map((id) => tokenAgent(id, [
+    [100, 20], [105], [undefined, 22], [110, 25],
+  ]));
+  const t = await start(null, { agents });
+  try {
+    for (const [runs, input, output] of [[1, 100, 20], [2, 105, 20], [3, 105, 22], [4, 110, 25]]) {
+      await t.send("continue");
+      const s = await t.until((s) => agents.every((a) => s.rooms[0].usage[a.id]?.runs === runs));
+      for (const a of agents) {
+        const u = s.rooms[0].usage[a.id];
+        assert.deepEqual([u.in, u.out], [input, output], a.id);
+      }
+    }
+  } finally {
+    await t.stop();
+  }
+});
+
+test("older rooms keep their saved token counts without adding an entire running total again", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-old-tokens-"));
+  fs.writeFileSync(path.join(home, "chat.json"), JSON.stringify({
+    sessions: { codex: { session: "fake-first", seen: 0 } },
+    usage: { codex: { in: 400, out: 60, runs: 3, context: null, window: null } },
+  }));
+  const t = await start(null, { home, agents: [tokenAgent("codex", [[205, 30], [240, 33]])] });
+  try {
+    for (const [runs, input, output] of [[4, 400, 60], [5, 435, 63]]) {
+      await t.send("continue");
+      const s = await t.until((s) => s.rooms[0].usage.codex.runs === runs);
+      const u = s.rooms[0].usage.codex;
+      assert.deepEqual([u.in, u.out], [input, output]);
+    }
+  } finally {
+    await t.stop();
+  }
+});
+
+test("Codex and Gemini already include thinking in their output counts", () => {
+  // Reports from Codex CLI 0.177.4 and Antigravity 1.6.1.
+  const codex = codexAdapter.parse(JSON.stringify({
+    type: "turn.completed", usage: { input_tokens: 12920, output_tokens: 44, reasoning_output_tokens: 37 },
+  }), "hi").usage;
+  const gemini = agyAdapter.parse(JSON.stringify({
+    event: "result", result: { response: "hi", usage: { input_tokens: 12527, output_tokens: 22, thinking_tokens: 20, total_tokens: 12549 } },
+  })).usage;
+  assert.deepEqual([codex.out, gemini.out], [44, 22]);
+  assert.deepEqual([codex.in + codex.out, gemini.in + gemini.out], [12964, 12549]);
+  // A breakdown alone isn't a new reading of the output counter.
+  assert.equal(codexAdapter.parse('{"type":"turn.completed","usage":{"reasoning_output_tokens":37}}', "hi").usage.out, null);
+  assert.equal(agyAdapter.parse('{"event":"result","result":{"usage":{"thinking_tokens":20}}}').usage.out, null);
+});
+
+test("Gemini includes cache reads in room input, saved totals and the last step's context", async () => {
+  const first = { input_tokens: 12527, output_tokens: 22, thinking_tokens: 20, total_tokens: 12549 };
+  const second = { input_tokens: 14955, output_tokens: 44, cache_read_tokens: 10331 };
+  const step = { input_tokens: 2428, output_tokens: 22, cache_read_tokens: 10331, total_tokens: 2450 };
+  const agents = [tokenAgent("gemini", [
+    { usage: first, step: first },
+    { usage: second, step },
+    { usage: second, step: { ...step, total_tokens: undefined } },
+  ])];
+  const t = await start(null, { agents });
+  try {
+    // The final report covers both answers. The context comes from the last step alone.
+    for (const [runs, input, output, context] of [[1, 12527, 22, 12549], [2, 25286, 44, 12781], [3, 25286, 44, 12781]]) {
+      await t.send("continue");
+      const s = await t.until((s) => s.rooms[0].usage.gemini?.runs === runs);
+      const u = s.rooms[0].usage.gemini;
+      assert.deepEqual([u.in, u.out, u.context], [input, output, context]);
+      const saved = JSON.parse(fs.readFileSync(path.join(t.home, "rooms", "general", "chat.json"), "utf8"));
+      assert.deepEqual(saved.sessions.gemini.tokenTotals, { in: input, out: output });
+    }
+  } finally {
+    await t.stop();
+  }
+});
+
+test("Gemini keeps the last step's cache separate from the conversation's cache", () => {
+  const step = { input_tokens: 2428, output_tokens: 22, total_tokens: 2450 };
+  const result = { input_tokens: 14955, output_tokens: 44, cache_read_tokens: 10331 };
+  const { usage } = agyAdapter.parse([
+    JSON.stringify({ event: "step_update", step_update: { usage: step } }),
+    JSON.stringify({ event: "result", result: { response: "hi", usage: result } }),
+  ].join("\n"));
+  assert.deepEqual(usage, { in: 25286, out: 44, context: 2450, window: null });
+});
+
 test("token use and context are read from each tool's own answer", () => {
   const claude = claudeAdapter.parse(JSON.stringify({ result: "hi", session_id: "s", usage: { input_tokens: 2, cache_read_input_tokens: 3000, cache_creation_input_tokens: 1000, output_tokens: 4, iterations: [{ input_tokens: 1, cache_read_input_tokens: 10, output_tokens: 1 }, { input_tokens: 2, cache_read_input_tokens: 3000, cache_creation_input_tokens: 1000, output_tokens: 4 }] }, modelUsage: { small: { inputTokens: 50, contextWindow: 200000 }, big: { inputTokens: 2, cacheReadInputTokens: 3000, contextWindow: 1000000 } } }));
   assert.deepEqual(claude.usage, { in: 4002, out: 4, context: 4006, window: 1000000 });
   const codex = codexAdapter.parse(['{"type":"thread.started","thread_id":"no-such-thread"}', '{"type":"turn.completed","usage":{"input_tokens":11504,"cached_input_tokens":9728,"output_tokens":5,"reasoning_output_tokens":2}}'].join("\n"), "hi");
-  assert.deepEqual(codex.usage, { in: 11504, out: 7, context: null, window: null });
+  assert.deepEqual(codex.usage, { in: 11504, out: 5, context: null, window: null });
   const grok = grokAdapter.parse(JSON.stringify({ result: "hi", session_id: "s", usage: { input_tokens: 5000, cache_read_input_tokens: 3000, output_tokens: 30, reasoning_tokens: 10 }, modelUsage: { "grok-4.7": { modelCalls: 2 } } }));
   assert.deepEqual([grok.usage.in, grok.usage.out, grok.usage.context], [8000, 40, 4030]);
   const gemini = agyAdapter.parse(['{"event":"init","conversation_id":"c"}', '{"event":"step_update","step_update":{"usage":{"input_tokens":900,"output_tokens":10,"total_tokens":910}}}', '{"event":"result","result":{"status":"SUCCESS","response":"hi","usage":{"input_tokens":1800,"output_tokens":20,"thinking_tokens":5}}}'].join("\n"));
-  assert.deepEqual(gemini.usage, { in: 1800, out: 25, context: 910, window: null });
+  assert.deepEqual(gemini.usage, { in: 1800, out: 20, context: 910, window: null });
 });
 
 test("Codex can be set to its larger context window", async () => {
