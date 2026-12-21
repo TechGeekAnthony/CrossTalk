@@ -65,7 +65,9 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   Open a result, pin, quote or file to see the surrounding chat, even for older messages. Use **Older** and
   **Newer** to read more, or **Back to latest** to return to the live chat.
 - **Data:** Settings → Data backs up chats, their attachments and settings to a new folder each time. You can
-  restore a backup or delete messages older than a week, a month or more. Deleting a room also removes CrossTalk's
+  restore a backup or delete messages older than a week, a month or more. Files waiting to be sent stay attached
+  in the open window during a restore and stay out of backups. Backups remember each room's Git branches.
+  The project and its branches stay in the original repository. Deleting a room also removes CrossTalk's
   copies of attachments used only in that room. Your original files and project folders stay where they are.
   Backups never hold sign-ins. CrossTalk doesn't keep any.
 - **Appearance:** dark or light (or Windows'), text size, and the sidebar on the left or right, tighter, or wider
@@ -125,7 +127,8 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   and once when they finish. These checks use more of your plans. They can only read and reply. Turning Teamwork
   off stops the checks and lets work already underway continue.
 - **Questions with choices:** when an AI needs you to decide, it can give you buttons to click, with a last one for
-  writing your own answer. A click sends that choice to the AI that asked; × puts the question away.
+  writing your own answer. A click sends that choice only to the AI that asked, even if the button mentions another AI.
+  Click × to put the question away.
 - **Files from the AIs, shown in the chat:** pictures (drawn as SVG), 3D models to turn around (`.obj`, `.stl`, `.ply`,
   `.dae`, `.gltf`), real PDF, Word, PowerPoint and Excel files (CrossTalk makes them on your PC from what the AI writes),
   web pages that run closed off from the internet and your files, tables, Markdown, code and text. Each shows a small
@@ -135,11 +138,13 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   **Write only** (add files without reading what's there) or **Read and write**, the same for every AI or one for each. Claude and Codex edit files in that
   folder themselves; Gemini and Grok can't be kept to one folder, so they write the file in their answer and CrossTalk
   saves it, only inside that folder. Claude and Codex take turns there, so they don't write over each
-  other; the others answer at the same time, and if a file changed meanwhile, theirs is saved next to it under a new
-  name. (Or let Claude and Codex **work at the same time**, when you make the room or later in **Project settings**: CrossTalk then saves their files too, so Codex
+  other. The others answer at the same time. When CrossTalk saves a file for any AI, including a document for Claude or
+  Codex, it keeps a file you added or changed during the answer and saves the AI's copy beside it under a new name.
+  (Or let Claude and Codex **work at the same time**, when you make the room or later in **Project settings**: CrossTalk then saves their files too, so Codex
   can't run programs there.) If you take away read or write access while an AI is working in the folder, CrossTalk
   stops that AI and tells you in the chat. Other AIs carry on, and anyone waiting starts with the new permissions.
-  Turning **AIs writing code** on or off affects the next answer. CrossTalk lists what each AI changed and tells
+  Turning **AIs writing code** on or off affects the next answer. Turning it off restores the room's usual folder
+  permissions and shows them in the chat. CrossTalk lists what each AI changed and tells
   you if it couldn't save a file. It can't undo a change, so keep a copy of what matters or use git.
 - **Find a file from the chat:** a file or folder named in the chat is a link when it's in the room's own folders. Click
   it and File Explorer opens with it picked out; CrossTalk never opens or runs the file itself. The 📂 on a shared file
@@ -153,7 +158,8 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 - **Dictation:** the mic button uses OpenAI's Whisper, running on your PC, so your voice never leaves it. The first time,
   it downloads the speech model once (about 1 GB). On Windows it uses your graphics card when it can.
 - **No endless loops:** AIs can hand the chat to each other only 3 times in a row before CrossTalk waits for you.
-  **Pause all AIs** stops everything at once.
+  **Pause all AIs** stops running and queued work, including compaction. Resuming lets you start new work without
+  restarting the cancelled requests.
 
 ## Privacy
 

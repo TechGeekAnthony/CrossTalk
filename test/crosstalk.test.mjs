@@ -282,6 +282,81 @@ test("while paused, @mentions don't wake anyone", async () => {
   }
 });
 
+test("pause and resume cancels a turn still starting and its waiting teammate", async (test) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-starting-"));
+  const agents = fakeAgents("save");
+  const started = [];
+  for (const a of agents.filter((a) => a.exe)) {
+    const args = a.adapter.args;
+    a.adapter.args = (options) => (started.push(a.id), args(options));
+  }
+  // Hold the folder scan before CrossTalk has a running tool it can stop.
+  let release;
+  const read = fs.promises.readdir;
+  test.mock.method(fs.promises, "readdir", async (p, options) => {
+    if (p === dir && !release) await new Promise((resolve) => (release = resolve));
+    return read(p, options);
+  });
+  const t = await start(null, { agents, pickFolder: async () => dir });
+  try {
+    const { path: folder } = await (await t.post("/api/pick-folder", {})).json();
+    const { id: room } = await (await t.post("/api/rooms/create", { folder, access: "both", team: false })).json();
+    await t.post("/api/send", { room, text: "@Claude @Codex go" });
+    await t.until((s) => release && s.activity.codex === "waiting", 5000, room);
+    await t.post("/api/pause", { paused: true });
+    await t.post("/api/pause", { paused: false });
+    release();
+    await quietFor(300);
+    assert.deepEqual(started, []);
+    assert.deepEqual(fs.readdirSync(dir), []);
+    await t.post("/api/send", { room, text: "@Codex new job" });
+    await t.until((s) => s.messages.some((m) => m.from === "codex"), 5000, room);
+    assert.deepEqual(started, ["codex"]);
+  } finally {
+    release?.();
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("pause and resume discards a late answer, its files, a queued compact and follow-up", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-paused-"));
+  const agents = fakeAgents("echo");
+  let finish;
+  let replies = 0;
+  agents[0].adapter.parse = (...args) => {
+    const out = claudeAdapter.parse(...args);
+    if (++replies !== 2) return out;
+    return new Promise((resolve) => (finish = () => resolve({ ...out, text: "Late\n```save:late.txt\nlate\n```" })));
+  };
+  const t = await start(null, { agents, pickFolder: async () => dir });
+  try {
+    const { path: folder } = await (await t.post("/api/pick-folder", {})).json();
+    const { id: room } = await (await t.post("/api/rooms/create", { folder, access: "both", team: false })).json();
+    const send = (text) => t.post("/api/send", { room, text: "@Claude " + text });
+    await send("hello");
+    await t.until((s) => s.messages.some((m) => m.from === "claude"), 5000, room);
+    await send("save it");
+    await t.until(() => finish, 5000, room);
+    assert.equal((await t.post("/api/compact", { room, id: "claude" })).status, 200);
+    await send("more");
+    await t.post("/api/pause", { paused: true });
+    await t.post("/api/pause", { paused: false });
+    finish();
+    await quietFor(500);
+    assert.equal(fs.existsSync(path.join(dir, "late.txt")), false);
+    assert.equal(replies, 2);
+    assert.equal((await t.state(room)).messages.at(-1).text, "@Claude more");
+    await send("new job");
+    await t.until((s) => s.messages.some((m) => m.from === "claude" && m.text.includes("new job")), 5000, room);
+    assert.equal(replies, 3);
+  } finally {
+    finish?.();
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
 test("only CrossTalk's own window can write: no secret, another website, or another address is turned away", async () => {
   const t = await start("echo");
   try {
@@ -430,6 +505,62 @@ test("a message checks every attachment before sending and includes files after 
     const s = await t.until((s) => s.messages.some((m) => m.from === "claude"));
     assert.deepEqual(s.messages[0].attachments.map((a) => a.id), attachments.map((a) => a.id));
     assert.match(s.messages.at(-1).text, /Attached file: part-21.txt/);
+  } finally {
+    await t.stop();
+  }
+});
+
+async function uploadText(t, name) {
+  const res = await fetch(`http://127.0.0.1:${t.port}/api/upload`, {
+    method: "POST", headers: { "X-Crosstalk-Secret": t.secret, "X-File-Name": name }, body: name,
+  });
+  assert.equal(res.status, 200);
+  return res.json();
+}
+
+test("restoring a backup keeps unsent attachments available without backing them up", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-unsent-"));
+  let pick = dir;
+  const t = await start("echo", { pickFolder: async () => pick });
+  try {
+    const base = `http://127.0.0.1:${t.port}`;
+    const send = (file) => t.post("/api/send", { text: "@Claude read this", attachments: [{ id: file.id }] });
+    const saved = (home, a) => path.join(home, "files", a.id, a.name);
+    const kept = await uploadText(t, "kept.txt");
+    await send(kept);
+    await t.until((s) => s.messages.some((m) => m.from === "claude"));
+    pick = (await (await t.post("/api/backup", {})).json()).saved;
+    const later = await uploadText(t, "later.txt");
+    await send(later);
+    await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 2);
+    const pending = await uploadText(t, "pending.txt");
+    const { restored, safety } = await (await t.post("/api/restore", {})).json();
+    assert.ok(restored);
+    assert.ok(!fs.existsSync(saved(safety, pending)));
+    assert.ok(fs.existsSync(saved(t.home, kept)) && !fs.existsSync(saved(t.home, later)));
+    assert.equal((await send(pending)).status, 200);
+    const s = await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 2);
+    assert.match(s.messages.at(-1).text, /Attached file: pending.txt/);
+    const download = await fetch(`${base}/files/${pending.id}/${pending.name}`);
+    assert.equal(download.status, 200);
+    assert.equal(await download.text(), "pending.txt");
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a missing upload on disk blocks the whole send and leaves other attachments ready", async () => {
+  const t = await start(null, { agents: [] });
+  try {
+    const good = await uploadText(t, "good.txt");
+    const gone = await uploadText(t, "gone.txt");
+    fs.unlinkSync(path.join(t.home, "files", gone.id, gone.name));
+    const res = await t.post("/api/send", { attachments: [good, gone] });
+    assert.equal(res.status, 400);
+    assert.match(await res.text(), /Attach it again/);
+    assert.deepEqual((await t.state()).messages, []);
+    assert.equal((await t.post("/api/send", { attachments: [good] })).status, 200);
   } finally {
     await t.stop();
   }
@@ -1487,6 +1618,52 @@ test("writing code: each AI edits only its own copy on its own branch; the owner
   }
 });
 
+test("restored rooms reopen their own coding branches in any order", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-branches-"));
+  const repo = path.join(dir, "project");
+  fs.mkdirSync(repo);
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+  execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-qm", "first"], { cwd: repo });
+  let pick = repo;
+  const agents = fakeAgents("echo");
+  const run = `const fs = require("node:fs");
+    const prompt = fs.readFileSync(0, "utf8");
+    const label = prompt.match(/write job ([AB])/);
+    if (label) fs.writeFileSync("job.txt", label[1]);
+    const result = fs.existsSync("job.txt") ? fs.readFileSync("job.txt", "utf8") : "empty";
+    console.log(JSON.stringify({ type: "result", result, session_id: "test" }));`;
+  agents.find((a) => a.id === "codex").adapter.args = () => ["-e", run];
+  const t = await start(null, { agents, pickFolder: async () => pick });
+  try {
+    const make = async (name) => {
+      const { id: room } = await (await t.post("/api/rooms/create", { name, folder: repo, team: false })).json();
+      assert.equal((await t.post("/api/project/coding", { room, on: true })).status, 200);
+      return room;
+    };
+    const ask = async (room, text) => {
+      const before = (await t.state(room)).messages.length;
+      await t.post("/api/send", { room, text: "@Codex " + text });
+      const s = await t.until((s) => s.messages.slice(before).some((m) => m.from === "codex"), 15000, room);
+      return s.messages.findLast((m) => m.from === "codex").text;
+    };
+    await t.post("/api/pick-folder", {});
+    const a = await make("A");
+    const b = await make("B");
+    assert.equal(await ask(a, "write job A"), "A");
+    assert.equal(await ask(b, "write job B"), "B");
+    pick = dir;
+    pick = (await (await t.post("/api/backup", {})).json()).saved;
+    assert.equal((await t.post("/api/restore", {})).status, 200);
+    assert.equal(await ask(b, "read job"), "B");
+    const c = await make("C");
+    assert.equal(await ask(c, "read job"), "empty");
+    assert.equal(await ask(a, "read job"), "A");
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
 test("starts even when it deletes old messages at start-up", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
   const t = await start("echo", { home, keepHome: true });
@@ -2457,6 +2634,31 @@ test("answering an AI's question: a click, your own words, or putting it away", 
   }
 });
 
+test("mentions in a choice button go only to the AI that asked", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-choice-"));
+  const ask = "```ask\nHow should I continue?\n- Continue without @Codex\n- Don't call @everyone\n```";
+  const agents = teamAgents(dir, { claude: { else: ask }, codex: { else: "I was called" } });
+  const t = await start(null, { agents });
+  try {
+    await t.send("@Claude ask me");
+    for (const option of [0, 1]) {
+      const s = await t.until((s) => s.messages.at(-1)?.ask && !Object.keys(s.activity).length);
+      const q = s.messages.at(-1);
+      const res = await t.post("/api/answer", { room: "general", id: q.id, option });
+      assert.equal(res.status, 200);
+      const next = await t.until((s) => s.messages.filter((m) => m.ask).length === option + 2 && !Object.keys(s.activity).length);
+      assert.equal(next.messages.findLast((m) => m.from === "owner").text, "@Claude " + q.ask.options[option]);
+      assert.equal(toldTo(dir, "codex").length, 0);
+    }
+    await t.send("@Codex normal message");
+    await t.until((s) => s.messages.some((m) => m.from === "codex"));
+    assert.equal(toldTo(dir, "codex").length, 1);
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
 // ---------- who waits for whom in a room's folder ----------
 
 test("in a folder they can write in, only Claude and Codex take turns; the others answer at the same time", async () => {
@@ -2524,6 +2726,36 @@ test("switching writing code changes where the next answer can save, and every r
     finish?.();
     await t.stop();
     fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("turning writing code off reports the actual folder permissions for the next answer", async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-access-note-"));
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+  execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-qm", "first"], { cwd: repo });
+  const t = await start({ gemini: "save" }, { pickFolder: async () => repo });
+  try {
+    const { path: folder } = await (await t.post("/api/pick-folder", {})).json();
+    const { id: room } = await (await t.post("/api/rooms/create", { folder, access: "both", team: false })).json();
+    const toggle = async () => {
+      for (const on of [true, false]) assert.equal((await t.post("/api/project/coding", { room, on })).status, 200);
+      return (await t.state(room)).messages.at(-1).text;
+    };
+    assert.match(await toggle(), /Writing code is off.*can read, add and change files/);
+    await t.post("/api/send", { room, text: "@Gemini add files" });
+    await t.until((s) => s.messages.some((m) => m.from === "gemini"), 5000, room);
+    assert.equal(fs.readFileSync(path.join(repo, "mine.txt"), "utf8"), "Gemini");
+    const accessFor = { claude: "both", codex: "write" };
+    await t.post("/api/room-access", { room, accessFor });
+    const note = await toggle();
+    assert.match(note, /Claude can read, add and change files/);
+    assert.match(note, /Codex can add files to it, without reading/);
+    assert.match(note, /Gemini and Grok can read it, not change it/);
+    await t.post("/api/room-access", { room, access: "read" });
+    assert.match(await toggle(), /they can read it, not change it/);
+  } finally {
+    await t.stop();
+    fs.rmSync(repo, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -2667,6 +2899,42 @@ test("permission is checked again after making a document and before saving any 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+for (const id of ["claude", "codex"]) {
+  test(id + " taking turns keeps the owner's new and edited files when CrossTalk saves its answer", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-owner-"));
+    const file = (name) => path.join(dir, name);
+    const agents = fakeAgents("echo");
+    const agent = agents.find((a) => a.id === id);
+    agent.adapter.parse = (...args) => {
+      const out = claudeAdapter.parse(...args);
+      // The owner saved these after the AI started but before it returned its files.
+      fs.writeFileSync(file("report.docx"), "owner's new file");
+      fs.writeFileSync(file("mine.txt"), "owner's edit");
+      out.text = "Done.\n```save:report.docx\n# Report\n```\n```save:mine.txt\nAI edit\n```\n```save:old.txt\nupdated\n```";
+      return out;
+    };
+    const t = await start(null, { agents, pickFolder: async () => dir });
+    try {
+      fs.writeFileSync(file("mine.txt"), "original");
+      fs.writeFileSync(file("old.txt"), "original");
+      const { path: folder } = await (await t.post("/api/pick-folder", {})).json();
+      const { id: room } = await (await t.post("/api/rooms/create", { folder, access: "both", team: false })).json();
+      await t.post("/api/send", { room, text: `@${agent.name} update the files` });
+      const s = await t.until((s) => s.messages.some((m) => m.from === id), 8000, room);
+      assert.equal(fs.readFileSync(file("mine.txt"), "utf8"), "owner's edit");
+      assert.ok(fs.readFileSync(file("report.docx")).equals(Buffer.from("owner's new file")));
+      assert.equal(fs.readFileSync(file("mine (2).txt"), "utf8"), "AI edit");
+      assert.equal(fs.readFileSync(file("report (2).docx"), "latin1").slice(0, 2), "PK");
+      assert.equal(fs.readFileSync(file("old.txt"), "utf8"), "updated");
+      assert.equal(s.messages.filter((m) => m.text.includes("changed while")).length, 2);
+      assert.ok(!s.messages.some((m) => m.text.startsWith(agent.name) && /\b(?:mine\.txt|report\.docx)\b/.test(m.text)));
+    } finally {
+      await t.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 test("a file that changed while an AI was answering isn't written over", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-since-"));

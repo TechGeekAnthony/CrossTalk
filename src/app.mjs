@@ -201,7 +201,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   }
   rooms.forEach(fillIn);
   fs.mkdirSync(filesDir, { recursive: true });
-  const uploads = new Map(); // id → a file attached in the window and not yet sent
+  const uploads = new Map(); // id → an unsent attachment (null while it's uploading)
   const picked = new Set(); // folders the user picked in the folder picker (the only ones that can be shared)
   const activity = new Map(); // "room|agent" → "thinking", "waiting" (for its turn), "compacting" or "error"
   // AIs whose plan has run out (agent id → { kind, resets }, see usage.mjs): not asked again, in any room, until the
@@ -557,25 +557,33 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     if (paused || (byAI && (busy.get(k) ?? 0) > 0)) return;
     if (spent.has(id)) return look ? undefined : owe(k, { hop, extra, open });
     if (byAI) rounds.get(room.id)?.asked.add(id);
-    busy.set(k, (busy.get(k) ?? 0) + 1);
     if (look) looking.set(k, look);
     const job = look ?? { off: false }; // (off: it was stopped, so it isn't started, or what went wrong isn't said)
+    queueJob(room, k, job, () => turn(room, id, hop, extra, open, look, job));
+  }
+
+  // Answers and compacts share a queue, including while the tool is still starting.
+  const jobs = new Map(); // "room|agent" → waiting or running jobs, the current one first
+  function queueJob(room, k, job, run) {
+    busy.set(k, (busy.get(k) ?? 0) + 1);
     jobs.set(k, [...(jobs.get(k) ?? []), job]);
     const next = (queues.get(k) ?? Promise.resolve())
-      .then(() => track(room, turn(room, id, hop, extra, open, look, job)))
+      .then(() => job.off ? undefined : track(room, run()))
       .catch(() => {})
       .finally(() => {
+        if (queues.get(k) === next) queues.delete(k);
+        if (!jobs.get(k)?.includes(job)) return; // paused since this was queued
         busy.set(k, Math.max(0, (busy.get(k) ?? 0) - 1));
-        if (look && looking.get(k) === look) looking.delete(k);
+        if (looking.get(k) === job) looking.delete(k);
         jobs.set(k, (jobs.get(k) ?? []).filter((j) => j !== job));
         lookSoon(room);
       });
     queues.set(k, next);
+    return next;
   }
 
   // Stop: the owner stops what one AI is doing now. Messages it still has to answer aren't dropped, and the others
   // carry on. (One waiting for its turn in the folder keeps its place there, so the ones after it still wait.)
-  const jobs = new Map(); // "room|agent" → its answers waiting or running, the one it's on first
   function stopOne(room, id) {
     const k = key(room, id);
     const job = (jobs.get(k) ?? []).find((j) => !j.off);
@@ -721,6 +729,10 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     try {
       const pictures = fresh.flatMap((m) => (m.attachments ?? []).filter((a) => a.kind === "picture").map((a) => path.join(filesDir, a.id, a.name)));
       const pick = await runChoice(agent, room.choices[id], null, Boolean(look));
+      if (job.off || !rooms.includes(room)) {
+        activity.delete(k);
+        return broadcast();
+      }
       const rules = instructionsFor(room, agent);
       const rulesNow = rules ? digest(rules) : "";
       const mem = memoryText(memory, room.memory);
@@ -738,16 +750,24 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       const logged = folder ? (savedThere.get(folderKey(folder))?.length ?? 0) : 0;
       const savedMeanwhile = () => (folder && savedThere.get(folderKey(folder))?.slice(logged)) || []; // (by CrossTalk, for the others)
       const before = folder && code.writable ? await lookThrough(folder).catch(() => null) : null;
-      const touched = async (saved = []) => {
+      const touched = async (saved = [], aside = []) => {
         if (!folder) return null;
         const after = before && (await lookThrough(folder).catch(() => null));
         if (after) for (const { rel, now } of savedMeanwhile()) before.set(rel, now);
+        // The AI saved a numbered copy. Don't credit it with the other change.
+        if (after) for (const { rel } of aside) {
+          before.delete(rel);
+          after.delete(rel);
+        }
         return changeNote(agent.name, folder, before, after, saved);
       };
       // (a file there already: can this AI's take its place?)
       const mayReplace = (rel, file) => {
         if (code.blind && !room.made.includes(rel)) return false;
-        return (code.writable ? savedMeanwhile().some((x) => x.rel === rel) : changedSince(file, began)) ? "changed" : true;
+        // Even when the AIs take turns, the owner may have saved the file.
+        if (changedSince(file, began) || savedMeanwhile().some((x) => x.rel === rel)) return "changed";
+        if (before && before.get(rel) !== signature(fs.statSync(file))) return "changed";
+        return true;
       };
       // (a conversation can't move to another folder, so one that started elsewhere starts again here, with the recent
       // messages; Claude Code keeps each conversation with the folder it was in)
@@ -828,7 +848,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         room.made = [...new Set([...room.made, ...kept.saved.filter((f) => !f.replaced).map((f) => f.rel)])].slice(-2000);
         save(room);
       }
-      const workNote = look ? null : folder ? await touched(kept.saved) : code.writable ? await saveWorkNote(room, agent, out.text) : null;
+      const workNote = look ? null : folder ? await touched(kept.saved, kept.aside) : code.writable ? await saveWorkNote(room, agent, out.text) : null;
       const tellWork = () => {
         const told = workNote && post(room, "system", workNote);
         for (const p of kept.problems) post(room, "system", `From ${agent.name}: ${p}`);
@@ -933,8 +953,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     let mine = null;
     if (agent.codes) {
       try {
-        mine = await ensureWorktree(root, copyDir(room, agent.id), agent.id, room.id);
         const had = room.worktrees[agent.id];
+        mine = await ensureWorktree(root, copyDir(room, agent.id), agent.id, room.id, had?.branch);
         if (had?.dir !== mine.dir || had?.branch !== mine.branch) {
           room.worktrees[agent.id] = { dir: mine.dir, branch: mine.branch };
           save(room);
@@ -1026,25 +1046,15 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   // summary and the latest messages. It waits its turn behind anything the AI is already answering.
   const COMPACT = "CrossTalk is compacting your conversation in this room to save space. After this you'll carry on in a new conversation that starts with only your summary and the latest messages. Write the summary you'll need to carry on well: what the owner wants, what's been said, decided and done, open questions, and any names, file paths and details you'll need. Plain text, up to 400 words. Reply with just the summary.";
   function compact(room, id) {
-    const k = key(room, id);
-    busy.set(k, (busy.get(k) ?? 0) + 1);
-    const next = (queues.get(k) ?? Promise.resolve())
-      .then(() => track(room, compactNow(room, id)))
-      .catch(() => {})
-      .finally(() => {
-        busy.set(k, Math.max(0, (busy.get(k) ?? 0) - 1));
-        lookSoon(room);
-      });
-    queues.set(k, next);
-    return next;
+    const job = { off: false };
+    return queueJob(room, key(room, id), job, () => compactNow(room, id, job));
   }
-  async function compactNow(room, id) {
+  async function compactNow(room, id, job) {
     const agent = byId(id);
     const s = room.sessions[id];
     if (paused || !agent || !ready(agent) || spent.has(id) || !rooms.includes(room) || !s?.session) return;
     const k = key(room, id);
     const before = room.usage[id]?.context ?? null;
-    const job = { off: false };
     if (room.folder && !room.coding) inFolder.set(k, job);
     activity.set(k, "compacting");
     broadcast();
@@ -1118,7 +1128,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   function ownerSays(room, text, attachments = [], about = {}) {
     for (const a of attachments) if (a.kind === "folder" && !room.shared.includes(a.path)) room.shared.push(a.path);
     const message = post(room, "owner", text, 0, attachments, about);
-    const called = findMentions(text, agents);
+    // An AI wrote the button label. Only the AI that asked gets the click.
+    const called = about.answerTo ? [about.answerTo] : findMentions(text, agents);
     // (the AIs this is for that are out of usage: said when they were called by name, or when nobody else is left to answer)
     const everyone = agents.filter((a) => ready(a) && !room.muted.includes(a.id) && !room.quiet.includes(a.id)).map((a) => a.id);
     const asked = called.length ? called.filter((id) => !room.muted.includes(id)) : everyone.every((id) => spent.has(id)) ? everyone : [];
@@ -1288,8 +1299,12 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       await settle();
       // (first, a copy of what's here now, in case the backup was the wrong one)
       safety = backup(path.join(home, "before-restore"));
+      const remove = (p) => fs.rmSync(p, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
       for (const name of BACKUP) {
-        fs.rmSync(path.join(home, name), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+        if (name === "files" && fs.lstatSync(filesDir, { throwIfNoEntry: false })?.isDirectory()) {
+          // Drafts stay in the window. Keep their uploads, including any still arriving.
+          for (const id of fs.readdirSync(filesDir)) if (!uploads.has(id)) remove(path.join(filesDir, id));
+        } else remove(path.join(home, name));
         const from = path.join(dir, name);
         if (fs.existsSync(from)) fs.cpSync(from, path.join(home, name), { recursive: true });
       }
@@ -1411,15 +1426,17 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   function setPaused(on) {
     paused = on;
     if (on) {
+      // Resume only allows new jobs. Let the old ones finish stopping before
+      // a new turn uses the same conversation and progress indicators.
+      for (const list of jobs.values()) for (const job of list) job.off = true;
       for (const stop of stoppers.values()) stop();
-      queues.clear();
       busy.clear();
       rounds.clear();
       looking.clear();
       jobs.clear();
       for (const t of lookTimers.values()) clearTimeout(t);
       lookTimers.clear();
-      for (const [k, v] of activity) if (v === "thinking" || v === "waiting") activity.delete(k);
+      for (const [k, v] of activity) if (v === "thinking" || v === "waiting" || v === "compacting") activity.delete(k);
     }
     broadcast();
   }
@@ -1476,7 +1493,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
             "system",
             on
               ? `Writing code is on here. ${writers().map((a) => a.name).join(" and ")} each get their own copy of the project, on their own branch, the next time they answer, and can edit only that copy. Nothing reaches your branch until you merge it in Project settings. ${agents.filter((a) => !a.codes && a.adapter).map((a) => a.name).join(" and ")} can read their work and review it.`
-              : "Writing code is off here. The AIs can read again, but not change files. Their branches stay, with all their work.",
+              : `Writing code is off here. The AIs keep their branches. Your settings for this room's folder apply again from the next answer. ${accessText(room)}`,
           );
         }
         return json({ ok: true, coding: await codingInfo() });
@@ -1650,7 +1667,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       if (req.method === "GET" && url.pathname.startsWith("/files/")) {
         // A picture or file from the chat. Pictures, sound and video play in the window; everything else downloads.
         const [, , fid, name] = url.pathname.split("/").map((p) => decodeURIComponent(p));
-        const known = /^[0-9a-f]{12}$/.test(fid ?? "") && (uploads.has(fid) || rooms.some((r) => r.messages.some((m) => m.attachments?.some((a) => a.id === fid && (a.name === name || a.source === name)))));
+        const known = /^[0-9a-f]{12}$/.test(fid ?? "") && (uploads.get(fid) || rooms.some((r) => r.messages.some((m) => m.attachments?.some((a) => a.id === fid && (a.name === name || a.source === name)))));
         const file = path.join(filesDir, fid ?? "", safeName(name));
         if (!known || safeName(name) !== name || !fs.existsSync(file)) return reply(res, 404, "Not found.");
         const end = path.extname(name).toLowerCase();
@@ -1706,6 +1723,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         if (Number(req.headers["content-length"] ?? 0) > MAX_FILE) return reply(res, 413, `${name} is too big: files can be up to ${sizeText(MAX_FILE)}.`);
         const fid = randomBytes(6).toString("hex");
         fs.mkdirSync(path.join(filesDir, fid));
+        uploads.set(fid, null);
         const file = path.join(filesDir, fid, name);
         let size = 0;
         const ok = await new Promise((resolve) => {
@@ -1724,6 +1742,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           req.on("error", () => resolve(false));
         });
         if (!ok) {
+          uploads.delete(fid);
           fs.rmSync(path.join(filesDir, fid), { recursive: true, force: true });
           return reply(res, 413, `${name} is too big: files can be up to ${sizeText(MAX_FILE)}.`);
         }
@@ -1885,11 +1904,13 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           const m = room.messages.find((x) => x.id === String(body.id ?? "") && x.ask);
           if (!m) return reply(res, 400, "That question isn't there anymore.");
           if (m.ask.answer !== undefined) return reply(res, 400, "That question has an answer already.");
+          const asker = byId(m.from);
+          if (body.close !== true && !asker) return reply(res, 400, "The AI that asked isn't here anymore.");
           if (body.close !== true && !(Number.isInteger(body.option) && m.ask.options[body.option])) return reply(res, 400, "Pick one of the choices.");
           m.ask.answer = body.close === true ? "closed" : body.option;
           save(room);
           if (body.close === true) broadcast();
-          else ownerSays(room, `@${byId(m.from)?.name ?? m.from} ${m.ask.options[body.option]}`, [], { replyTo: { id: m.id, from: m.from, text: m.ask.question } });
+          else ownerSays(room, `@${asker.name} ${m.ask.options[body.option]}`, [], { answerTo: m.from, replyTo: { id: m.id, from: m.from, text: m.ask.question } });
           return reply(res, 200, { ok: true }, "application/json");
         }
         if (url.pathname === "/api/memory") {
@@ -2085,8 +2106,12 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         // Check the entire batch before consuming any upload or posting the message.
         for (const a of Array.isArray(body.attachments) ? body.attachments : []) {
           if (a?.kind === "folder" && (picked.has(a.path) || room.shared.includes(a.path))) attachments.push({ kind: "folder", path: a.path, name: path.basename(a.path) });
-          else if (uploads.has(a?.id)) attachments.push(uploads.get(a.id));
-          else return reply(res, 400, "One of the attachments isn't there anymore. Attach it again.");
+          else {
+            const file = uploads.get(a?.id);
+            const present = (name) => fs.statSync(path.join(filesDir, file.id, name), { throwIfNoEntry: false })?.isFile();
+            if (!file || !present(file.name) || (file.source && !present(file.source))) return reply(res, 400, "One of the attachments isn't there anymore. Attach it again.");
+            attachments.push(file);
+          }
         }
         if (!text && !attachments.length) return reply(res, 400, "Write something first.");
         if (text.length > MAX_TEXT) return reply(res, 400, `Keep a message under ${MAX_TEXT.toLocaleString()} characters, or split it in two.`);

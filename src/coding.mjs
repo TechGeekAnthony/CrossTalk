@@ -13,9 +13,13 @@ import { git } from "./git.mjs";
 const EMPTY = { add: 0, del: 0, files: [] };
 
 // The AI's copy, made the first time it's needed (or found again). Returns { dir, branch, base }.
-export async function ensureWorktree(root, dir, agentId, roomId) {
+export async function ensureWorktree(root, dir, agentId, roomId, savedBranch) {
+  const base = `crosstalk/${agentId}`;
+  const own = `${base}-${roomId.slice(0, 6)}`;
+  if (savedBranch && savedBranch !== base && savedBranch !== own) throw new Error("the saved branch doesn't match this room.");
   if (fs.existsSync(path.join(dir, ".git"))) {
     const branch = (await git(dir, ["symbolic-ref", "--short", "-q", "HEAD"], { ok: [0, 1] })).trim();
+    if (branch && savedBranch && branch !== savedBranch) throw new Error(`its copy isn't on its saved branch (${savedBranch}).`);
     if (branch) return { dir, branch };
     // (someone checked out a commit in it, or is in the middle of a rebase there: its work is left as it is)
     throw new Error(`its copy (${dir}) isn't on a branch right now. Put it back on its crosstalk branch (git switch), then it can write code again.`);
@@ -23,13 +27,14 @@ export async function ensureWorktree(root, dir, agentId, roomId) {
   fs.rmSync(dir, { recursive: true, force: true });
   await git(root, ["worktree", "prune"]);
   fs.mkdirSync(path.dirname(dir), { recursive: true });
-  // (its branch: crosstalk/<ai>, unless another room's copy is already using that one)
-  const inUse = (await git(root, ["worktree", "list", "--porcelain"])).match(/^branch refs\/heads\/(.+)$/gm)?.map((l) => l.slice("branch refs/heads/".length)) ?? [];
+  // A restore brings back the branch names but not the copies. An existing
+  // branch can belong to another room even when nobody has it checked out.
   const exists = async (b) => Boolean((await git(root, ["rev-parse", "--verify", "-q", `refs/heads/${b}`], { ok: [0, 1] })).trim());
-  let branch = `crosstalk/${agentId}`;
-  if (inUse.includes(branch)) branch = `crosstalk/${agentId}-${roomId.slice(0, 6)}`;
-  if (await exists(branch)) await git(root, ["worktree", "add", dir, branch], { timeout: 120_000 });
-  else await git(root, ["worktree", "add", "-b", branch, dir, "HEAD"], { timeout: 120_000 });
+  const branch = savedBranch || (await exists(base) ? own : base);
+  if (savedBranch) {
+    if (!(await exists(branch))) throw new Error(`the saved branch ${branch} is missing from this project.`);
+    await git(root, ["worktree", "add", dir, branch], { timeout: 120_000 });
+  } else await git(root, ["worktree", "add", "-b", branch, dir, "HEAD"], { timeout: 120_000 });
   return { dir, branch };
 }
 
