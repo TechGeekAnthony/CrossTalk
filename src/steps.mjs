@@ -44,7 +44,8 @@ function toolStep(name, input, cwd) {
 // Follows one answer. `line(e)` takes each JSON line its tool prints and returns false for the ones that only say what
 // it's doing now (the answer is read from the rest, so a long one doesn't fill the memory with them). `onChange(steps)`
 // hears about every change. A step is { do, what, at, chars }: what it does, to what, since when, how much it wrote.
-export function followSteps(kind, { cwd = null, now = Date.now, onChange = () => {} } = {}) {
+// `onEdited(file)` hears about each file Claude or Codex just changed with its own tools.
+export function followSteps(kind, { cwd = null, now = Date.now, onChange = () => {}, onEdited = () => {} } = {}) {
   const steps = [{ do: "start", what: "", at: now() }];
   const go = (what, about = "") => {
     let last = steps.at(-1);
@@ -70,6 +71,8 @@ export function followSteps(kind, { cwd = null, now = Date.now, onChange = () =>
   };
   const tool = (name, input) => go(...toolStep(name, input, cwd));
   const answer = (text) => (go("answer"), wrote(text));
+  const editing = new Map(); // Claude's edits that haven't finished: the tool's id → the file
+  const edited = (file) => typeof file === "string" && file && onEdited(path.resolve(cwd ?? ".", file));
 
   const read = {
     // Claude Code: whole messages, and the pieces of each as it writes them (stream_event).
@@ -84,8 +87,17 @@ export function followSteps(kind, { cwd = null, now = Date.now, onChange = () =>
         else if (delta?.type === "text_delta") answer(delta.text);
         else if (delta?.type === "input_json_delta" && ["write", "edit"].includes(steps.at(-1).do)) wrote(delta.partial_json);
       } else if (e.type === "assistant") {
-        for (const b of e.message?.content ?? []) if (b?.type === "tool_use") tool(b.name, b.input);
-      } else if (e.type === "user") go("think");
+        for (const b of e.message?.content ?? []) if (b?.type === "tool_use") {
+          tool(b.name, b.input);
+          if (/edit|write/i.test(b.name)) editing.set(b.id, b.input?.file_path ?? b.input?.notebook_path);
+        }
+      } else if (e.type === "user") {
+        go("think");
+        for (const b of Array.isArray(e.message?.content) ? e.message.content : []) if (b?.type === "tool_result" && editing.has(b.tool_use_id)) {
+          if (!b.is_error) edited(editing.get(b.tool_use_id));
+          editing.delete(b.tool_use_id);
+        }
+      }
       return !["system", "stream_event", "assistant", "user", "rate_limit_event"].includes(e.type);
     },
     // Codex: "items", each started and completed. What it says along the way ("commentary") is a step too.
@@ -102,7 +114,10 @@ export function followSteps(kind, { cwd = null, now = Date.now, onChange = () =>
       if (item.type === "command_execution") done ? go("think") : go("run", shortCommand(item.command));
       else if (item.type === "file_change") {
         for (const c of item.changes ?? []) go("edit", shortPath(c?.path, cwd));
-        if (done) go("think");
+        if (done) {
+          go("think");
+          if (item.status !== "failed") for (const c of item.changes ?? []) edited(c?.path);
+        }
       } else if (item.type === "reasoning") go("think");
       return false;
     },

@@ -17,24 +17,36 @@ export async function ensureWorktree(root, dir, agentId, roomId, savedBranch) {
   const base = `crosstalk/${agentId}`;
   const own = `${base}-${roomId.slice(0, 6)}`;
   if (savedBranch && savedBranch !== base && savedBranch !== own) throw new Error("the saved branch doesn't match this room.");
+  // The project's git settings keep which room a branch belongs to, so a room finds its work again even when CrossTalk's
+  // own list doesn't have it (after an older backup, or when its copy was removed).
+  const setting = (b) => `branch.${b}.crosstalkroom`;
+  const roomOf = async (b) => (await git(root, ["config", "--local", "--get", setting(b)], { ok: [0, 1] })).trim();
+  const claim = async (b) => {
+    // (another git command can be using the settings right now: the next answer tries again)
+    if ((await roomOf(b)) !== roomId) await git(root, ["config", "--local", setting(b), roomId]).catch(() => {});
+  };
   if (fs.existsSync(path.join(dir, ".git"))) {
     const branch = (await git(dir, ["symbolic-ref", "--short", "-q", "HEAD"], { ok: [0, 1] })).trim();
     if (branch && savedBranch && branch !== savedBranch) throw new Error(`its copy isn't on its saved branch (${savedBranch}).`);
-    if (branch) return { dir, branch };
+    if (branch) {
+      if (branch === base || branch === own) await claim(branch);
+      return { dir, branch };
+    }
     // (someone checked out a commit in it, or is in the middle of a rebase there: its work is left as it is)
     throw new Error(`its copy (${dir}) isn't on a branch right now. Put it back on its crosstalk branch (git switch), then it can write code again.`);
   }
   fs.rmSync(dir, { recursive: true, force: true });
   await git(root, ["worktree", "prune"]);
   fs.mkdirSync(path.dirname(dir), { recursive: true });
-  // A restore brings back the branch names but not the copies. An existing
-  // branch can belong to another room even when nobody has it checked out.
+  // An existing branch can belong to another room, even when nobody has it
+  // checked out. The one with this room's id in its name can't.
   const exists = async (b) => Boolean((await git(root, ["rev-parse", "--verify", "-q", `refs/heads/${b}`], { ok: [0, 1] })).trim());
-  const branch = savedBranch || (await exists(base) ? own : base);
-  if (savedBranch) {
-    if (!(await exists(branch))) throw new Error(`the saved branch ${branch} is missing from this project.`);
-    await git(root, ["worktree", "add", dir, branch], { timeout: 120_000 });
-  } else await git(root, ["worktree", "add", "-b", branch, dir, "HEAD"], { timeout: 120_000 });
+  if (savedBranch && !(await exists(savedBranch))) throw new Error(`the saved branch ${savedBranch} is missing from this project.`);
+  const [hasBase, hasOwn] = [await exists(base), await exists(own)];
+  const found = savedBranch || (hasOwn ? own : hasBase && (await roomOf(base)) === roomId ? base : null);
+  const branch = found ?? (hasBase ? own : base);
+  await git(root, ["worktree", "add", ...(found ? [dir, branch] : ["-b", branch, dir, "HEAD"])], { timeout: 120_000 });
+  await claim(branch);
   return { dir, branch };
 }
 

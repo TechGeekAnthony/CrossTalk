@@ -69,13 +69,19 @@ export function placeFor(folder, name) {
   for (const p of parts) if (!p || p === "." || /[<>:"|?*\u0000-\u001f\u007f]|[ .]$/.test(p) || /^(con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(\.|$)/i.test(p)) throw new Error("Windows can't use that file name");
   if (guarded(wide)) throw new Error("that file is a secret, or one your programs run: change it yourself");
   // (a link inside the folder can point out of it: the nearest folder that exists has to really be inside)
-  let at = path.join(root, ...parts.slice(0, -1));
+  const wanted = path.join(root, ...parts);
+  let at = path.dirname(wanted);
   while (!fs.existsSync(at) && at !== path.dirname(at)) at = path.dirname(at);
-  if (!inside(root, real(at))) throw new Error("it's outside this room's folder");
-  const file = path.join(root, ...parts);
+  const here = real(at);
+  if (!inside(root, here)) throw new Error("it's outside this room's folder");
+  let file = path.join(here, path.relative(at, wanted));
   const now = fs.lstatSync(file, { throwIfNoEntry: false });
   if (now && !now.isFile()) throw new Error("there's already a folder or a link with that name");
-  return { file, rel: parts.join("/"), exists: Boolean(now) };
+  if (now) file = real(file);
+  // (from here on it goes by its name on the disk. Windows also knows .git as GIT~1, and README.md as readme.md)
+  const rel = path.relative(root, file).split(path.sep).join("/");
+  if (guarded(rel)) throw new Error("that file is a secret, or one your programs run: change it yourself");
+  return { file, rel, exists: Boolean(now) };
 }
 
 // Was this file made or changed after `at`? (An AI that answers while others work may have read it before that.)
@@ -186,7 +192,7 @@ export function changeNote(name, folder, before, after, saved = []) {
   const changed = new Set(saved.filter((f) => f.replaced).map((f) => f.rel));
   const removed = new Set();
   if (before && after) {
-    for (const [f, was] of after) if (!before.has(f)) added.add(f);
+    for (const [f, was] of after) if (!before.has(f)) added.add(f), changed.delete(f);
       else if (before.get(f) !== was) changed.add(f);
     for (const f of before.keys()) if (!after.has(f)) removed.add(f);
   }

@@ -66,7 +66,8 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   **Newer** to read more, or **Back to latest** to return to the live chat.
 - **Data:** Settings → Data backs up chats, their attachments and settings to a new folder each time. You can
   restore a backup or delete messages older than a week, a month or more. Files waiting to be sent stay attached
-  in the open window during a restore and stay out of backups. Backups remember each room's Git branches.
+  in the open window during a restore and stay out of backups. Backups remember each room's Git branches, and
+  restoring one keeps the AIs' own copies of a project as they are, with any work in them.
   The project and its branches stay in the original repository. Deleting a room also removes CrossTalk's
   copies of attachments used only in that room. Your original files and project folders stay where they are.
   Backups never hold sign-ins. CrossTalk doesn't keep any.

@@ -1607,6 +1607,10 @@ test("writing code: each AI edits only its own copy on its own branch; the owner
     info = await p("");
     assert.equal(ai("codex").work.behind, 0);
     assert.equal(git("show", "crosstalk/codex:claude-was-here.txt").replace(/\r\n/g, "\n"), "Claude was here\n");
+    // (what they may do in the owner's folder can be changed meanwhile, and the chat says it's for later)
+    await t.post("/api/room-access", { room: id, access: "both" });
+    assert.match((await t.state(id)).messages.at(-1).text, /when writing code is off: The AIs here can read, add and change .* Writing code is on now, so they can only read that folder, and Claude and Codex edit their own copies/);
+    await t.post("/api/room-access", { room: id, access: "read" });
     // (turned off: back to the owner's folder, read-only, and told so)
     await p("/coding", { on: false });
     await t.post("/api/send", { room: id, text: "@Claude still there?" });
@@ -1661,6 +1665,67 @@ test("restored rooms reopen their own coding branches in any order", async () =>
   } finally {
     await t.stop();
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("an AI finds its own work again after an older backup, or after its copy was removed", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-found-"));
+  const repo = path.join(dir, "project");
+  fs.mkdirSync(repo);
+  const git = (...args) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { cwd: repo, encoding: "utf8" });
+  git("init", "-q", "-b", "main");
+  git("commit", "--allow-empty", "-qm", "first");
+  let pick = repo;
+  const agents = fakeAgents("echo");
+  const run = `const fs = require("node:fs");
+    const label = fs.readFileSync(0, "utf8").match(/write job ([AB])/);
+    if (label) fs.writeFileSync("job.txt", label[1]);
+    console.log(JSON.stringify({ type: "result", result: fs.existsSync("job.txt") ? fs.readFileSync("job.txt", "utf8") : "empty", session_id: "test" }));`;
+  agents.find((a) => a.id === "codex").adapter.args = () => ["-e", run];
+  const t = await start(null, { agents, pickFolder: async () => pick, keepHome: true });
+  try {
+    const make = async (name) => (await (await t.post("/api/rooms/create", { name, folder: repo, team: false })).json()).id;
+    const coding = async (room) => assert.equal((await t.post("/api/project/coding", { room, on: true })).status, 200);
+    const ask = async (room, text) => {
+      const before = (await t.state(room)).messages.length;
+      await t.post("/api/send", { room, text: "@Codex " + text });
+      const s = await t.until((s) => s.messages.slice(before).some((m) => m.from === "codex") && !Object.keys(s.activity).length, 15000, room);
+      assert.ok(!s.messages.some((m) => m.text.includes("Couldn't make")), s.messages.map((m) => m.text).join("\n"));
+      return s.messages.findLast((m) => m.from === "codex").text;
+    };
+    await t.post("/api/pick-folder", {});
+    const [a, b] = [await make("A"), await make("B")];
+    pick = dir;
+    pick = (await (await t.post("/api/backup", {})).json()).saved; // (from before either room had writing code on)
+    for (const [room, job] of [[a, "A"], [b, "B"]]) {
+      await coding(room);
+      assert.equal(await ask(room, `write job ${job}`), job);
+    }
+    // (removing a copy keeps its branch, and the AI goes on with it: also with the one without a room's id in its name)
+    for (const [room, job] of [[a, "A"], [b, "B"], [a, "A"]]) {
+      assert.equal((await t.post("/api/project/remove-copy", { room, agent: "codex" })).status, 200);
+      assert.equal(await ask(room, "read job"), job);
+    }
+    // (work that isn't on a branch yet stays where it is when a backup is restored)
+    const copy = (room) => path.join(t.home, "rooms", room, "code", "codex");
+    fs.writeFileSync(path.join(copy(a), "draft.txt"), "not saved yet");
+    assert.equal((await t.post("/api/restore", {})).status, 200);
+    assert.equal(fs.readFileSync(path.join(copy(a), "draft.txt"), "utf8"), "not saved yet");
+    // (and an AI whose copy is gone as well opens its branch again)
+    fs.rmSync(copy(b), { recursive: true, force: true });
+    for (const [room, job] of [[a, "A"], [b, "B"]]) {
+      await coding(room);
+      assert.equal(await ask(room, "read job"), job);
+    }
+    assert.deepEqual(git("branch", "--format=%(refname:short)").trim().split("\n").map((x) => x.trim()).sort(), ["crosstalk/codex", `crosstalk/codex-${b.slice(0, 6)}`, "main"].sort());
+    // (a new room never gets another room's work)
+    fs.rmSync(copy(a), { recursive: true, force: true });
+    const c = await make("C");
+    await coding(c);
+    assert.equal(await ask(c, "read job"), "empty");
+  } finally {
+    await t.stop();
+    for (const d of [dir, t.home]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -2659,6 +2724,27 @@ test("mentions in a choice button go only to the AI that asked", async () => {
   }
 });
 
+test("a choice can't be used up while the AIs are paused", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-paused-"));
+  const agents = teamAgents(dir, { claude: { else: "```ask\nWhich way?\n- Go left\n- Go right\n```" } });
+  const t = await start(null, { agents });
+  try {
+    await t.send("@Claude ask me");
+    const q = (await t.until((s) => s.messages.at(-1)?.ask && !Object.keys(s.activity).length)).messages.at(-1);
+    await t.post("/api/pause", { paused: true });
+    const res = await t.post("/api/answer", { room: "general", id: q.id, option: 0 });
+    assert.equal(res.status, 400);
+    assert.match(await res.text(), /paused/);
+    assert.equal((await t.state()).messages.find((m) => m.id === q.id).ask.answer, undefined);
+    await t.post("/api/pause", { paused: false });
+    assert.equal((await t.post("/api/answer", { room: "general", id: q.id, option: 0 })).status, 200);
+    await t.until((s) => s.messages.filter((m) => m.from === "claude").length === 2);
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
 // ---------- who waits for whom in a room's folder ----------
 
 test("in a folder they can write in, only Claude and Codex take turns; the others answer at the same time", async () => {
@@ -2935,6 +3021,74 @@ for (const id of ["claude", "codex"]) {
     }
   });
 }
+
+test("a file an AI edited itself is its own to save, unless the owner changed it after that", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-own-"));
+  const file = (name) => path.join(dir, name);
+  const agents = fakeAgents("echo");
+  const claude = agents.find((a) => a.id === "claude");
+  // (edits three files with its own tool, as Claude Code reports it, and sends two of them again in its answer)
+  const run = `const fs = require("node:fs");
+    const say = (x) => console.log(JSON.stringify(x));
+    for (const [i, name] of ["notes.md", "plan.md", "new.md"].entries()) {
+      say({ type: "assistant", message: { content: [{ type: "tool_use", id: "t" + i, name: "Write", input: { file_path: require("node:path").resolve(name) } }] } });
+      fs.writeFileSync(name, "Claude's own edit");
+      say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t" + i }] } });
+    }
+    setTimeout(() => say({ type: "result", session_id: "test", result: "Done.\\n" + ["notes.md", "plan.md", "README.md", "new.md"].map((n) => "\`\`\`save:" + n + "\\nfinal\\n\`\`\`").join("\\n") }), 700);`;
+  claude.adapter.args = () => ["-e", run];
+  const t = await start(null, { agents, pickFolder: async () => dir });
+  try {
+    for (const name of ["notes.md", "plan.md", "readme.md"]) fs.writeFileSync(file(name), "original");
+    await new Promise((r) => setTimeout(r, 30));
+    const { path: folder } = await (await t.post("/api/pick-folder", {})).json();
+    const { id: room } = await (await t.post("/api/rooms/create", { folder, access: "both", team: false })).json();
+    await t.post("/api/send", { room, text: "@Claude update the files" });
+    for (let i = 0; i < 200 && !fs.existsSync(file("new.md")); i++) await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 300));
+    fs.writeFileSync(file("plan.md"), "the owner's own change");
+    const s = await t.until((s) => s.messages.some((m) => m.from === "claude") && s.messages.some((m) => /^Claude (added|changed)/.test(m.text)), 8000, room);
+    const read = (name) => fs.readFileSync(file(name), "utf8");
+    assert.deepEqual([read("notes.md"), read("plan.md"), read("plan (2).md"), read("new.md")], ["final", "the owner's own change", "final", "final"]);
+    assert.equal(fs.existsSync(file("notes (2).md")), false);
+    assert.deepEqual(s.messages.filter((m) => m.text.includes("changed while")).map((m) => m.text), ["From Claude: plan.md changed while Claude was answering, so its version was saved as plan (2).md."]);
+    const note = s.messages.find((m) => /^Claude (added|changed)/.test(m.text)).text;
+    // (on Windows README.md is the readme.md that's there: replaced, under its own name)
+    if (process.platform === "win32") {
+      assert.deepEqual(fs.readdirSync(dir).sort(), ["new.md", "notes.md", "plan (2).md", "plan.md", "readme.md"]);
+      assert.equal(read("readme.md"), "final");
+      assert.match(note, /changed .*readme\.md/);
+    }
+    assert.match(note, /added [^;]*new\.md/);
+    assert.match(note, /changed [^;]*notes\.md/);
+    assert.match(note, /changed [^;]*plan\.md/);
+    assert.doesNotMatch(note, /changed [^;]*new\.md/);
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("an AI's file never gets into a protected folder by another name", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-short-"));
+  try {
+    for (const d of [".git/hooks", ".vscode", "a folder with a long name"]) fs.mkdirSync(path.join(dir, d), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".env.local"), "secret");
+    // (a link that stays inside the folder, and Windows' own short names, on drives that have them)
+    fs.symlinkSync(path.join(dir, ".git"), path.join(dir, "link"), "junction");
+    const tries = ["link/hooks/pre-commit", "link/new/deeper/x.txt", "GIT~1/hooks/pre-commit", "VSCODE~1/tasks.json", "ENV~1.LOC"].filter((n) => fs.existsSync(path.join(dir, n.split("/")[0])));
+    const { saved, problems } = await saveInFolder(tries.map((name) => ({ name, content: "bad" })), dir);
+    assert.deepEqual([saved, problems.length], [[], tries.length]);
+    for (const p of problems) assert.match(p, /secret, or one your programs run/);
+    assert.deepEqual(fs.readdirSync(path.join(dir, ".git", "hooks")), []);
+    assert.equal(fs.readFileSync(path.join(dir, ".env.local"), "utf8"), "secret");
+    // (a short name for an ordinary folder is fine, and goes by its real name)
+    if (fs.existsSync(path.join(dir, "AFOLDE~1"))) assert.equal(placeFor(dir, "AFOLDE~1/x.txt").rel, "a folder with a long name/x.txt");
+    assert.equal(placeFor(dir, "backup~1.txt").rel, "backup~1.txt");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("a file that changed while an AI was answering isn't written over", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-since-"));
@@ -3599,6 +3753,26 @@ test("Stop: one AI stops, its next message and the others carry on, and one wait
   } finally {
     await t.stop();
     for (const d of [dir, folder]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("Stop: a second click doesn't drop the next message", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-twice-"));
+  const agents = teamAgents(dir, { claude: { else: ["Here you go.", 1200] } });
+  const t = await start(null, { agents });
+  try {
+    await t.send("@Claude number one");
+    await t.until((s) => s.activity.claude === "thinking" && toldTo(dir, "claude").length === 1);
+    await t.send("@Claude number two");
+    const stop = async () => (await (await t.post("/api/agent-stop", { room: "general", id: "claude" })).json()).stopped;
+    assert.deepEqual((await Promise.all([stop(), stop()])).sort(), [false, true]);
+    const s = await t.until((s) => s.messages.some((m) => m.from === "claude") && !Object.keys(s.activity).length);
+    assert.equal(s.messages.filter((m) => m.from === "claude").length, 1);
+    assert.match(toldTo(dir, "claude").at(-1).p, /number two/);
+    assert.equal(s.messages.filter((m) => m.text === "You stopped Claude.").length, 1);
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 

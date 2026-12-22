@@ -583,7 +583,7 @@ export async function isSignedIn(agent) {
 
 // Wake one AI: send it the prompt, wait for its answer. Resolves to { text, session }. (`timeoutMs`: when to stop it, or
 // a function that says so, as the owner can change it meanwhile; 0 is never. `onSign`: it printed something.)
-export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs = 5 * 60_000, onKill, onSteps, onSign, pictures = [], readable = [], writable = null, guard = false, model = null, effort = null, context = null } = {}) {
+export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs = 5 * 60_000, onKill, onSteps, onEdited, onSign, pictures = [], readable = [], writable = null, guard = false, model = null, effort = null, context = null } = {}) {
   const isNew = !session;
   if (isNew && agent.adapter.newSession) session = agent.adapter.newSession();
   const outFile = path.join(os.tmpdir(), `crosstalk-${randomBytes(6).toString("hex")}.txt`);
@@ -604,7 +604,7 @@ export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs 
     let out = "";
     let err = "";
     // (line by line: the ones that only say what it's doing are passed on and not kept; see steps.mjs)
-    const follow = followSteps(agent.adapter.steps, { cwd, onChange: onSteps });
+    const follow = followSteps(agent.adapter.steps, { cwd, onChange: onSteps, onEdited });
     let part = "";
     const take = (line) => {
       let e = null;

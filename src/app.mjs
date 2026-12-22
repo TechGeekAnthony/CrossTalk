@@ -586,9 +586,9 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   // carry on. (One waiting for its turn in the folder keeps its place there, so the ones after it still wait.)
   function stopOne(room, id) {
     const k = key(room, id);
-    const job = (jobs.get(k) ?? []).find((j) => !j.off);
+    const job = jobs.get(k)?.[0]; // (only what it's doing now: a second click, before that has stopped, isn't for the next message)
     const now = activity.get(k);
-    if (!job || (now !== "thinking" && now !== "waiting")) return false;
+    if (!job || job.off || (now !== "thinking" && now !== "waiting")) return false;
     const look = looking.get(k) === job;
     job.off = true;
     if (now === "thinking") stoppers.get(k)?.();
@@ -750,12 +750,19 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       const logged = folder ? (savedThere.get(folderKey(folder))?.length ?? 0) : 0;
       const savedMeanwhile = () => (folder && savedThere.get(folderKey(folder))?.slice(logged)) || []; // (by CrossTalk, for the others)
       const before = folder && code.writable ? await lookThrough(folder).catch(() => null) : null;
+      // (the files it changed with its own tools, as it left them: in ```save: blocks too, those are its own to replace)
+      const edits = new Map(); // where the file is → its size and time right after the edit
+      const onEdited = (file) => {
+        const s = folder && fs.statSync(file, { throwIfNoEntry: false });
+        if (s) edits.set(real(file), signature(s));
+      };
       const touched = async (saved = [], aside = []) => {
         if (!folder) return null;
         const after = before && (await lookThrough(folder).catch(() => null));
-        if (after) for (const { rel, now } of savedMeanwhile()) before.set(rel, now);
-        // The AI saved a numbered copy. Don't credit it with the other change.
+        if (after) for (const { rel, now } of savedMeanwhile()) if (!saved.some((x) => x.rel === rel)) before.set(rel, now);
+        // The AI saved a numbered copy. Don't credit it with the other change, unless it edited that file too.
         if (after) for (const { rel } of aside) {
+          if (edits.has(real(path.join(folder, rel)))) continue;
           before.delete(rel);
           after.delete(rel);
         }
@@ -764,6 +771,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       // (a file there already: can this AI's take its place?)
       const mayReplace = (rel, file) => {
         if (code.blind && !room.made.includes(rel)) return false;
+        if (edits.has(file) && edits.get(file) === signature(fs.statSync(file))) return true; // (nobody changed it after its own edit)
         // Even when the AIs take turns, the owner may have saved the file.
         if (changedSince(file, began) || savedMeanwhile().some((x) => x.rel === rel)) return "changed";
         if (before && before.get(rel) !== signature(fs.statSync(file))) return "changed";
@@ -804,6 +812,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           w.steps = steps;
           tellSteps(k);
         },
+        onEdited,
         pictures: pictures.filter((p) => fs.existsSync(p)),
         readable: [filesDir, ...(w.chat ? [w.chat.dir] : []), ...(room.folder && !code.blind ? [room.folder] : []), ...room.shared.filter((p) => !code.blind || p !== room.folder), ...code.readable].filter((p) => fs.existsSync(p)),
         writable: look ? null : code.writable,
@@ -1304,6 +1313,13 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         if (name === "files" && fs.lstatSync(filesDir, { throwIfNoEntry: false })?.isDirectory()) {
           // Drafts stay in the window. Keep their uploads, including any still arriving.
           for (const id of fs.readdirSync(filesDir)) if (!uploads.has(id)) remove(path.join(filesDir, id));
+        } else if (name === "rooms" && fs.existsSync(path.join(home, name))) {
+          // A backup doesn't have the AIs' copies of a project. Keep them: they can hold work that isn't on a branch yet.
+          for (const id of fs.readdirSync(path.join(home, name))) {
+            const at = path.join(home, name, id);
+            if (!fs.existsSync(path.join(at, "code"))) remove(at);
+            else for (const f of fs.readdirSync(at)) if (f !== "code") remove(path.join(at, f));
+          }
         } else remove(path.join(home, name));
         const from = path.join(dir, name);
         if (fs.existsSync(from)) fs.cpSync(from, path.join(home, name), { recursive: true });
@@ -1907,6 +1923,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           const asker = byId(m.from);
           if (body.close !== true && !asker) return reply(res, 400, "The AI that asked isn't here anymore.");
           if (body.close !== true && !(Number.isInteger(body.option) && m.ask.options[body.option])) return reply(res, 400, "Pick one of the choices.");
+          // (nobody would answer it, and a question can be answered only once)
+          if (body.close !== true && paused) return reply(res, 400, "The AIs are paused. Resume them first, then pick your answer.");
           m.ask.answer = body.close === true ? "closed" : body.option;
           save(room);
           if (body.close === true) broadcast();
@@ -2042,7 +2060,14 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           save(room);
           if (!changed.length) broadcast();
           else {
-            post(room, "system", `You changed what the AIs can do in ${room.folder}. ${accessText(room)}`.replace(" You can change this in Project settings.", ""));
+            const text = accessText(room).replace(" You can change this in Project settings.", "");
+            post(
+              room,
+              "system",
+              room.coding
+                ? `You changed what the AIs can do in ${room.folder} when writing code is off: ${text} Writing code is on now, so they can only read that folder, and ${names(writers().map((a) => a.id))} edit their own copies of the project.`
+                : `You changed what the AIs can do in ${room.folder}. ${text}`,
+            );
             // Any change except gaining both permissions takes away reading or writing.
             for (const a of changed) {
               const k = key(room, a.id);
