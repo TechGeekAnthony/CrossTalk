@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/logo.png" alt="CrossTalk" width="220" /></p>
 
-<p align="center"><a href="https://github.com/Whatnah78/CrossTalk/releases/latest"><img src="docs/download-windows.svg" alt="Download CrossTalk for Windows" width="260" /></a></p>
+<p align="center"><a href="https://github.com/TechGeekAnthony/CrossTalk/releases/latest"><img src="docs/download-windows.svg" alt="Download CrossTalk for Windows" width="260" /></a></p>
 
 # CrossTalk
 
@@ -188,7 +188,7 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 
 ## Getting started
 
-**On Windows:** download `CrossTalk-Setup-<version>.exe` from the [latest release](https://github.com/Whatnah78/CrossTalk/releases/latest) and open it. It installs for you only by default (no
+**On Windows:** download `CrossTalk-Setup-<version>.exe` from the [latest release](https://github.com/TechGeekAnthony/CrossTalk/releases/latest) and open it. It installs for you only by default (no
 administrator needed); you can pick the folder it installs to. It adds CrossTalk to the Start menu and the desktop. Until CrossTalk's releases are code-signed,
 Windows shows "Windows protected your PC" the first time: click **More info**, then **Run anyway**.
 

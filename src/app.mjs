@@ -139,7 +139,7 @@ const MAX_PINS = 100; // pinned messages in one room
 // Some folder names would be read as patterns by the tools. CrossTalk handles writes there.
 const indirect = (folder) => Boolean(folder && /[()[\]{}*?!%"]/.test(folder));
 // CrossTalk's GitHub repository: where Feedback opens a new issue
-const GITHUB_REPO = "Whatnah78/CrossTalk";
+const GITHUB_REPO = "TechGeekAnthony/CrossTalk";
 const MAX_FILE = 25 * 1024 * 1024; // one picture or file, up to 25 MB
 // Pictures, sound and video the window shows as they are. Anything else is only ever sent as a download: the window
 // reads a document's words and draws them itself (public/files.js), so a file can't run anything in it. The one
