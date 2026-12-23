@@ -2,6 +2,8 @@
 
 <p align="center"><a href="https://github.com/TechGeekAnthony/CrossTalk/releases/latest"><img src="docs/download-windows.svg" alt="Download CrossTalk for Windows" width="260" /></a></p>
 
+https://github.com/user-attachments/assets/66aaef81-34d1-42d0-ba39-08c30070e326
+
 # CrossTalk
 
 One chat on your own PC where you and your AIs talk together. Write to everyone, or @mention one AI; they answer right in the chat, without
