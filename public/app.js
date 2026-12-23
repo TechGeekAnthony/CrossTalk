@@ -683,7 +683,15 @@ function drawAgents() {
       }
       list.append(help);
     }
-    if (a.status === "signing-in") list.append(el("li", "connect-note", `A sign-in page for ${a.maker} opened in your browser. Sign in there, then come back.`));
+    if (a.status === "signing-in") {
+      const note = el("li", "connect-note", `A sign-in page for ${a.maker} opened in your browser. Sign in there, then come back.`);
+      const stop = el("button", "connect", "Closed the page?");
+      stop.type = "button";
+      stop.title = "Stops waiting for this sign-in, so you can start it again";
+      stop.onclick = () => call("/api/connect", { id: a.id, stop: true }).catch((err) => alert(err.message));
+      note.append(stop);
+      list.append(note);
+    }
   }
   const chips = $("chips");
   chips.replaceChildren();
@@ -1637,7 +1645,7 @@ async function openAgent(a) {
     const { models, choice } = await call("/api/models", { id: a.id, room: agentRoom });
     if (agentOpen !== a) return;
     roomPicker.fill(a, models, choice);
-    $("agent-status").textContent = "It applies from the next message. New rooms start with the models in Settings.";
+    $("agent-status").textContent = models.length ? "It applies from the next message. New rooms start with the models in Settings." : `${a.name}'s models show here after its first answer.`;
     $("agent-save").disabled = false;
   } catch (err) {
     $("agent-status").textContent = `Couldn't look up ${a.name}'s models: ${err.message}`;
@@ -1709,6 +1717,7 @@ async function drawDefaultModels() {
     try {
       const { models, choice } = await call("/api/models", { id: a.id });
       p.fill(a, models, choice);
+      if (!models.length) saved.textContent = `${a.name}'s models show here after its first answer.`;
     } catch (err) {
       saved.textContent = `Couldn't look up ${a.name}'s models: ${err.message}`;
       saved.className = "saved bad";
@@ -3612,7 +3621,7 @@ $("restore").onclick = async () => {
   $("data-status").textContent = "Choose the backup folder (the one named \"CrossTalk backup …\")…";
   try {
     const r = await call("/api/restore", {});
-    $("data-status").textContent = r.cancelled ? "" : `Restored. What was here before is in ${r.safety}`;
+    $("data-status").textContent = r.cancelled ? "" : `Restored. Deleting old messages is off now, so the restored chats stay. What was here before is in ${r.safety}`;
   } catch (err) {
     $("data-status").textContent = `Couldn't restore: ${err.message}`;
   }

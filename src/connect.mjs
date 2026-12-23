@@ -27,10 +27,12 @@ export async function install(agent) {
 // Where the tool is now (after installing it).
 export const locate = (agent) => findCommand(agent.command, agent.knownPaths?.() ?? []);
 
-// Start the tool's sign-in and wait for the user to finish it in the browser (up to 10 minutes).
-export async function signIn(agent) {
+// Start the tool's sign-in and wait for the user to finish it in the browser (up to 10 minutes, or until they stop it:
+// `onStart` gets the way to). Says whether the tool finished it.
+export async function signIn(agent, onStart) {
   // (the input stays open: Claude's sign-in can ask for a code there if the browser can't send it back by itself)
-  await runTool(agent.exe, agent.signInArgs, { timeoutMs: 10 * 60_000, stdio: ["pipe", "pipe", "pipe"] });
+  const { code } = await runTool(agent.exe, agent.signInArgs, { timeoutMs: 10 * 60_000, stdio: ["pipe", "pipe", "pipe"], onStart });
+  return code === 0;
 }
 
 export const connector = { install, locate, signIn, signedIn: isSignedIn };

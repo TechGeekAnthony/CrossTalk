@@ -26,10 +26,9 @@ import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { guardedRules } from "./access.mjs";
+import { onPath } from "./find.mjs";
 
-const run = promisify(execFile);
 const isWindows = process.platform === "win32";
 
 // An error the AI's own tool reported (its words are worth showing as they are).
@@ -484,13 +483,8 @@ export const AGENTS = [
 // Where a command is installed, or null: on the PATH first, then the places its installers put it (a tool installed
 // while CrossTalk is running isn't on CrossTalk's PATH yet). On Windows a real .exe wins over an npm .cmd shim.
 export async function findCommand(name, knownPaths = []) {
-  try {
-    const { stdout } = await run(isWindows ? "where.exe" : "which", [name], { windowsHide: true, timeout: 10000 });
-    const found = stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    const best = isWindows ? (found.find((f) => /\.exe$/i.test(f)) ?? found.find((f) => /\.(cmd|bat)$/i.test(f))) : found[0];
-    if (best) return best;
-  } catch {}
-  return knownPaths.find((p) => p && fs.existsSync(p)) ?? null;
+  // (looked up here, not with where.exe: that garbles a user folder with letters like é, ł or ж in its name)
+  return onPath(isWindows ? [`${name}.exe`, `${name}.cmd`, `${name}.bat`] : [name]) ?? knownPaths.find((p) => p && fs.existsSync(p)) ?? null;
 }
 
 // The AIs, each with `exe` set to where its tool is (null when it isn't installed). CROSSTALK_<ID>_PATH points one at
@@ -501,7 +495,8 @@ export async function detectAgents(list = AGENTS) {
       if (!a.adapter) return { ...a, exe: null };
       const override = process.env[`CROSSTALK_${a.id.toUpperCase()}_PATH`];
       const exe = override && fs.existsSync(override) ? override : await findCommand(a.command, a.knownPaths?.() ?? []);
-      return { ...a, exe, signedIn: exe && (a.statusArgs || a.signedInCheck) ? await isSignedIn({ ...a, exe }) : undefined };
+      // (the window waits for this: a tool that's slow to say, as when the PC just started, is asked its first question anyway)
+      return { ...a, exe, signedIn: exe && (a.statusArgs || a.signedInCheck) ? await isSignedIn({ ...a, exe }, { timeoutMs: 8000, late: null }) : undefined };
     }),
   );
 }
@@ -543,18 +538,45 @@ const letGo = (child) =>
 // Did a tool say the conversation it was asked to carry on isn't there (cleared, or kept on another PC)?
 export const lostConversation = (message) => !/\bsso\b/i.test(message) && /\b(conversation|session|thread|rollout)\b.{0,80}\bnot found\b|\bno (saved )?(conversation|session|rollout) found\b/i.test(message);
 
+// Did a tool say its sign-in is missing, or ran out? (Its status command can still say it's signed in then.)
+export const signInEnded = (message) =>
+  /\bnot (logged|signed) in\b(?! to (an? |the )?mcp)|please run \/login|\b(log|sign) ?in again\b|access token could not be refreshed|oauth (token|session) (has )?(been )?(expired|revoked)|failed to authenticate[.:]|\brun .?(grok|agy|codex|claude auth) login\b/i.test(message);
+
 export const lastLines = (s, n = 4) => s.trim().split(/\r?\n/).filter((l) => l.trim()).slice(-n).join(" ").slice(0, 600);
 
-// Start one of the AIs' tools (or an installer). An .exe starts directly; an npm .cmd shim goes through cmd.exe.
+// npm's .cmd only starts the program next to it (a script with Node.js, or an .exe), so CrossTalk starts that one itself.
+// cmd.exe would look for "node" in the folder the AI works in first, where a downloaded project can have its own, and it
+// can't take the long line a folder deep on the disk needs. Null for any other .cmd.
+function behindShim(exe) {
+  try {
+    const text = fs.readFileSync(exe, "utf8");
+    const at = path.dirname(exe);
+    const script = text.match(/"%_prog%"\s+"%dp0%\\([^"%]+\.[cm]?js)"\s+%\*/)?.[1];
+    const program = script ? null : text.match(/(?:^|&)\s*"%dp0%\\([^"%]+\.exe)"\s+%\*/m)?.[1];
+    const file = path.join(at, script ?? program);
+    if (!fs.existsSync(file)) return null;
+    if (program) return [file];
+    const node = [path.join(at, "node.exe"), onPath(["node.exe"])].find((f) => f && fs.existsSync(f));
+    return node ? [node, file] : null;
+  } catch {
+    return null;
+  }
+}
+
+// Start one of the AIs' tools (or an installer). An .exe starts directly; a .cmd goes through cmd.exe, unless it's npm's.
 export function startTool(exe, args, options = {}) {
-  const viaCmd = isWindows && /\.(cmd|bat)$/i.test(exe);
-  const opts = { env: cleanEnv(), windowsHide: true, ...options };
+  const isCmd = isWindows && /\.(cmd|bat)$/i.test(exe);
+  const direct = isCmd && behindShim(exe);
+  if (direct) return spawn(direct[0], [...direct.slice(1), ...args], { env: cleanEnv(), windowsHide: true, ...options });
+  const viaCmd = isCmd;
+  const opts = { env: { ...cleanEnv(), ...(viaCmd ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}) }, windowsHide: true, ...options };
   // (the whole line is built here, each part checked and quoted, rather than handing Node arguments to join unquoted)
   return viaCmd ? spawn([`"${exe}"`, ...args.map(cmdQuote)].join(" "), { ...opts, shell: true }) : spawn(exe, args, opts);
 }
 
 // Run a tool to the end: { code, out } (its output and errors together), stopping it after timeoutMs.
-export function runTool(exe, args, { timeoutMs = 60_000, input = null, ...options } = {}) {
+// (`late`: it was stopped. `onStart` gets a way to stop it sooner.)
+export function runTool(exe, args, { timeoutMs = 60_000, input = null, onStart, ...options } = {}) {
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -563,7 +585,9 @@ export function runTool(exe, args, { timeoutMs = 60_000, input = null, ...option
       return reject(err);
     }
     letGo(child);
+    onStart?.(() => killTree(child));
     let out = "";
+    let late = false;
     const take = (d) => {
       if (out.length < 200_000) out += d;
     };
@@ -573,23 +597,29 @@ export function runTool(exe, args, { timeoutMs = 60_000, input = null, ...option
       child.stdin?.on("error", () => {});
       child.stdin?.end(input);
     }
-    const timer = setTimeout(() => killTree(child), timeoutMs);
+    const timer = setTimeout(() => {
+      late = true;
+      killTree(child);
+    }, timeoutMs);
     child.on("error", (e) => {
       clearTimeout(timer);
       reject(e);
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolve({ code, out });
+      resolve({ code, out, late });
     });
   });
 }
 
 // Is the user signed in to this AI's tool? (Both tools answer with exit code 0 when they are.)
-export async function isSignedIn(agent) {
+// (`late`: the answer when it takes longer than timeoutMs to say.)
+export async function isSignedIn(agent, { timeoutMs = 30_000, late = false } = {}) {
   if (agent.signedInCheck) return agent.signedInCheck();
   try {
-    const { code, out } = await runTool(agent.exe, agent.statusArgs, { timeoutMs: 30_000, stdio: ["ignore", "pipe", "pipe"] });
+    const r = await runTool(agent.exe, agent.statusArgs, { timeoutMs, stdio: ["ignore", "pipe", "pipe"] });
+    if (r.late) return late;
+    const { code, out } = r;
     if (code !== 0) return false;
     const json = out.trim().startsWith("{") ? JSON.parse(out) : null;
     return json ? json.loggedIn === true : !/not logged in/i.test(out);
@@ -646,9 +676,14 @@ export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs 
       if (err.length < 100_000) err += d;
     });
     onKill?.(() => killTree(child));
-    const began = Date.now();
+    let began = Date.now();
+    let looked = began;
     let timer = null;
     const watch = () => {
+      // (it looks every 2 seconds: a long gap is the PC asleep, which isn't time the AI had)
+      const gap = Date.now() - looked;
+      if (gap > 60_000) began += gap;
+      looked = Date.now();
       const max = typeof timeoutMs === "function" ? timeoutMs() : timeoutMs;
       const left = max ? began + max - Date.now() : Infinity;
       if (left > 0) return void (timer = setTimeout(watch, Math.min(left, 2000)));

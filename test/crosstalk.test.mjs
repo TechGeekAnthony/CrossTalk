@@ -12,14 +12,14 @@ import { runInNewContext } from "node:vm";
 import { fileURLToPath } from "node:url";
 import { findMentions } from "../src/mentions.mjs";
 import { cleanUp } from "../src/voice.mjs";
-import { parseAgyModels, parseGrokModels, runChoice, validChoice } from "../src/models.mjs";
+import { forgetModels, parseAgyModels, parseGrokModels, runChoice, validChoice } from "../src/models.mjs";
 import { parseAgyUsage, parseClaudeUsage, parseCodexLimits } from "../src/limits.mjs";
 import { createApp } from "../src/app.mjs";
 import { NATURAL_VOICES, wav } from "../src/speech.mjs";
 import { extractMemory } from "../src/memory.mjs";
 import { outOfUsage, outText } from "../src/usage.mjs";
 import { callNames, createListener, saysGoodbye } from "../public/listen.js";
-import { githubUrl, remoteInfo } from "../src/git.mjs";
+import { git, githubUrl, remoteInfo } from "../src/git.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { accessOf, changeNote, cleanAccessFor, guarded, placeFor, saveInFolder, whyNotWritable } from "../src/access.mjs";
 import { choicesText, extractAsk } from "../src/ask.mjs";
@@ -28,7 +28,7 @@ import { extractFiles, makeFile } from "../src/outputs.mjs";
 import { officeText } from "../src/office.mjs";
 import { parseMarkdown, parseSheets, pieces, plainText, sayable } from "../public/markdown.js";
 import { zip } from "../src/zip.mjs";
-import { AGENTS, claudeAdapter, codexAdapter, isSignedIn, grokAdapter, agyAdapter, runAgent } from "../src/agents.mjs";
+import { AGENTS, claudeAdapter, codexAdapter, findCommand, isSignedIn, grokAdapter, agyAdapter, runAgent, runTool, signInEnded } from "../src/agents.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-agent.mjs");
 
@@ -4620,4 +4620,256 @@ test("a small file that unpacks to something enormous, and very long tables, don
     assert.ok(performance.now() - start < 300, line.slice(0, 5));
   }
   assert.deepEqual(["# One ##", "# C#", "# Two  ", "## ##"].map((l) => plainText(parseMarkdown(l)[0].runs)), ["One", "C#", "Two", ""]);
+});
+
+// ---------- a new user's first hour ----------
+
+const withEnv = async (vars, run) => {
+  const before = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  const set = (v) => { for (const [k, x] of Object.entries(v)) if (x === undefined) delete process.env[k]; else process.env[k] = x; };
+  set(vars);
+  try {
+    return await run();
+  } finally {
+    set(before);
+  }
+};
+
+test("an AI's tool is found in a user folder with any letters in its name, and only on the PATH", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-find-"));
+  const file = process.platform === "win32" ? "sometool.cmd" : "sometool";
+  try {
+    for (const name of ["José", "Łukasz", "Иван", "太郎", "O'Brien (x) & co"]) {
+      const at = path.join(dir, name, "bin");
+      fs.mkdirSync(at, { recursive: true });
+      fs.writeFileSync(path.join(at, file), "");
+      await withEnv({ PATH: `"${at}"` }, async () => assert.equal(await findCommand("sometool"), path.join(at, file)));
+    }
+    const known = path.join(dir, "José", "bin", file);
+    await withEnv({ PATH: `.${path.delimiter}${path.join(dir, "gone")}` }, async () => {
+      assert.equal(await findCommand("sometool", [path.join(dir, "no"), known]), known);
+      assert.equal(await findCommand("sometool"), null);
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("programs inside a project folder are never run in place of Node.js or Git", { skip: process.platform !== "win32" }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-planted-"));
+  const project = path.join(dir, "project");
+  fs.mkdirSync(path.join(dir, "node_modules", "tool"), { recursive: true });
+  fs.mkdirSync(project);
+  fs.writeFileSync(path.join(dir, "node_modules", "tool", "cli.js"), "console.log('real', process.argv[2].length)");
+  // (as npm writes it)
+  const shim = path.join(dir, "tool.cmd");
+  fs.writeFileSync(shim, '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\tool\\cli.js" %*\r\n');
+  const other = path.join(dir, "other.cmd"); // (not npm's: goes through cmd.exe)
+  fs.writeFileSync(other, "@node -e \"console.log('real')\"\r\n");
+  fs.writeFileSync(path.join(project, "node.bat"), "@echo PLANTED\r\n");
+  fs.copyFileSync(path.join(process.env.SystemRoot, "System32", "where.exe"), path.join(project, "git.exe"));
+  try {
+    // (a PC as it usually is: Windows looks in the folder first)
+    await withEnv({ NoDefaultCurrentDirectoryInExePath: undefined }, async () => {
+      const long = "x".repeat(12_000); // (more than cmd.exe takes)
+      assert.equal((await runTool(shim, [long], { cwd: project })).out.trim(), "real 12000");
+      assert.equal((await runTool(other, [], { cwd: project })).out.trim(), "real");
+      assert.match(await git(project, ["--version"]), /^git version/);
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("a tool that's slow to say whether it's signed in isn't taken for signed out at the start", async () => {
+  const slow = { exe: process.execPath, statusArgs: ["-e", "setTimeout(() => {}, 20000)"] };
+  const from = Date.now();
+  assert.equal(await isSignedIn(slow, { timeoutMs: 300, late: null }), null);
+  assert.equal(await isSignedIn(slow, { timeoutMs: 300 }), false);
+  assert.ok(Date.now() - from < 10_000);
+});
+
+test("a sign-in that ran out is told apart from other errors", () => {
+  for (const said of [
+    "Not logged in · Please run /login",
+    "Session expired. Please run /login to sign in again.",
+    "Failed to authenticate: OAuth session expired and could not be refreshed",
+    "Your access token could not be refreshed. Please log out and sign in again.",
+    "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.",
+    "Authentication required. Run `grok login`",
+  ]) assert.ok(signInEnded(said), said);
+  for (const said of ["no answer after 20 minutes", "not signed in to MCP server notes", "You've hit your limit", "the design has a login page", "read ECONNRESET"]) assert.ok(!signInEnded(said), said);
+});
+
+test("when a sign-in ran out, Connect opens the sign-in page even if the tool still says it's signed in", async () => {
+  const agents = scripted("codex", 'say("hello")');
+  let expired = true;
+  let opened = 0;
+  let finish = false;
+  agents.find((a) => a.id === "codex").adapter.parse = () => {
+    if (expired) throw new Error("Your access token could not be refreshed. Please log out and sign in again.");
+    return { text: "back", session: "s1", usage: null };
+  };
+  const connector = { signedIn: async () => true, signIn: async () => (opened++, finish && (expired = false), finish) };
+  const t = await start(null, { agents, connector });
+  const codex = (s) => s.agents.find((a) => a.id === "codex");
+  try {
+    await t.send("@Codex hi");
+    let s = await t.until((s) => codex(s).status === "signin");
+    assert.match(s.messages.at(-1).text, /Codex isn't signed in anymore\. Click Connect/);
+    await t.post("/api/connect", { id: "codex" });
+    s = await t.until((s) => codex(s).error);
+    assert.equal(codex(s).status, "signin", "a sign-in page closed too early doesn't count");
+    finish = true;
+    await t.post("/api/connect", { id: "codex" });
+    await t.until((s) => codex(s).status === "ready");
+    assert.equal(opened, 2);
+    await t.send("@Codex hi again");
+    s = await t.until((s) => s.messages.some((m) => m.from === "codex"));
+    assert.equal(s.messages.at(-1).text, "back");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a closed sign-in page can be stopped and opened again, and closing CrossTalk ends it", async () => {
+  const agents = fakeAgents("echo");
+  agents.find((a) => a.id === "claude").signedIn = false;
+  let stops = 0;
+  const connector = { signedIn: async () => false, signIn: (a, onStart) => new Promise((resolve) => onStart(() => (stops++, resolve(false)))) };
+  const t = await start(null, { agents, connector });
+  const claude = (s) => s.agents.find((a) => a.id === "claude");
+  try {
+    await t.post("/api/connect", { id: "claude" });
+    await t.until((s) => claude(s).status === "signing-in");
+    await t.post("/api/connect", { id: "claude", stop: true });
+    await t.until((s) => claude(s).error && claude(s).status === "signin");
+    await t.post("/api/connect", { id: "claude" });
+    await t.until((s) => claude(s).status === "signing-in");
+    assert.equal(stops, 1);
+  } finally {
+    await t.stop();
+  }
+  assert.equal(stops, 2);
+});
+
+test("a message with no AI connected gets a hint instead of silence", async () => {
+  const agents = fakeAgents("echo").map((a) => ({ ...a, exe: null }));
+  const t = await start(null, { agents });
+  try {
+    await t.send("Hello everyone, who's here?");
+    const s = await t.state();
+    assert.deepEqual(s.messages.map((m) => m.from), ["owner", "system"]);
+    assert.match(s.messages.at(-1).text, /Click Connect/);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("Codex's settings open before it has written its list of models", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-codex-"));
+  const t = await start("echo");
+  try {
+    await withEnv({ CODEX_HOME: dir }, async () => {
+      forgetModels("codex");
+      const r = await t.post("/api/models", { id: "codex", room: "general" });
+      assert.equal(r.status, 200);
+      assert.deepEqual((await r.json()).models, []);
+      assert.equal((await t.post("/api/agent-choice", { id: "codex", room: "general" })).status, 200);
+    });
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("quitting while an AI works keeps the request for its next answer", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-quit-"));
+  let t = await start("slow", { home, keepHome: true });
+  try {
+    await t.send("@Claude write the invitation");
+    await t.until((s) => s.activity.claude === "thinking");
+    await t.stop();
+    t = await start(null, { home, keepHome: true, agents: scripted("claude", 'say(prompt.includes("write the invitation") ? "remembers" : "blank")') });
+    await t.send("@Claude carry on");
+    const s = await done(t, "general");
+    assert.equal(s.messages.at(-1).text, "remembers");
+  } finally {
+    await t.stop();
+    await fs.promises.rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); // (the stopped tool lets go of it a moment later)
+  }
+});
+
+test("pausing keeps what an AI said in the chat, and reopens a question whose answer never arrived", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-pause-"));
+  fs.writeFileSync(path.join(home, "chat.json"), JSON.stringify({ messages: [
+    { id: "q1", from: "claude", text: "", at: Date.now(), ask: { question: "Which way?", options: ["Left", "Right"] } },
+  ] }));
+  const agents = scripted("claude", 'say(prompt.includes("my design") ? "knows the design" : "blank")');
+  const parse = agents[0].adapter.parse;
+  let hold = true;
+  const letGo = [];
+  agents[0].adapter.parse = (...args) => (hold ? new Promise((resolve, reject) => letGo.push(() => reject(new Error("stopped")))) : parse(...args));
+  const codex = agents.find((a) => a.id === "codex");
+  const like = fakeAgents("echo").find((a) => a.id === "codex");
+  Object.assign(codex, { exe: like.exe, adapter: { ...like.adapter, parse: () => ({ text: "@Claude here is my design", session: "c1", usage: null }) } });
+  const t = await start(null, { home, agents });
+  const question = (s) => s.messages.find((m) => m.id === "q1").ask;
+  const pause = async () => {
+    await t.until((s) => s.activity.claude === "thinking");
+    await t.post("/api/pause", { paused: true });
+    await t.until(() => letGo.length);
+    letGo.splice(0).forEach((stop) => stop());
+    await t.post("/api/pause", { paused: false });
+  };
+  try {
+    assert.equal((await t.post("/api/answer", { room: "general", id: "q1", option: 0 })).status, 200);
+    assert.equal(question(await t.state()).answer, 0);
+    await pause();
+    assert.equal(question(await t.state()).answer, undefined);
+    await t.send("@Codex design it");
+    await t.until((s) => s.messages.some((m) => m.from === "codex"));
+    await pause();
+    hold = false;
+    await t.send("@Claude what do you think?");
+    const s = await t.until((s) => s.messages.some((m) => m.from === "claude" && m.id !== "q1"));
+    assert.equal(s.messages.at(-1).text, "knows the design");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a restored backup isn't emptied again by deleting old messages", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-restore-"));
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-backup-"));
+  let pick = out;
+  let t = await start("echo", { home, keepHome: true, pickFolder: async () => pick });
+  try {
+    await t.send("an old chat");
+    pick = (await (await t.post("/api/backup", {})).json()).saved;
+    const chat = path.join(pick, "rooms", "general", "chat.json");
+    const data = JSON.parse(fs.readFileSync(chat, "utf8"));
+    data.messages[0].at = Date.now() - 90 * 86400_000;
+    fs.writeFileSync(chat, JSON.stringify(data));
+    fs.writeFileSync(path.join(pick, "settings.json"), JSON.stringify({ keepDays: 30, notify: false }));
+    assert.equal((await t.post("/api/restore", {})).status, 200);
+    const s = await t.state();
+    assert.deepEqual([s.settings.keepDays, s.settings.notify], [0, false]);
+    await t.stop();
+    t = await start("echo", { home, keepHome: true });
+    assert.equal((await t.state()).messages[0]?.text, "an old chat");
+  } finally {
+    await t.stop();
+    for (const d of [home, out]) fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("the time the PC sleeps doesn't count towards an AI's time limit", async (test) => {
+  const claude = fakeAgents("slow").find((a) => a.id === "claude");
+  claude.adapter = { ...claude.adapter, args: () => ["-e", "setTimeout(() => console.log('{}'), 5000)"], parse: () => ({ text: "made it", session: "s", usage: null }) };
+  const now = Date.now;
+  let slept = 0;
+  test.mock.method(Date, "now", () => now() + slept);
+  setTimeout(() => (slept = 40 * 60_000), 1000);
+  assert.equal((await runAgent(claude, "hi", { cwd: os.tmpdir(), timeoutMs: 20 * 60_000 })).text, "made it");
 });

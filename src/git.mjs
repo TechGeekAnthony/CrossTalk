@@ -6,6 +6,7 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { onPath } from "./find.mjs";
 
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"; // (git's empty folder: a repo with no commits yet starts from it)
 const MAX_FILES = 500; // changed files listed
@@ -15,10 +16,13 @@ const MAX_COUNT = 2 * 1024 * 1024; // new files bigger than this aren't read to 
 // One git command. Its own settings never pop up an editor, a pager or colors, and a read never takes git's locks
 // (so it can't get in the way of the owner's own git, or the editor's). File names are taken as they are, never as
 // patterns.
+const missing = "Git isn't installed on this PC. Get it from git-scm.com, then open this panel again.";
 export function git(cwd, args, { timeout = 20_000, ok = [0], input = null, network = false } = {}) {
+  const exe = onPath([process.platform === "win32" ? "git.exe" : "git"]); // (never one in the project's own folder)
+  if (!exe) return Promise.reject(new Error(missing));
   return new Promise((resolve, reject) => {
     const child = execFile(
-      "git",
+      exe,
       ["-c", "core.quotepath=off", "-c", "core.fsmonitor=false", "-c", "color.ui=false", "-c", "core.pager=cat", ...args],
       {
         cwd,
@@ -30,7 +34,7 @@ export function git(cwd, args, { timeout = 20_000, ok = [0], input = null, netwo
         env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_LITERAL_PATHSPECS: "1", GIT_EDITOR: "true", GIT_PAGER: "cat", ...(network ? {} : { GIT_TERMINAL_PROMPT: "0" }) },
       },
       (err, stdout, stderr) => {
-        if (err?.code === "ENOENT") return reject(new Error("Git isn't installed on this PC. Get it from git-scm.com, then open this panel again."));
+        if (err?.code === "ENOENT") return reject(new Error(missing));
         if (err?.killed) return reject(new Error(network ? "Git took too long to reach GitHub. Check the internet connection and try again." : "Git took too long to answer."));
         const code = err ? (typeof err.code === "number" ? err.code : -1) : 0;
         if (!ok.includes(code)) return reject(new Error(explain(stderr || err?.message || "")));

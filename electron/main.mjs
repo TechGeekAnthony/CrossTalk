@@ -119,7 +119,7 @@ async function start() {
   try {
     port = await crosstalk.listen(PORT);
   } catch (err) {
-    if (err.code !== "EADDRINUSE") throw err;
+    if (!["EADDRINUSE", "EACCES"].includes(err.code)) throw err; // (EACCES: Windows keeps that port for itself)
     if (await crosstalkAt(PORT)) {
       dialog.showErrorBox("CrossTalk is already running", "CrossTalk is already running from a terminal (npm start). Close that one first, then open the app again.");
       return app.quit();
@@ -173,10 +173,20 @@ async function start() {
     const to = new URL(url);
     if (to.origin !== origin || to.pathname !== "/") e.preventDefault(); // (a file from the chat never takes the window's place)
   });
+  // The window's own process can crash (a graphics driver, too little memory). CrossTalk itself runs on, so the window
+  // opens again. If it keeps crashing, it's left alone, and the close button closes it for good.
+  let crashes = [];
+  let broken = false;
+  win.webContents.on("render-process-gone", (e, { reason }) => {
+    if (quitting || reason === "clean-exit") return;
+    crashes = [...crashes.filter((t) => Date.now() - t < 60_000), Date.now()];
+    broken = crashes.length > 3;
+    if (!broken) setTimeout(() => win?.loadURL(origin).catch(() => {}), 500);
+  });
   // (the close button minimizes it when that's on, unless CrossTalk is quitting: Quit CrossTalk, an update
   // restarting it, or Windows shutting down)
   win.on("close", (e) => {
-    if (quitting || !desktopSettings.closeMinimizes) return;
+    if (quitting || broken || !desktopSettings.closeMinimizes) return;
     e.preventDefault();
     win.minimize();
   });
@@ -210,6 +220,7 @@ app.on("before-quit", (e) => {
 });
 
 app.whenReady().then(() => first && start()).catch((err) => {
+  if (quitting) return app.exit(0); // (closed while it was still starting, as when Windows shuts down)
   dialog.showErrorBox("CrossTalk couldn't start", String(err?.stack ?? err));
   app.quit();
 });

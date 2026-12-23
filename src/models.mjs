@@ -44,7 +44,9 @@ const CLAUDE = {
 };
 
 function codexModels(home = process.env.CODEX_HOME || path.join(os.homedir(), ".codex")) {
-  const j = JSON.parse(fs.readFileSync(path.join(home, "models_cache.json"), "utf8"));
+  const file = path.join(home, "models_cache.json");
+  if (!fs.existsSync(file)) return []; // (Codex writes its list the first time it's used)
+  const j = JSON.parse(fs.readFileSync(file, "utf8"));
   return (j.models ?? [])
     .filter((m) => m.visibility !== "hide" && SAFE.test(m.slug ?? ""))
     .map((m) => ({

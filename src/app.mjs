@@ -23,7 +23,7 @@ import { pipeline } from "node:stream/promises";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { findMentions } from "./mentions.mjs";
-import { lostConversation, runAgent } from "./agents.mjs";
+import { lostConversation, runAgent, signInEnded } from "./agents.mjs";
 import { connector as realConnector } from "./connect.mjs";
 import { pickFolder as realPickFolder, showInFolder as realShowInFolder } from "./folders.mjs";
 import { createVoice, MAX_SECONDS, SAMPLE_RATE } from "./voice.mjs";
@@ -952,8 +952,9 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         return ranOut(room, agent, gone);
       }
       activity.set(k, "error");
-      if (/not (logged|signed) in|please run \/login|log ?in again/i.test(err.message)) {
+      if (signInEnded(err.message)) {
         agent.signedIn = false; // (signed out since CrossTalk started: show Connect again)
+        agent.signInEnded = true; // (Connect opens the sign-in page, whatever the tool says about being signed in)
         activity.delete(k);
         return post(room, "system", `${agent.name} isn't signed in anymore. Click Connect next to ${agent.name} to sign in again.`);
       }
@@ -1175,12 +1176,13 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         if (!agent.exe) throw new Error(`the installer finished, but CrossTalk can't find ${agent.name}'s tool. Restart CrossTalk and try again.`);
       }
       step("checking");
-      if (!(await connector.signedIn(agent))) {
+      if (agent.signInEnded || !(await connector.signedIn(agent))) {
         step("signing-in");
-        await connector.signIn(agent);
-        if (!(await connector.signedIn(agent))) throw new Error("the sign-in didn't finish. Click Connect to try again.");
+        const finished = await connector.signIn(agent, (stop) => (setup[id].stop = stop));
+        if ((agent.signInEnded && finished === false) || !(await connector.signedIn(agent))) throw new Error("the sign-in didn't finish. Click Try again to open the page again.");
       }
       agent.signedIn = true;
+      agent.signInEnded = false;
       delete setup[id];
       broadcast();
     } catch (err) {
@@ -1194,6 +1196,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     const message = post(room, "owner", text, 0, attachments, about);
     // Both the button and Write my own answer the AI that asked.
     const called = about.answerTo ? [about.answerTo] : findMentions(text, agents);
+    if (about.answerTo) answers.set(message, room.messages.find((m) => m.id === about.replyTo?.id));
+    if (!called.length && agents.length && !agents.some(ready)) post(room, "system", "No AI is connected yet, so nobody can answer. Click Connect next to one on the left, then send your message again.");
     // (the AIs this is for that are out of usage: said when they were called by name, or when nobody else is left to answer)
     const everyone = agents.filter((a) => ready(a) && !room.muted.includes(a.id) && !room.quiet.includes(a.id)).map((a) => a.id);
     const asked = called.length ? called.filter((id) => !room.muted.includes(id)) : everyone.every((id) => spent.has(id)) ? everyone : [];
@@ -1376,7 +1380,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   async function restore(dir) {
     if (!fs.existsSync(path.join(dir, "crosstalk-backup.json")) || !fs.existsSync(path.join(dir, "rooms.json"))) throw new Error("That folder isn't a CrossTalk backup. Pick the folder named \"CrossTalk backup …\".");
     const was = paused;
-    setPaused(true);
+    setPaused(true, { cancel: false });
     let safety = null;
     try {
       // (the AIs that were answering stop first: Windows won't delete a folder one is still working in)
@@ -1404,6 +1408,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       for (const k of Object.keys(defaults)) delete defaults[k];
       Object.assign(defaults, loadChoices(home, damaged));
       settings = loadSettings(home, damaged);
+      // (or an older backup's messages would be deleted again right away)
+      if (settings.keepDays) saveSettings(home, (settings = { ...settings, keepDays: 0 }));
       memory = loadMemory(home, damaged);
       codeRoots.clear();
       rooms.forEach(fillIn);
@@ -1523,7 +1529,10 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     broadcast();
   }
 
-  function setPaused(on) {
+  // (`cancel`: the owner stopped these requests, so no AI hears them later. Not when CrossTalk closes or updates in the
+  // middle of one: the AI reads that request with the next message.)
+  const answers = new WeakMap(); // the owner's message → the question it answers
+  function setPaused(on, { cancel = true } = {}) {
     paused = on;
     if (on) {
       // Resume only allows new jobs. Let the old ones finish stopping before
@@ -1531,8 +1540,11 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       const changed = new Set();
       for (const list of jobs.values()) for (const job of list) {
         job.off = true;
-        if (job.message) {
+        // (only the owner's own requests: what an AI said to another stays part of the chat)
+        if (cancel && job.message?.from === "owner") {
           job.message.cancelled = true;
+          const question = answers.get(job.message);
+          if (question) delete question.ask.answer; // (the AI never got the answer: it can be given again)
           changed.add(job.room);
         }
       }
@@ -2241,6 +2253,10 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         if (url.pathname === "/api/connect") {
           const agent = byId(String(body.id ?? ""));
           if (!agent?.adapter) return reply(res, 400, "CrossTalk can't connect that AI yet.");
+          if (body.stop === true) {
+            setup[agent.id]?.stop?.(); // (the owner closed the sign-in page: it can be opened again)
+            return reply(res, 200, { ok: true }, "application/json");
+          }
           connect(agent.id); // (runs on; the window follows along through the live updates)
           return reply(res, 200, { ok: true }, "application/json");
         }
@@ -2309,7 +2325,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       }),
     close: () =>
       new Promise((resolve) => {
-        setPaused(true);
+        setPaused(true, { cancel: false });
+        for (const s of Object.values(setup)) s.stop?.();
         clearTimeout(startupCheck);
         clearInterval(tidyTimer);
         saveAgain(); // (the last try for anything another program was holding up)
