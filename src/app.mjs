@@ -33,6 +33,7 @@ import { claudeConversations, projectInstructions } from "./history.mjs";
 import { exportFileName, toHtml, toJson, toMarkdown } from "./export.mjs";
 import { extractFiles, isStoredName, MODELS, readUpload, safeName, saveOutputs } from "./outputs.mjs";
 import { choicesText, extractAsk } from "./ask.mjs";
+import { createPages, isPage, pagesIn, rootFor } from "./pages.mjs";
 import { ACCESS, accessOf, changedSince, changeNote, cleanAccessFor, inside, lookThrough, real, saveInFolder, signature, whyNotWritable } from "./access.mjs";
 import { effortName, listModels, loadChoices, runChoice, saveChoices, validChoice } from "./models.mjs";
 import { readLimits } from "./limits.mjs";
@@ -1070,6 +1071,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     if (mine === "read") return agents.some((a) => a.id !== agent.id && accessOf(room, a.id) !== "read") ? { ...none, text: `In this room's folder, ${room.folder}, the owner lets you read, but not change or add files. Other AIs here may be able to: when something needs changing, say what and why.` } : none;
     if (whyNotWritable(room.folder, home)) return { ...none, blind: mine === "write" };
     const own = Object.keys(room.accessFor).length ? " The owner picks this for each AI, so the others here may be able to do more or less than you." : "";
+    const web = " The owner can open a .html file in that folder right in CrossTalk, with the scripts, styles, pictures and models it uses from the folder. It has no internet and no localStorage there, so save everything it needs in the folder instead of linking to other sites.";
     const block = `put it in your reply as a code block whose first line is \`\`\`save:name.ext (or \`\`\`save:subfolder/name.ext), with the whole file inside, then close it with \`\`\`. CrossTalk saves it in the folder`;
     const manners = "Change only what the owner asked for, keep everything else as it is, leave git to the owner, and say in your answer what you changed. Other AIs may be working here at the same time, so look at a file again right before you change it: it may not be as you last saw it.";
     if (mine === "write")
@@ -1077,7 +1079,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         ...none,
         folder: room.folder,
         blind: true,
-        text: `The owner lets you add files to this room's folder ("${path.basename(room.folder)}"), but not read it: don't open, list or search anything in it. To add a file there, ${block}. A .pdf, .docx, .pptx or .xlsx is made from your Markdown or CSV, as with file: blocks. If a name is taken, CrossTalk adds a number to yours; you can replace only files the AIs here added. Use save: for what the owner wants in the folder and file: for what's only for the chat.${own}`,
+        text: `The owner lets you add files to this room's folder ("${path.basename(room.folder)}"), but not read it: don't open, list or search anything in it. To add a file there, ${block}. A .pdf, .docx, .pptx or .xlsx is made from your Markdown or CSV, as with file: blocks. If a name is taken, CrossTalk adds a number to yours; you can replace only files the AIs here added. Use save: for what the owner wants in the folder and file: for what's only for the chat.${web}${own}`,
       };
     // (a folder whose name has signs the tools read as a pattern can't be named to them safely: CrossTalk saves instead)
     // (nor when the owner lets Claude and Codex work at the same time: CrossTalk saves, so neither writes over the other)
@@ -1086,12 +1088,12 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         ...none,
         writable: room.folder,
         folder: room.folder,
-        text: `The owner lets you read and write in this room's folder, ${room.folder}. You can add and edit files there with your own tools, and only there. ${agent.id === "codex" ? "You can run commands in it too (no internet). Leave .env files, keys, and settings folders like .git, .claude, .codex and .vscode alone." : "You can't run commands, or delete files."} A .pdf, .docx, .pptx or .xlsx you can't make with your tools: ${block}, made from your Markdown or CSV as with file: blocks. ${manners}${own}`,
+        text: `The owner lets you read and write in this room's folder, ${room.folder}. You can add and edit files there with your own tools, and only there. ${agent.id === "codex" ? "You can run commands in it too (no internet). Leave .env files, keys, and settings folders like .git, .claude, .codex and .vscode alone." : "You can't run commands, or delete files."} A .pdf, .docx, .pptx or .xlsx you can't make with your tools: ${block}, made from your Markdown or CSV as with file: blocks. ${manners}${web}${own}`,
       };
     return {
       ...none,
       folder: room.folder,
-      text: `The owner lets you read and write in this room's folder, ${room.folder}. ${agent.id === "codex" ? "Your commands can only read here (like Get-Content or rg; anything that writes is blocked, so don't try)" : "Your own tools can only read here (writing a file or running a script with them is blocked, so don't try)"}, and CrossTalk writes for you: to add or change a file there, ${block}. It replaces the whole file, so to change one, read it first and send all of it, not just the part that changed. If it changed while you were answering, yours is saved next to it under a new name. ${manners} Use save: for what the owner wants in the folder and file: for what's only for the chat.${own}`,
+      text: `The owner lets you read and write in this room's folder, ${room.folder}. ${agent.id === "codex" ? "Your commands can only read here (like Get-Content or rg; anything that writes is blocked, so don't try)" : "Your own tools can only read here (writing a file or running a script with them is blocked, so don't try)"}, and CrossTalk writes for you: to add or change a file there, ${block}. It replaces the whole file, so to change one, read it first and send all of it, not just the part that changed. If it changed while you were answering, yours is saved next to it under a new name. ${manners} Use save: for what the owner wants in the folder and file: for what's only for the chat.${web}${own}`,
     };
   }
 
@@ -1788,6 +1790,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     });
   }
 
+  const pages = createPages({ sealed: Boolean(desktop) });
   const server = http.createServer(async (req, res) => {
     try {
       if (!okHost(req)) return reply(res, 403, "CrossTalk only answers its own window on this PC.");
@@ -1834,6 +1837,12 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         return reply(res, 200, { files }, "application/json; charset=utf-8");
       }
       if (req.method === "GET" && url.pathname === "/api/state") return reply(res, 200, view(), "application/json; charset=utf-8");
+      if (req.method === "GET" && url.pathname.startsWith("/page/")) {
+        // A web page in a room's folder that the owner opened, or a file it uses (see pages.mjs).
+        const at = pages.find(url.pathname, req.headers.host);
+        if (!at) return reply(res, 404, "Not found.");
+        return await sendFile(req, res, at.file, { ...at.headers, ...(at.parts ? { "Accept-Ranges": "bytes" } : {}) }, at.parts);
+      }
       if (req.method === "GET" && url.pathname.startsWith("/files/")) {
         // A picture or file from the chat. Pictures, sound and video play in the window; everything else downloads.
         const [, , fid, name] = url.pathname.split("/").map((p) => decodeURIComponent(p));
@@ -1912,7 +1921,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         uploads.set(fid, meta);
         return reply(res, 200, meta, "application/json");
       }
-      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/speech-setup", "/api/speak", "/api/rooms/create", "/api/rooms/delete", "/api/room-access", "/api/room-team", "/api/agent-stop", "/api/find-files", "/api/show-file", "/api/claude-history", "/api/updates", "/api/export", "/api/models", "/api/agent-choice", "/api/compact", "/api/room-agent", "/api/agent-retry", "/api/pin", "/api/answer", "/api/show-window", "/api/room-instructions", "/api/settings", "/api/limits", "/api/search", "/api/history", "/api/backup", "/api/restore", "/api/delete-old", "/api/desktop", "/api/quit", "/api/memory", "/api/project", "/api/project/diff", "/api/project/branches", "/api/project/switch", "/api/project/commit", "/api/project/link", "/api/project/push", "/api/project/pull", "/api/project/coding", "/api/project/ai-diff", "/api/project/merge", "/api/project/update", "/api/project/remove-copy"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/speech-setup", "/api/speak", "/api/rooms/create", "/api/rooms/delete", "/api/room-access", "/api/room-team", "/api/agent-stop", "/api/find-files", "/api/show-file", "/api/open-page", "/api/pages", "/api/claude-history", "/api/updates", "/api/export", "/api/models", "/api/agent-choice", "/api/compact", "/api/room-agent", "/api/agent-retry", "/api/pin", "/api/answer", "/api/show-window", "/api/room-instructions", "/api/settings", "/api/limits", "/api/search", "/api/history", "/api/backup", "/api/restore", "/api/delete-old", "/api/desktop", "/api/quit", "/api/memory", "/api/project", "/api/project/diff", "/api/project/branches", "/api/project/switch", "/api/project/commit", "/api/project/link", "/api/project/push", "/api/project/pull", "/api/project/coding", "/api/project/ai-diff", "/api/project/merge", "/api/project/update", "/api/project/remove-copy"].includes(url.pathname)) {
         if (!okPage(req)) return reply(res, 403, "Only the CrossTalk window on this PC can do that. Reload it and try again.");
         let body;
         try {
@@ -2255,6 +2264,13 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           }
           return reply(res, 200, { ok: true }, "application/json");
         }
+        if (url.pathname === "/api/open-page") {
+          const at = room && placeOf(room, String(body.name ?? ""));
+          if (!at) return reply(res, 404, "That isn't there anymore. It may have been moved, renamed or deleted.");
+          if (!isPage(at) || !fs.statSync(at).isFile()) return reply(res, 400, "Only web pages (.html) open here.");
+          return reply(res, 200, pages.open(rootFor(placesIn(room).filter((p) => !room.shared.includes(p)), at), at), "application/json");
+        }
+        if (url.pathname === "/api/pages") return reply(res, 200, { pages: room?.folder ? await pagesIn(room.folder) : [] }, "application/json");
         if (url.pathname === "/api/rooms/delete") {
           if (!room || room.id === "general") return reply(res, 400, "General can't be deleted.");
           await deleteRoom(room);

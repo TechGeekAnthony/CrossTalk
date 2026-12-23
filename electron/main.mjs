@@ -138,8 +138,9 @@ async function start() {
       return false;
     }
   };
-  // (the microphone, for dictation, and notifications, for new answers and usage alerts; never the camera or anything else)
-  ses.setPermissionRequestHandler((wc, permission, done, details) => done(ours(details.requestingUrl) && (permission === "notifications" || (permission === "media" && !details.mediaTypes?.includes("video")))));
+  // (the microphone, for dictation, and notifications, for new answers and usage alerts; never the camera or anything else.
+  // A 3D page can hold the mouse to look around, until Esc)
+  ses.setPermissionRequestHandler((wc, permission, done, details) => done(ours(details.requestingUrl) && (permission === "notifications" || permission === "pointerLock" || (permission === "media" && !details.mediaTypes?.includes("video")))));
   ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => ours(requestingOrigin) && (permission === "notifications" || (permission === "media" && details?.mediaType !== "video")));
 
   // (a web page an AI made can't reach the internet: its rules stop everything but calls between browsers (WebRTC), which

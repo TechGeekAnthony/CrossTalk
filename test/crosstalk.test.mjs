@@ -3687,6 +3687,58 @@ test("Claude and Codex can work in the folder at the same time, with CrossTalk s
 
 // ---------- links to files in the chat ----------
 
+test("a web page in a room's folder opens with the files it uses, and gets nothing else", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-page-"));
+  const folder = path.join(base, "house");
+  const other = path.join(base, "private");
+  for (const d of [path.join(folder, "my parts"), path.join(folder, ".git"), other]) fs.mkdirSync(d, { recursive: true });
+  const put = (name, text) => fs.writeFileSync(path.join(folder, name), text);
+  put("index.html", '<script src="my parts/walls.js"></script>');
+  put("my parts/walls.js", "let walls = 4;");
+  put("my parts/roof.glb", "glb");
+  put("online.html", '<script type="importmap">{ "imports": { "three": "https://unpkg.com/three/build/three.module.js" } }</script>');
+  for (const f of [".env", ".git/config.json", "id_rsa.txt", "run.bat"]) put(f, "secret");
+  fs.writeFileSync(path.join(other, "secret.txt"), "secret");
+  fs.symlinkSync(other, path.join(folder, "way-out"), "junction");
+  for (const desktop of [null, { state: () => ({}) }]) {
+    const t = await start({ claude: "chat" }, { pickFolder: async () => folder, desktop });
+    try {
+      const url = (p) => `http://127.0.0.1:${t.port}${p}`;
+      const picked = await (await t.post("/api/pick-folder", {})).json();
+      const { id } = await (await t.post("/api/rooms/create", { name: "House", folder: picked.path })).json();
+      const opened = await (await t.post("/api/open-page", { room: id, name: "index.html" })).json();
+      assert.match(opened.page, /^\/page\/[0-9a-f]{32}\/index\.html$/);
+      assert.deepEqual([opened.name, opened.online], ["index.html", false]);
+      const page = await fetch(url(opened.page));
+      assert.match(page.headers.get("content-type"), /^text\/html/);
+      // (its rules: no origin, and nothing but its own address)
+      const own = url(opened.page.replace("index.html", ""));
+      const rules = page.headers.get("content-security-policy");
+      assert.match(rules, /^sandbox allow-scripts allow-pointer-lock; default-src 'none'/);
+      assert.doesNotMatch(rules, /allow-same-origin|allow-popups|allow-top|'self'(?!$)|\*/);
+      assert.ok(rules.match(/https?:\S+/g).every((x) => x.replace(/;$/, "") === own));
+      assert.equal(rules.includes(`connect-src data: blob: ${own}`), Boolean(desktop)); // (reading files as data: only where nothing can leave)
+      const js = await fetch(own + "my%20parts/walls.js");
+      assert.deepEqual([js.status, await js.text(), js.headers.get("access-control-allow-origin")], [200, "let walls = 4;", "null"]);
+      assert.equal((await fetch(own + "my%20parts/roof.glb")).headers.get("content-type"), "model/gltf-binary");
+      for (const no of [".env", ".git/config.json", "id_rsa.txt", "run.bat", "way-out/secret.txt", "..%2fprivate%2fsecret.txt", "my%20parts", "gone.js", "%zz", encodeURIComponent(path.join(other, "secret.txt"))]) assert.equal((await fetch(own + no)).status, 404, no);
+      assert.equal((await fetch(url(`/page/${"0".repeat(32)}/index.html`))).status, 404);
+      // (one that needs the internet says so, and only the owner's window can open one)
+      assert.equal((await (await t.post("/api/open-page", { room: id, name: "online.html" })).json()).online, true);
+      assert.equal((await t.post("/api/open-page", { room: id, name: "my parts/walls.js" })).status, 400);
+      for (const name of ["gone.html", "../private/secret.txt", ""]) assert.equal((await t.post("/api/open-page", { room: id, name })).status, 404, name);
+      assert.equal((await t.post("/api/open-page", { room: "general", name: "index.html" })).status, 404);
+      const outside = await fetch(url("/api/open-page"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ room: id, name: "index.html" }) });
+      assert.equal(outside.status, 403);
+      assert.deepEqual((await (await t.post("/api/pages", { room: id })).json()).pages.map((p) => p.name).sort(), ["index.html", "online.html"]);
+      assert.deepEqual((await (await t.post("/api/pages", { room: "general" })).json()).pages, []);
+    } finally {
+      await t.stop();
+    }
+  }
+  fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
 test("a file named in the chat can be shown in File Explorer, but only one in this room's own folders", async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-links-"));
   const folder = path.join(base, "my street");

@@ -59,26 +59,36 @@ function richText(s) {
   });
 }
 
-// Files and folders named in the chat: a click shows them in File Explorer. CrossTalk says which of the names are really
+// Files and folders named in the chat: a click shows them in File Explorer, or opens a web page here. CrossTalk says which of the names are really
 // in this room's folders, and only those become links.
 const EXPLORER = /mac/i.test(navigator.platform) ? "Finder" : /win/i.test(navigator.platform) ? "File Explorer" : "its folder";
 const isThere = new Map(); // "room|name" → { yes, at }
 let asking = null; // the names being asked about: { room, spots: name → the elements that show it }
 const showFile = (what) => call("/api/show-file", { room: room().id, ...what }).catch((err) => alert(err.message));
+const isPage = (name) => /\.html?$/i.test(name);
 function linkFile(spot, name) {
+  const open = () => (isPage(name) ? openPage(name) : showFile({ name }));
   spot.classList.add("file-link");
-  spot.title = `Show in ${EXPLORER}`;
+  spot.title = isPage(name) ? `Open ${name}` : `Show in ${EXPLORER}`;
+  // (in CrossTalk's own note of what an AI added, a page also gets a button)
+  if (isPage(name) && spot.note && spot.note.children.length < 2) {
+    const b = el("button", "view3d page-open", "Open");
+    b.type = "button";
+    b.setAttribute("aria-label", `Open ${name}`);
+    b.onclick = open;
+    spot.note.append(b);
+  }
   spot.tabIndex = 0;
   spot.setAttribute("role", "button");
   spot.onclick = (e) => {
     e.stopPropagation();
     if (String(getSelection())) return; // (the owner was selecting the name, not clicking it)
-    showFile({ name });
+    open();
   };
   spot.onkeydown = (e) => {
     if (e.key !== "Enter" && e.key !== " ") return;
     e.preventDefault();
-    showFile({ name });
+    open();
   };
 }
 // (a file that isn't there yet can be made later: names without a link are looked up again as the chat goes on)
@@ -121,7 +131,14 @@ function withFiles(words, listed = false) {
   const r = room();
   if (!(r.folder || r.shared.length)) return [document.createTextNode(words)];
   const roots = [r.folder, ...r.shared.map((f) => f.path)].filter(Boolean).sort((a, b) => b.length - a.length).map((p) => `${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:[\\\\/][^\\s,;:*?"<>|]*[^\\s,;:*?"<>|.)])?`);
-  const spot = (name) => fileName(el("span", null, name), name);
+  const spot = (name) => {
+    const s = el("span", null, name);
+    if (!listed || !isPage(name)) return fileName(s, name);
+    s.note = el("span");
+    s.note.append(s);
+    fileName(s, name);
+    return s.note;
+  };
   return words.split(new RegExp(`(${roots.join("|")})`, "i")).flatMap((bit, i) => {
     if (i % 2) return [spot(bit)];
     return (listed ? bit.split(LISTED) : [bit]).flatMap((part) => {
@@ -791,7 +808,7 @@ function draw() {
   drawUpdates();
   drawRulesButton();
   drawPins();
-  if (!$("files-panel").hidden) loadFiles();
+  if (!$("files-panel").hidden) loadFiles(), loadPages();
   if (!$("project-panel").hidden) {
     if (projectFor !== room().id) loadProject();
     else {
@@ -814,6 +831,7 @@ let closeModel = null;
 let opening = 0; // (which file was asked for last: one that loads slowly doesn't land on top of the next)
 // A document, table, web page or text file, opened in the same window as the 3D models.
 async function openDoc(a) {
+  viewerFor(null);
   const host = $("model-view");
   const mine = ++opening;
   closeModel?.();
@@ -834,7 +852,38 @@ async function openDoc(a) {
     if (mine === opening) $("model-note").textContent = `Couldn't show this file: ${err.message}. You can still download it.`;
   }
 }
+// A web page in this room's folder, with the files it uses there. It fills most of the window, and can be loaded again
+// while the AIs work on it.
+let pageOpen = null; // { room, name }
+function viewerFor(page) {
+  pageOpen = page;
+  $("model-dialog").classList.toggle("page", Boolean(page));
+  $("model-reload").hidden = $("model-folder").hidden = !page;
+  $("model-download").hidden = Boolean(page);
+}
+async function openPage(name, id = room().id) {
+  const mine = ++opening;
+  try {
+    const { page, name: called, online } = await call("/api/open-page", { room: id, name });
+    if (mine !== opening) return;
+    viewerFor({ room: id, name });
+    closeModel?.();
+    const host = $("model-view");
+    host.classList.add("docs");
+    $("model-name").textContent = called;
+    $("model-note").textContent = online ? "It asks for files from the internet, which stays off here. If something's missing, ask an AI to save them in the folder" : "Runs closed off: no internet, and it can't reach your chats or change your files";
+    host.replaceChildren(viewers.pageFrame(called, page));
+    closeModel = () => host.replaceChildren();
+    if (!$("model-dialog").open) $("model-dialog").showModal();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+$("model-reload").onclick = () => pageOpen && openPage(pageOpen.name, pageOpen.room);
+$("model-folder").textContent = `Show in ${EXPLORER}`;
+$("model-folder").onclick = () => pageOpen && showFile(pageOpen);
 async function openModel(a) {
+  viewerFor(null);
   const mine = ++opening;
   closeModel?.();
   closeModel = null;
@@ -872,6 +921,17 @@ const typeOf = (a) => (a.kind === "picture" ? "pictures" : a.kind === "model" ? 
 const ICON = { models: "🧊", folders: "📁", documents: "📄", code: "🧾", other: "📦" };
 let allFiles = [];
 let filesLoading = null;
+let pagesHere = { key: "", list: [] }; // the web pages in this room's folder, looked for again after each message
+async function loadPages() {
+  const r = room();
+  const key = `${r.id}|${r.folder}|${r.messages.at(-1)?.id}`;
+  if (pagesHere.key === key) return;
+  pagesHere = { key, list: pagesHere.key.startsWith(`${r.id}|`) ? pagesHere.list : [] };
+  const { pages } = r.folder ? await call("/api/pages", { room: r.id }).catch(() => ({ pages: [] })) : { pages: [] };
+  if (pagesHere.key !== key) return;
+  pagesHere.list = pages;
+  drawFiles();
+}
 
 async function loadFiles() {
   filesLoading ??= fetch("/api/files")
@@ -904,8 +964,26 @@ function drawFiles() {
   );
   const box = $("files-list");
   box.replaceChildren();
-  $("files-count").textContent = `${list.length} ${list.length === 1 ? "item" : "items"}`;
-  if (!list.length) box.append(el("p", "files-empty", allFiles.length ? "Nothing matches these filters." : "Pictures, 3D models and files shared in the chat show up here."));
+  // (the web pages in this room's folder come first: they aren't in the chat, but they open here too)
+  const pages = here && ["all", "code"].includes(type) && who.value === "all" && pagesHere.key.startsWith(`${room().id}|`) ? pagesHere.list.filter((p) => p.name.toLowerCase().includes(q)) : [];
+  const count = list.length + pages.length;
+  $("files-count").textContent = `${count} ${count === 1 ? "item" : "items"}`;
+  for (const p of pages) {
+    const item = el("div", "file-item");
+    const info = el("div", "file-info");
+    const actions = el("div", "file-actions");
+    for (const [label, fn] of [["Open", () => openPage(p.name)], [`Show in ${EXPLORER}`, () => showFile({ name: p.name })]]) {
+      const b = el("button", null, label);
+      b.type = "button";
+      b.onclick = fn;
+      actions.append(b);
+    }
+    info.append(el("div", "file-name", p.name), el("div", "file-meta", `Web page in this room's folder · ${new Date(p.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} · ${sizeText(p.size)}`), actions);
+    item.append(el("div", "file-thumb", "🌐"), info);
+    item.title = p.name;
+    box.append(item);
+  }
+  if (!count) box.append(el("p", "files-empty", allFiles.length ? "Nothing matches these filters." : "Pictures, 3D models and files shared in the chat show up here."));
   for (const f of list) {
     const item = el("div", "file-item");
     const thumb = el("div", "file-thumb");
@@ -990,7 +1068,7 @@ async function showInChat({ room: id, message }, side) {
 
 $("files-button").onclick = () => {
   showPanel("files-panel");
-  if (!$("files-panel").hidden) loadFiles();
+  if (!$("files-panel").hidden) (pagesHere.key = ""), loadFiles(), loadPages();
 };
 $("files-close").onclick = () => $("files-button").click();
 for (const id of ["files-search", "files-type", "files-who", "files-scope"]) $(id).addEventListener("input", drawFiles);

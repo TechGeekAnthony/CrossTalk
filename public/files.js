@@ -1,6 +1,6 @@
 // Shows the files in the chat: a small preview of each under its message, and the whole file when it's opened. Text,
 // documents and tables are drawn by CrossTalk as text, never as HTML. A web page an AI made runs only inside a closed
-// frame (see /files/ in app.mjs): it can't reach CrossTalk, this PC or the internet.
+// frame (see /files/ in app.mjs, and pages.mjs for one in a room's folder): it can't reach CrossTalk, this PC or the internet.
 
 import { parseCsv, parseMarkdown, parseSheets, parseSlides } from "./markdown.js";
 export { pieces, sayable } from "./markdown.js"; // (for reading an answer aloud)
@@ -219,6 +219,17 @@ export async function preview(a) {
 
 // ---------- the whole file ----------
 
+// The closed frame a web page runs in. (allow-pointer-lock: to look around with the mouse in a 3D page. Esc lets go)
+export function pageFrame(name, src) {
+  const frame = el("iframe", "doc-frame");
+  frame.setAttribute("sandbox", "allow-scripts allow-pointer-lock");
+  frame.referrerPolicy = "no-referrer";
+  frame.title = name;
+  frame.src = src;
+  frame.onload = () => frame.focus(); // (so its keys work right away)
+  return frame;
+}
+
 // Shows it in `host`, and says what there is to say about it with note(text). Resolves to a function that closes it.
 // (sealed: the desktop app keeps web pages off the internet altogether: see electron/main.mjs)
 export async function openFile(a, host, note, { sealed = false } = {}) {
@@ -235,12 +246,7 @@ export async function openFile(a, host, note, { sealed = false } = {}) {
     stop = () => player.pause();
     note("");
   } else if (how.as === "page") {
-    const frame = el("iframe", "doc-frame");
-    frame.setAttribute("sandbox", "allow-scripts");
-    frame.referrerPolicy = "no-referrer";
-    frame.title = a.name;
-    frame.src = `${url(a)}?page=1`;
-    host.append(frame);
+    host.append(pageFrame(a.name, `${url(a)}?page=1`));
     note(sealed ? "Runs closed off: it can't reach the internet or your files" : "Runs closed off: it can't reach your files or your chats");
     return () => host.replaceChildren();
   } else if (how.as === "pdf") {

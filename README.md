@@ -139,6 +139,10 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   web pages that run closed off from your files (and, in the desktop app, from the internet), tables, Markdown, code and text. Each shows a small
   preview: click it to open the whole file, or download it. Up to 2 MB each from an AI. The same goes for what you
   attach, plus sound and video; the words in your Word, Excel and PowerPoint files are passed on so every AI can read them.
+- **Web pages in a project:** when the AIs build a web page, a game or a 3D scene in a room's folder, click its name in the
+  chat (or **Open** next to it) and it opens inside CrossTalk, with the scripts, pictures and models it uses from that
+  folder. **Reload** shows the newest changes, and **Files** lists the pages in the folder. A page runs closed off: it can't
+  reach the internet or your chats, or change anything.
 - **What the AIs can do in a folder:** pick it when you make a room, or later in **Project settings**: **Read only** (the usual),
   **Write only** (add files without reading what's there) or **Read and write**, the same for every AI or one for each. Claude and Codex edit files in that
   folder themselves; Gemini and Grok can't be kept to one folder, so they write the file in their answer and CrossTalk
