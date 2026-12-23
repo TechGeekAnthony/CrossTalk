@@ -7,6 +7,7 @@ const log = $("log");
 const text = $("text");
 let state = null;
 let shown = ""; // the last message drawn, to know when to scroll
+const drawn = new Map(); // message id → { as, row }: what it was drawn from, so only what changed is drawn again
 let past = null; // an earlier page, separate from the live messages used for notifications and speech
 let jump = 0;
 // The room on screen (remembered between visits), and the last message seen in each room (for the "new" dot).
@@ -80,20 +81,34 @@ function linkFile(spot, name) {
     showFile({ name });
   };
 }
+// (a file that isn't there yet can be made later: names without a link are looked up again as the chat goes on)
+const unlinked = new Map(); // where it's written → the name
+function linkAgain() {
+  for (const [spot, name] of [...unlinked]) {
+    unlinked.delete(spot);
+    if (!spot.isConnected) continue;
+    const known = isThere.get(`${room().id}|${name}`);
+    if (known && !known.yes && Date.now() - known.at < 20_000) unlinked.set(spot, name);
+    else fileName(spot, name);
+  }
+}
 function fileName(spot, name) {
   const r = room();
   if (!(r.folder || r.shared.length) || name.length > 400) return spot;
   const known = isThere.get(`${r.id}|${name}`);
   if (known?.yes) return linkFile(spot, name), spot;
-  if (known && Date.now() - known.at < 20_000) return spot;
+  if (known && Date.now() - known.at < 20_000) return unlinked.set(spot, name), spot;
   if (asking?.room !== r.id) {
     const batch = (asking = { room: r.id, spots: new Map() });
     setTimeout(async () => {
       if (asking === batch) asking = null;
-      const names = [...batch.spots.keys()].slice(-300);
-      const { found } = await call("/api/find-files", { room: batch.room, names }).catch(() => ({ found: [] }));
-      for (const n of names) isThere.set(`${batch.room}|${n}`, { yes: found.includes(n), at: Date.now() });
-      for (const n of found) for (const s of batch.spots.get(n)) linkFile(s, n);
+      const all = [...batch.spots.keys()];
+      for (let i = 0; i < all.length; i += 100) {
+        const names = all.slice(i, i + 100);
+        const { found } = await call("/api/find-files", { room: batch.room, names }).catch(() => ({ found: null }));
+        for (const n of names) if (found) isThere.set(`${batch.room}|${n}`, { yes: found.includes(n), at: Date.now() });
+        for (const n of names) for (const s of batch.spots.get(n)) found?.includes(n) ? linkFile(s, n) : unlinked.set(s, n);
+      }
     }, 60);
   }
   asking.spots.set(name, [...(asking.spots.get(name) ?? []), spot]);
@@ -212,6 +227,7 @@ function attachmentsView(list) {
         // (a picture an AI drew: its original SVG can be downloaded too)
         const svg = el("a", "source", "SVG");
         svg.href = `/files/${a.id}/${encodeURIComponent(a.source)}`;
+        svg.download = a.source;
         svg.title = `Download ${a.source}, the drawing as the AI wrote it`;
         box.append(svg);
       }
@@ -223,6 +239,7 @@ function attachmentsView(list) {
       view.onclick = () => openModel(a);
       const save = el("a", "size", "Download");
       save.href = fileUrl(a);
+      save.download = a.name;
       card.append(view, save, folderButton(a));
       box.append(card);
     } else if (a.kind === "folder") {
@@ -235,6 +252,7 @@ function attachmentsView(list) {
     } else {
       const link = el("a", "file", `📄 ${a.name}`);
       link.href = fileUrl(a);
+      link.download = a.name;
       link.title = `${a.name} (${sizeText(a.size)}), click to download`;
       link.append(el("span", "size", sizeText(a.size)));
       box.append(link);
@@ -276,6 +294,7 @@ function askView(m) {
       showError(err.message);
     } finally {
       answering = null;
+      drawn.delete(m.id); // (its buttons work again if that didn't go through)
       drawMessages();
     }
   };
@@ -336,68 +355,95 @@ function drawMessages() {
     const added = r.messageCount - past.total;
     $("history-latest").textContent = added ? `${added} new · Back to latest ↓` : "Back to latest ↓";
   }
-  log.replaceChildren();
   if (!messages.length) {
     const empty = el("div", "empty");
     empty.append(el("h2", null, "Start the conversation"));
     empty.append(el("p", null, "Write to everyone and each AI answers if it has something to add, or @mention one (like @Claude or @Codex) to talk to just that AI. AIs can @mention each other too."));
-    log.append(empty);
+    drawn.clear();
+    log.replaceChildren(empty);
+    $("to-latest").hidden = true;
     return;
   }
+  // A message is drawn again only when something in it changed, so what's selected in the others stays selected (and a
+  // sound playing in one goes on).
+  const around = JSON.stringify([r.id, r.folder, r.shared, r.muted, Boolean(viewers), state.agents.map((a) => [a.id, a.name, a.color, usable(a), a.out])]);
+  if (around !== drawn.around) drawn.clear(), (drawn.around = around);
+  const rows = messages.map((m) => {
+    const as = JSON.stringify([m, r.pins.some((p) => p.id === m.id), speaking === m.id, answering === m.id]);
+    const was = drawn.get(m.id);
+    return [m.id, was?.as === as ? was : { as, row: messageRow(m) }];
+  });
+  drawn.clear();
+  for (const [id, it] of rows) drawn.set(id, it);
+  const want = rows.map(([, it]) => it.row);
   if (!past && r.messageCount > messages.length) {
     const older = el("button", "older-messages", "Show earlier messages");
     older.type = "button";
     older.onclick = () => showInChat({ room: r.id, message: messages[0].id }, "before");
-    log.append(older);
+    want.unshift(older);
   }
-  for (const m of messages) {
-    if (m.from === "system") {
-      const note = el("div", "msg system");
-      const words = el("span");
-      words.append(...withFiles(m.text, true));
-      note.append(words);
-      note.dataset.id = m.id;
-      log.append(note);
-      continue;
-    }
-    const a = m.from === "owner" ? { name: "You", color: "#7c8cff" } : agentById(m.from) ?? { name: m.from, color: "#888" };
-    const row = el("div", `msg ${m.from === "owner" ? "owner" : "ai"}`);
-    const body = el("div", "body");
-    const meta = el("div", "meta");
-    const name = el("span", "name", a.name);
-    if (m.from !== "owner") name.style.color = a.color;
-    meta.append(name, el("span", "time", time(m.at)));
-    if (m.voice) meta.append(el("span", "time", "by voice"));
-    if (room().pins.some((p) => p.id === m.id)) {
-      const mark = el("span", "pin-mark", "📌");
-      mark.title = "Pinned";
-      meta.append(mark);
-    }
-    if (m.from !== "owner" && m.text) {
-      const say = el("button", `speak${speaking === m.id ? " on" : ""}`, speaking === m.id ? "■" : "🔊");
-      say.type = "button";
-      say.title = speaking === m.id ? "Stop reading" : "Read this aloud";
-      say.onclick = () => (speaking === m.id ? stopSpeaking() : speak([{ id: m.id, text: toSay(m), from: m.from }]));
-      meta.append(say);
-    }
-    meta.append(messageActions(m));
-    body.append(meta);
-    if (m.replyTo) body.append(quoteView(m.replyTo));
-    if (m.text) body.append(richText(m.text));
-    if (m.attachments?.length) body.append(attachmentsView(m.attachments));
-    if (m.ask && m.ask.answer !== "closed") body.append(askView(m));
-    row.dataset.id = m.id;
-    row.append(avatar(a.name, a.color), body);
-    log.append(row);
-  }
-  if (past) return;
+  const keep = new Set(want);
+  for (const c of [...log.children]) if (!keep.has(c)) c.remove();
+  want.forEach((row, i) => log.children[i] !== row && log.insertBefore(row, log.children[i] ?? null));
+  linkAgain();
+  if (past) return void ($("to-latest").hidden = true);
+  // To the newest message: when the owner was there already, just opened the room, or just wrote something. Reading
+  // further up, they stay where they are, with a button to go down.
   const last = messages.at(-1).id;
-  if (atBottom || last !== shown) log.scrollTop = log.scrollHeight;
+  const before = messages.findIndex((m) => m.id === shown);
+  const follow = atBottom || before < 0 || messages.slice(before + 1).some((m) => m.from === "owner");
+  if (follow) log.scrollTop = log.scrollHeight;
+  if (follow || last !== shown) $("to-latest").hidden = follow;
   shown = last;
-  if (seen[room().id] !== last) {
-    seen[room().id] = last;
+  if (seen[r.id] !== last) {
+    seen[r.id] = last;
     localStorage.setItem("crosstalk-seen", JSON.stringify(seen));
   }
+}
+$("to-latest").onclick = () => (log.scrollTop = log.scrollHeight);
+log.addEventListener("scroll", () => {
+  if (log.scrollHeight - log.scrollTop - log.clientHeight < 80) $("to-latest").hidden = true;
+});
+
+// One message, as it shows in the chat.
+function messageRow(m) {
+  if (m.from === "system") {
+    const note = el("div", "msg system");
+    const words = el("span");
+    words.append(...withFiles(m.text, true));
+    note.append(words);
+    note.dataset.id = m.id;
+    return note;
+  }
+  const a = m.from === "owner" ? { name: "You", color: "#7c8cff" } : agentById(m.from) ?? { name: m.from, color: "#888" };
+  const row = el("div", `msg ${m.from === "owner" ? "owner" : "ai"}`);
+  const body = el("div", "body");
+  const meta = el("div", "meta");
+  const name = el("span", "name", a.name);
+  if (m.from !== "owner") name.style.color = a.color;
+  meta.append(name, el("span", "time", time(m.at)));
+  if (m.voice) meta.append(el("span", "time", "by voice"));
+  if (room().pins.some((p) => p.id === m.id)) {
+    const mark = el("span", "pin-mark", "📌");
+    mark.title = "Pinned";
+    meta.append(mark);
+  }
+  if (m.from !== "owner" && m.text) {
+    const say = el("button", `speak${speaking === m.id ? " on" : ""}`, speaking === m.id ? "■" : "🔊");
+    say.type = "button";
+    say.title = speaking === m.id ? "Stop reading" : "Read this aloud";
+    say.onclick = () => (speaking === m.id ? stopSpeaking() : speak([{ id: m.id, text: toSay(m), from: m.from }]));
+    meta.append(say);
+  }
+  meta.append(messageActions(m));
+  body.append(meta);
+  if (m.replyTo) body.append(quoteView(m.replyTo));
+  if (m.text) body.append(richText(m.text));
+  if (m.attachments?.length) body.append(attachmentsView(m.attachments));
+  if (m.ask && m.ask.answer !== "closed") body.append(askView(m));
+  row.dataset.id = m.id;
+  row.append(avatar(a.name, a.color), body);
+  return row;
 }
 
 const STATUS = {
@@ -737,7 +783,7 @@ function draw() {
       drawMemory();
       drawTeam();
       // (while AIs write code here, what they've done is looked at again as they answer)
-      if (!projectBusy && projectWatch(room()) !== projectKey) loadProject();
+      if (!projectBusy && !typingInProject() && projectWatch(room()) !== projectKey) loadProject();
     }
   }
   if ($("settings-dialog").open) drawSettingsLive();
@@ -761,11 +807,12 @@ async function openDoc(a) {
   host.classList.add("docs");
   $("model-name").textContent = a.name;
   $("model-download").href = fileUrl(a);
+  $("model-download").download = a.name; // (or a sound or a video would open in place of CrossTalk)
   $("model-note").textContent = "Loading…";
   $("model-dialog").showModal();
   try {
     const inside = host.appendChild(el("div", "doc-host")); // (its own box, so closing it late can't empty another file's)
-    const close = await viewers.openFile(a, inside, (note) => mine === opening && ($("model-note").textContent = note));
+    const close = await viewers.openFile(a, inside, (note) => mine === opening && ($("model-note").textContent = note), { sealed: Boolean(state.desktop) });
     if ($("model-dialog").open && mine === opening) closeModel = close;
     else close();
   } catch (err) {
@@ -781,6 +828,7 @@ async function openModel(a) {
   const dialog = $("model-dialog");
   $("model-name").textContent = a.name;
   $("model-download").href = fileUrl(a);
+  $("model-download").download = a.name; // (or a sound or a video would open in place of CrossTalk)
   $("model-note").textContent = "Loading…";
   dialog.showModal();
   try {
@@ -1059,6 +1107,8 @@ function drawTeam() {
   drawTeamOptions($("team-options"), r, (now) => call("/api/room-team", { room: r.id, ...now }).catch((err) => (alert(err.message), drawTeam())));
 }
 
+// (a branch name or a link being typed: drawing the panel again would wipe it)
+const typingInProject = () => projectFor === room().id && [...$("project-code").querySelectorAll(".p-input")].some((i) => i.value.trim() || i === document.activeElement);
 function drawProject() {
   const box = $("project-code");
   box.replaceChildren();
@@ -1309,7 +1359,9 @@ $("memory-form").onsubmit = (e) => {
 $("p-rules").onclick = () => $("room-rules").click();
 
 // One file's changes: removed lines in red, added in green, with line numbers on both sides.
+let diffSeq = 0; // (which file was asked for last)
 async function openDiff(f, ai = null) {
+  const mine = ++diffSeq;
   $("diff-name").textContent = ai ? `${f.path} · ${ai.name}'s branch` : f.path;
   $("diff-note").textContent = "Loading…";
   const view = $("diff-view");
@@ -1319,9 +1371,10 @@ async function openDiff(f, ai = null) {
   try {
     d = await call(ai ? "/api/project/ai-diff" : "/api/project/diff", { room: room().id, folder: projectFolder, file: f.path, ...(ai ? { agent: ai.id } : {}) });
   } catch (err) {
-    $("diff-note").textContent = err.message;
+    if (mine === diffSeq) $("diff-note").textContent = err.message;
     return;
   }
+  if (mine !== diffSeq) return;
   $("diff-note").textContent = `${ai ? `Compared with ${project.info.branch}` : KIND[f.kind][1]} · ${f.binary ? "binary" : `+${f.add} −${f.del}`}${d.cut ? " · too long to show it all" : ""}`;
   let a = 0;
   let b = 0;
@@ -1347,9 +1400,11 @@ async function openDiff(f, ai = null) {
 }
 $("diff-close").onclick = () => $("diff-dialog").close();
 
+let committing = null; // (the room and folder the window was opened for: another room can open behind it)
 function openCommit() {
   const info = project?.info;
   if (!info?.files.length) return;
+  committing = { room: room().id, folder: projectFolder };
   $("commit-branch").textContent = info.branch;
   $("commit-error").hidden = true;
   const box = $("commit-files");
@@ -1378,13 +1433,12 @@ $("commit-form").onsubmit = async (e) => {
   err.hidden = true;
   $("commit-go").disabled = true;
   try {
-    const out = await call("/api/project/commit", { room: room().id, folder: projectFolder, message, files });
+    const out = await call("/api/project/commit", { ...committing, message, files });
     $("commit-dialog").close();
     $("commit-message").value = "";
     const done = String(out.done ?? "").match(/^\[(\S+)[^\]]*\]\s*(.*)/);
     toast(done ? `Committed to ${done[1]}: ${done[2]}` : `Committed: ${message.split("\n")[0]}`);
-    project.info = out.info;
-    loadProject();
+    if (committing.room === room().id && !$("project-panel").hidden) loadProject();
   } catch (x) {
     err.textContent = x.message;
     err.hidden = false;
@@ -1428,7 +1482,7 @@ sizes.observe(document.querySelector(".room-head"));
 $("project-refresh").onclick = () => loadProject();
 // (looking again when the window comes back: the owner may have changed files or committed in their editor)
 window.addEventListener("focus", () => {
-  if (!$("project-panel").hidden && !projectBusy) loadProject();
+  if (!$("project-panel").hidden && !projectBusy && !typingInProject()) loadProject();
 });
 
 // ---------- settings and updates ----------
@@ -2117,6 +2171,9 @@ $("files").onchange = (e) => {
 };
 text.addEventListener("paste", (e) => {
   const files = [...(e.clipboardData?.files ?? [])];
+  // (cells from Excel or words from Word also come with a picture of themselves: the words are what's wanted)
+  const words = e.clipboardData?.getData("text/plain").trim();
+  if (words && files.every((f) => f.type.startsWith("image/") && f.name !== words)) return;
   if (files.length) {
     e.preventDefault();
     attachFiles(files);
@@ -2151,7 +2208,8 @@ let sending = false; // (Enter pressed again before the first send is done: sent
 $("composer").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (sending) return;
-  const value = text.value.trim();
+  const typed = text.value;
+  const value = typed.trim();
   if (pending.some((p) => p.uploading)) return showError("Wait a moment: an attachment is still being added.");
   if (!value && !pending.length) return;
   $("send").disabled = true;
@@ -2168,7 +2226,7 @@ $("composer").addEventListener("submit", async (e) => {
       dropPending(p);
     }
     if (draftRoom === from) {
-      text.value = "";
+      text.value = text.value.startsWith(typed) ? text.value.slice(typed.length).trimStart() : text.value; // (what's typed since stays)
       reply = null;
       drawReply();
       text.placeholder = PLACEHOLDER;
@@ -3158,12 +3216,12 @@ async function runSearch() {
   const panel = $("search-panel");
   if (!q) return (panel.hidden = true);
   const seq = ++searchSeq;
-  let results;
+  let results = [];
+  let failed = "";
   try {
     ({ results } = await call("/api/search", { q }));
   } catch (err) {
-    results = [];
-    $("search-count").textContent = err.message;
+    failed = `Couldn't search: ${err.message}`;
   }
   if (seq !== searchSeq || search.value.trim() !== q) return;
   for (const [p, b] of [["files-panel", "files-button"], ["project-panel", "project-button"], ["pins-panel", "pins-button"]]) {
@@ -3171,10 +3229,10 @@ async function runSearch() {
     $(b).classList.remove("on");
   }
   panel.hidden = false;
-  $("search-count").textContent = `${results.length}${results.length === 200 ? "+" : ""} ${results.length === 1 ? "message" : "messages"}`;
+  $("search-count").textContent = failed ? "" : `${results.length}${results.length === 200 ? "+" : ""} ${results.length === 1 ? "message" : "messages"}`;
   const list = $("search-list");
   list.replaceChildren();
-  if (!results.length) list.append(el("p", "files-empty", "No messages with those words."));
+  if (!results.length) list.append(el("p", "files-empty", failed || "No messages with those words."));
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   for (const r of results) {
     const hit = el("button", "hit");
@@ -3233,27 +3291,6 @@ function pickVoice(from) {
   const want = voiceOf(from);
   return voices.find((v) => v.voiceURI === want) ?? voices.find((v) => v.lang?.toLowerCase().startsWith(dictationLang())) ?? voices.find((v) => v.default) ?? voices[0] ?? null;
 }
-// (what's worth hearing: code and links are named, not read out)
-const sayable = (s) =>
-  s
-    .replace(/```[\s\S]*?(```|$)/g, " (code) ")
-    .replace(/`([^`\n]+)`/g, "$1")
-    .replace(/https?:\/\/\S+/g, " (a link) ")
-    .replace(/^(?=.*-)[ \t|:-]+$/gm, " ") // (a line, and the one under a table's headings)
-    .replace(/^[ \t]*\|[ \t]*(.*?)[ \t]*\|[ \t]*$/gm, "$1.") // (a table's row, said like a sentence)
-    .replace(/(?:[ \t]*\|)+[ \t]*/g, ", ")
-    .replace(/[*_#>]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-// (long answers in pieces of a sentence or so: some voices stop partway through a very long one)
-function pieces(s) {
-  const out = [];
-  for (const sentence of s.match(/[^.!?¡¿]+[.!?]*\s*/g) ?? [s]) {
-    if (out.length && (out.at(-1) + sentence).length < 220) out[out.length - 1] += sentence;
-    else out.push(sentence);
-  }
-  return out.filter((x) => x.trim());
-}
 function speak(items, withNames = false) {
   if (!window.speechSynthesis && !pickNatural(items[0]?.from)) return showError("This window can't read aloud.");
   if (!withNames) stopSpeaking();
@@ -3272,7 +3309,7 @@ function nextSpeech() {
   drawMessages();
   callStep(); // (hands-free stops listening while something is read)
   const rate = Number(localStorage.getItem("crosstalk-rate") || "1");
-  const parts = pieces(`${item.who ? `${item.who}: ` : ""}${sayable(item.text)}`);
+  const parts = viewers?.pieces(`${item.who ? `${item.who}: ` : ""}${viewers.sayable(item.text)}`) ?? [];
   const natural = pickNatural(item.from);
   if (natural && parts.length) return void speakNatural(item.id, parts, natural, rate);
   const voice = pickVoice(item.from);
@@ -3594,6 +3631,16 @@ $("feedback").onclick = () => {
   $("feedback-dialog").showModal();
   $("feedback-title").focus();
 };
+function copyText(words) {
+  const box = el("textarea");
+  box.value = words;
+  document.body.append(box);
+  box.select();
+  const copied = document.execCommand("copy");
+  box.remove();
+  return copied;
+}
+$("feedback-cancel").onclick = () => $("feedback-dialog").close();
 $("feedback-dialog").addEventListener("close", () => {
   if ($("feedback-dialog").returnValue !== "send") return;
   const kind = $("feedback-kind").value;
@@ -3603,7 +3650,17 @@ $("feedback-dialog").addEventListener("close", () => {
     const windows = /Windows NT 10\.0/.test(navigator.userAgent) ? "Windows 10 or 11" : (navigator.userAgent.match(/\(([^;)]+)/)?.[1] ?? "unknown");
     body += `\n\n---\nCrossTalk ${state.version} · ${windows}`;
   }
-  const url = `https://github.com/${state.github}/issues/new?title=${encodeURIComponent(`[${kind}] ${title}`)}&body=${encodeURIComponent(body)}`;
+  const link = (words) => `https://github.com/${state.github}/issues/new?title=${encodeURIComponent(`[${kind}] ${title}`)}&body=${encodeURIComponent(words)}`;
+  let url = link(body);
+  // (Windows can't open an address this long: the words are copied, to paste on the page)
+  if (url.length > 2000) {
+    if (!copyText(body)) {
+      $("feedback-dialog").showModal();
+      return showError("That's too long to send to GitHub in one go. Make it shorter, or copy it and paste it there yourself.");
+    }
+    url = link("(CrossTalk copied what you wrote: paste it here with Ctrl+V)");
+    toast("That was too long for a link, so it's copied. Paste it on the GitHub page.");
+  }
   window.open(url, "_blank", "noopener"); // (the desktop app opens it in the browser)
   $("feedback-title").value = "";
   $("feedback-text").value = "";

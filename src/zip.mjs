@@ -3,6 +3,7 @@
 import zlib from "node:zlib";
 
 const MAX_INSIDE = 40 * 1024 * 1024; // one file inside, unpacked (a tiny zip can unpack to something enormous)
+const MAX_ALL = 64 * 1024 * 1024; // everything read from one zip together
 
 // { "path/in/zip.xml": text or bytes } → the zip file
 export function zip(files) {
@@ -49,6 +50,11 @@ export function unzip(buf) {
   while (end >= last && buf.readUInt32LE(end) !== 0x06054b50) end--;
   if (end < last || end < 0) throw new Error("it isn't a zip file");
   const files = new Map();
+  let left = MAX_ALL;
+  const take = (data) => {
+    if ((left -= data.length) < 0) throw new Error("there's too much in it");
+    return data;
+  };
   let at = buf.readUInt32LE(end + 16);
   for (let n = buf.readUInt16LE(end + 10); n > 0; n--) {
     if (buf.readUInt32LE(at) !== 0x02014b50) throw new Error("the zip file is damaged");
@@ -60,8 +66,8 @@ export function unzip(buf) {
     files.set(name, () => {
       const from = start + 30 + buf.readUInt16LE(start + 26) + buf.readUInt16LE(start + 28);
       const data = buf.subarray(from, from + size);
-      if (method === 0) return data;
-      if (method === 8) return zlib.inflateRawSync(data, { maxOutputLength: MAX_INSIDE });
+      if (method === 0) return take(data);
+      if (method === 8) return take(zlib.inflateRawSync(data, { maxOutputLength: Math.max(1, Math.min(MAX_INSIDE, left)) }));
       throw new Error("the zip file is packed in a way CrossTalk can't read");
     });
     at += 46 + nameLength + buf.readUInt16LE(at + 30) + buf.readUInt16LE(at + 32);

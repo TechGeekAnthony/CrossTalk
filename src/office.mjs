@@ -10,10 +10,14 @@ const NAMED = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 const decode = (s) => s.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(\w+));/gi, (all, hex, dec, name) => (name ? NAMED[name] ?? all : String.fromCodePoint(Math.min(0x10ffff, parseInt(hex ?? dec, hex ? 16 : 10)))));
 const attr = (tag, name) => decode(new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(tag)?.[1] ?? "");
 
-// Every tag and piece of text in order: on(name, attributes, closing), text(string)
+// Every tag and piece of text in order: on(name, attributes, closing), text(string). (What's in a Fallback is the same
+// thing again, for older apps: it's skipped.)
 function walk(xml, on, text) {
+  let again = 0;
   for (const m of xml.matchAll(/<(\/?)([\w:.-]+)((?:"[^"]*"|[^">])*?)(\/?)>|([^<]+)/g)) {
-    if (m[5] != null) text(decode(m[5]));
+    if (m[2]?.endsWith(":Fallback")) again += m[4] ? 0 : m[1] ? -1 : 1;
+    else if (again > 0) continue;
+    else if (m[5] != null) text(decode(m[5]));
     else {
       on(m[2], m[3], m[1] === "/");
       if (m[4]) on(m[2], "", true);
@@ -21,7 +25,7 @@ function walk(xml, on, text) {
   }
 }
 const tableLines = (rows) => {
-  const width = Math.max(...rows.map((r) => r.length));
+  const width = rows.reduce((n, r) => Math.max(n, r.length), 0);
   const line = (r) => `| ${[...r, ...Array(width - r.length).fill("")].map((c) => c.replace(/\s*\n\s*/g, "<br>").replace(/\|/g, "\\|")).join(" | ")} |`;
   return [line(rows[0]), `|${" --- |".repeat(width)}`, ...rows.slice(1).map(line)].join("\n");
 };
@@ -31,19 +35,28 @@ function docxText(files) {
   if (!xml) throw new Error("there's no document in it");
   const out = [];
   const tables = []; // (the tables we're inside of: { rows, row, cell })
+  const outer = []; // (the paragraphs we're inside of: a text box has paragraphs of its own, in the middle of another)
   let para = "";
   let before = "";
+  let boxed = []; // (the words of this paragraph's text boxes, for after its own)
   let reading = false;
   walk(
     xml,
     (tag, attrs, closing) => {
       const t = tables.at(-1);
       if (tag === "w:t") reading = !closing;
-      else if (tag === "w:p" && !closing) (para = ""), (before = "");
-      else if (tag === "w:p") {
-        if (t) t.cell += (t.cell && para ? "\n" : "") + para;
-        else if (para.trim()) out.push(before + para);
-        para = "";
+      else if (tag === "w:p" && !closing) {
+        outer.push({ para, before, boxed, depth: tables.length });
+        para = before = "";
+        boxed = [];
+      } else if (tag === "w:p") {
+        const was = outer.pop() ?? { para: "", before: "", boxed: [], depth: 0 };
+        const inBox = outer.length && outer.at(-1).depth === was.depth;
+        const words = [...(para.trim() ? [t || inBox ? para : before + para] : []), ...boxed];
+        ({ para, before, boxed } = was);
+        if (inBox) boxed.push(...words);
+        else if (t) for (const w of words) t.cell += (t.cell ? "\n" : "") + w;
+        else out.push(...words);
       } else if (tag === "w:pStyle" && !closing) {
         const style = attr(attrs, "w:val");
         const h = /^(?:heading|berschrift|titre|t[ií]tulo)\s*(\d)/i.exec(style);
@@ -76,7 +89,7 @@ function pptxText(files) {
   // (the order they're shown in, which can differ from their numbers)
   try {
     const to = relations(files, "ppt/_rels/presentation.xml.rels");
-    const order = [...files.get("ppt/presentation.xml")().toString("utf8").matchAll(/<p:sldId\s([^>]*)>/g)].map((m) => `ppt/${to[attr(m[1], "r:id")]}`);
+    const order = [...files.get("ppt/presentation.xml")().toString("utf8").matchAll(/<p:sldId\s([^>]*)>/g)].map((m) => `ppt/${to[attr(m[1], "\\w+:id")]}`);
     if (order.length === names.length && order.every((n) => files.has(n))) names = order;
   } catch {}
   return names
@@ -118,7 +131,7 @@ function pptxText(files) {
 
 function relations(files, name) {
   const to = {};
-  for (const m of files.get(name)?.().toString("utf8").matchAll(/<Relationship\s([^>]*)>/g) ?? []) to[attr(m[1], "Id")] = attr(m[1], "Target").replace(/^\//, "");
+  for (const m of files.get(name)?.().toString("utf8").matchAll(/<(?:\w+:)?Relationship\s([^>]*)>/g) ?? []) to[attr(m[1], "Id")] = attr(m[1], "Target").replace(/^\//, "");
   return to;
 }
 const column = (ref) => [...(/^[A-Z]+/.exec(ref)?.[0] ?? "")].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
@@ -130,30 +143,34 @@ function xlsxText(files) {
   const to = relations(files, "xl/_rels/workbook.xml.rels");
   const shared = [];
   let reading = false;
+  let sounds = false; // (how a Japanese word is said, written next to it: not part of the words)
+  const bare = (tag) => tag.replace(/^\w+:/, ""); // (some programs write every tag with a prefix, like <x:row>)
   walk(
     files.get("xl/sharedStrings.xml")?.().toString("utf8") ?? "",
-    (tag, _, closing) => {
+    (full, _, closing) => {
+      const tag = bare(full);
       if (tag === "si" && !closing) shared.push("");
-      else if (tag === "t") reading = !closing;
-      else if (tag === "rPh" && !closing) reading = false;
+      else if (tag === "rPh") sounds = !closing;
+      else if (tag === "t") reading = !closing && !sounds;
     },
     (s) => reading && (shared[shared.length - 1] += s),
   );
   // (which cell styles are dates: Excel keeps those as a count of days)
   const styles = files.get("xl/styles.xml")?.().toString("utf8") ?? "";
-  const custom = new Map([...styles.matchAll(/<numFmt\s([^>]*)>/g)].map((m) => [attr(m[1], "numFmtId"), attr(m[1], "formatCode")]));
-  const dates = [...(/<cellXfs[\s\S]*?<\/cellXfs>/.exec(styles)?.[0] ?? "").matchAll(/<xf\s([^>]*)>/g)].map((m) => {
+  const custom = new Map([...styles.matchAll(/<(?:\w+:)?numFmt\s([^>]*)>/g)].map((m) => [attr(m[1], "numFmtId"), attr(m[1], "formatCode")]));
+  const dates = [...(/<(?:\w+:)?cellXfs[\s\S]*?<\/(?:\w+:)?cellXfs>/.exec(styles)?.[0] ?? "").matchAll(/<(?:\w+:)?xf\s([^>]*)>/g)].map((m) => {
     const id = attr(m[1], "numFmtId");
     return (Number(id) >= 14 && Number(id) <= 22) || /[ymdh]/i.test((custom.get(id) ?? "").replace(/"[^"]*"|\[[^\]]*\]|\\./g, ""));
   });
   const day0 = /date1904="(1|true)"/.test(book) ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
   const dateText = (n) => {
+    if (n < 0 || n >= 2_958_466) return String(n); // (Excel's dates end with the year 9999)
     const iso = new Date(day0 + Math.round(n * 86_400) * 1000).toISOString();
     return n < 1 ? iso.slice(11, 16) : n % 1 ? iso.slice(0, 16).replace("T", " ") : iso.slice(0, 10);
   };
   const out = [];
-  for (const m of book.matchAll(/<sheet\s([^>]*)>/g)) {
-    const target = to[attr(m[1], "r:id")] ?? "";
+  for (const m of book.matchAll(/<(?:\w+:)?sheet\s([^>]*)>/g)) {
+    const target = to[attr(m[1], "\\w+:id")] ?? "";
     const xml = files.get(target.startsWith("xl/") ? target : `xl/${target}`)?.().toString("utf8");
     if (!xml) continue;
     const rows = [];
@@ -161,7 +178,8 @@ function xlsxText(files) {
     let formula = false;
     walk(
       xml,
-      (tag, attrs, closing) => {
+      (full, attrs, closing) => {
+        const tag = bare(full);
         if (tag === "row" && !closing) {
           const at = Math.min(Number(attr(attrs, "r")) || rows.length + 1, MAX_ROWS + 1);
           while (rows.length < at) rows.push([]);
@@ -178,7 +196,8 @@ function xlsxText(files) {
             row[cell.at] = v;
           }
           cell = null;
-        } else if (tag === "v" || tag === "t") reading = !closing;
+        } else if (tag === "rPh") sounds = !closing;
+        else if (tag === "v" || tag === "t") reading = !closing && !sounds;
         else if (tag === "f") formula = !closing;
       },
       (s) => cell && (reading ? (cell.text += s) : formula && (cell.formula += s)),

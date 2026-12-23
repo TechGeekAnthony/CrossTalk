@@ -213,9 +213,11 @@ function safeFormula(f) {
   if (f.length > 2000 || /[|\[\]{}]|\\|\/\/|[\u0000-\u001f]/.test(f)) return false;
   const bare = f.replace(/"(?:[^"]|"")*"/g, "0").replace(/'(?:[^']|'')+'!/g, "S!");
   if (/["']/.test(bare) || /\b(WEBSERVICE|FILTERXML|ENCODEURL|IMAGE|HYPERLINK|IMPORT\w*|RTD|CALL|REGISTER(\.ID)?|EXEC|DDE\w*|CUBE\w+|STOCKHISTORY|PY|INDIRECT|LAMBDA|LET)\s*\(/i.test(bare)) return false;
+  // (TODAY() or PI() is a value like any other)
+  const sum = bare.replace(/\b[A-Z][A-Z0-9.]*\(\s*\)/gi, "(0)");
   let depth = 0;
   for (const c of bare) if ((c === "(" && ++depth > 60) || (c === ")" && --depth < 0)) return false;
-  return depth === 0 && /^[\w\s.,:;$!()+\-*/^&<>=%]+$/.test(bare) && !/[+\-*/^&<>=,:(]\s*$/.test(bare) && !/\(\s*[,*/^&)]\s*\S|[*/^&]\s*[*/^&)]|\d\s+\d|\)\s*[\w(]/.test(bare.replace(/<>|<=|>=/g, "="));
+  return depth === 0 && /^[\w\s.,:;$!()+\-*/^&<>=%]+$/.test(sum) && !/[+\-*/^&<>=,:(]\s*$/.test(sum) && !/\(\s*[,*/^&)]\s*\S|[*/^&]\s*[*/^&)]|\d\s+\d|\)\s*[\w(]/.test(sum.replace(/<>|<=|>=/g, "="));
 }
 export function toXlsx(src, title) {
   const sheets = parseSheets(src);
@@ -244,7 +246,7 @@ export function toXlsx(src, title) {
     return words();
   };
   const sheet = ({ rows }) => {
-    const wide = Math.min(16_384, Math.max(1, ...rows.map((r) => r.length)));
+    const wide = Math.min(16_384, rows.reduce((n, r) => Math.max(n, r.length), 1));
     const cols = Array.from({ length: wide }, (_, c) => Math.min(60, Math.max(9, ...rows.slice(0, 500).map((r) => (/^=/.test(r[c] ?? "") ? 10 : Math.max(0, ...String(r[c] ?? "").split("\n").map((l) => l.length)))).map((l) => l + 2))));
     return `${HEAD}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0">${rows.length > 1 ? '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' : ""}</sheetView></sheetViews><cols>${cols.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("")}</cols><sheetData>${rows.slice(0, 1_048_576).map((r, i) => `<row r="${i + 1}">${r.slice(0, wide).map((v, c) => cell(v, i, c)).join("")}</row>`).join("")}</sheetData></worksheet>`;
   };

@@ -23,12 +23,12 @@ export const MAX_OUTPUT = 2 * 1024 * 1024; // one file from an AI, up to 2 MB of
 export const MAX_OUTPUTS = 10; // files in one answer
 export const MODELS = new Set([".obj", ".stl", ".gltf", ".glb", ".ply", ".dae", ".3mf"]);
 
-export const safeName = (name) =>
-  String(name ?? "")
-    .normalize("NFKD")
-    .replace(/[^\w .-]+/g, "_")
-    .replace(/^[ .]+|[ .]+$/g, "")
-    .slice(-120) || "file";
+// A file's name as CrossTalk stores it: letters and digits (of any language), spaces, dots, dashes and underscores only.
+const plain = (name) => name.normalize("NFKC").replace(/[^\p{L}\p{N}\p{M}_ .-]+/gu, "_");
+const trimmed = (name) => name.replace(/^[ .]+|[ .]+$/g, "");
+export const safeName = (name) => trimmed([...trimmed(plain(String(name ?? "")))].slice(-120).join("")) || "file";
+// (a name that can only be a file in the folder it's looked for in)
+export const isStoredName = (name) => typeof name === "string" && !/^[ .]*$/.test(name) && plain(name) === name;
 
 // The message without its file blocks, and the files that were in it: { name, content, save } (save: for the room's
 // folder, its name still as the AI wrote it). A file can have code blocks of its own (a README, say): one that opens

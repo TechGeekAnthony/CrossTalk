@@ -2,8 +2,8 @@
 // text size, sidebar) and the microphone are kept by the window instead, and the desktop app's start-up settings by
 // the desktop app.
 
-import fs from "node:fs";
 import path from "node:path";
+import { readJson, writeJson } from "./store.mjs";
 
 export const DEFAULTS = {
   alerts: { on: true, at: 80 }, // tell the owner when an AI's plan passes this percent of a limit
@@ -30,11 +30,8 @@ const cleanPrompts = (list) =>
     .filter((p) => p.name && p.text)
     .slice(0, MAX_PROMPTS);
 
-export function loadSettings(home) {
-  let saved = {};
-  try {
-    saved = JSON.parse(fs.readFileSync(path.join(home, "settings.json"), "utf8"));
-  } catch {}
+export function loadSettings(home, damaged) {
+  const saved = readJson(path.join(home, "settings.json"), { damaged }) ?? {};
   return {
     alerts: { ...DEFAULTS.alerts, ...(saved.alerts ?? {}) },
     quiet: Array.isArray(saved.quiet) ? saved.quiet.filter((x) => typeof x === "string") : [],
@@ -49,14 +46,7 @@ export function loadSettings(home) {
 // (the desktop app keeps "Check for updates automatically" in the same file: what's there besides these is kept)
 export function saveSettings(home, settings) {
   const file = path.join(home, "settings.json");
-  fs.mkdirSync(home, { recursive: true });
-  let saved = {};
-  try {
-    saved = JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {}
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ ...saved, ...settings }, null, 1));
-  fs.renameSync(tmp, file);
+  writeJson(file, { ...readJson(file), ...settings });
 }
 
 // A change from the window, checked: only known settings, sensible values.

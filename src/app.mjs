@@ -19,10 +19,11 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { findMentions } from "./mentions.mjs";
-import { runAgent } from "./agents.mjs";
+import { lostConversation, runAgent } from "./agents.mjs";
 import { connector as realConnector } from "./connect.mjs";
 import { pickFolder as realPickFolder, showInFolder as realShowInFolder } from "./folders.mjs";
 import { createVoice, MAX_SECONDS, SAMPLE_RATE } from "./voice.mjs";
@@ -30,7 +31,7 @@ import { createSpeech, NATURAL_VOICES } from "./speech.mjs";
 import { loadRooms, removeRoom, saveRoom, saveRoomList } from "./rooms.mjs";
 import { claudeConversations, projectInstructions } from "./history.mjs";
 import { exportFileName, toHtml, toJson, toMarkdown } from "./export.mjs";
-import { extractFiles, MODELS, readUpload, saveOutputs } from "./outputs.mjs";
+import { extractFiles, isStoredName, MODELS, readUpload, safeName, saveOutputs } from "./outputs.mjs";
 import { choicesText, extractAsk } from "./ask.mjs";
 import { ACCESS, accessOf, changedSince, changeNote, cleanAccessFor, inside, lookThrough, real, saveInFolder, signature, whyNotWritable } from "./access.mjs";
 import { effortName, listModels, loadChoices, runChoice, saveChoices, validChoice } from "./models.mjs";
@@ -144,20 +145,14 @@ const PICTURES = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jp
 const MEDIA = { ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac", ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm", ".ogv": "video/ogg" };
 // A web page from the chat runs with no origin of its own: no CrossTalk, no files, no internet, no new windows.
 const PAGE_IN_FRAME = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
-// A file's name as CrossTalk stores it: letters, digits, spaces, dots, dashes and underscores only.
-const safeName = (name) =>
-  String(name ?? "")
-    .normalize("NFKD")
-    .replace(/[^\w .-]+/g, "_")
-    .replace(/^[ .]+|[ .]+$/g, "")
-    .slice(-120) || "file";
 // (CrossTalk's version, shown in Settings)
 const VERSION = JSON.parse(fs.readFileSync(path.join(PUBLIC, "..", "package.json"), "utf8")).version;
 const tokensText = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M` : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n));
 const sizeText = (n) => (n < 1024 ? `${n} bytes` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
 export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextSize = 30, lookDelay = 3000, connector = realConnector, pickFolder = realPickFolder, showInFolder = realShowInFolder, voice: givenVoice, speech: givenSpeech, updates = null, desktop = null, version = VERSION, limitsReader = readLimits }) {
-  const rooms = loadRooms(home);
+  const damaged = []; // (files of CrossTalk's own that couldn't be read when it started: see store.mjs)
+  const rooms = loadRooms(home, damaged);
   const roomById = (id) => rooms.find((r) => r.id === id);
   // A room's working folder for the AIs: its project folder, or an empty folder of its own.
   // (nor in its project folder when the owner lets this AI add files there without reading it)
@@ -172,9 +167,36 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   const filesDir = path.join(home, "files");
   // Each AI's model and effort: the defaults from Settings (agents.json) are copied into each new room, and clicking
   // an AI on the left changes it in that room only. (Rooms from before this get the defaults as they were then.)
-  const defaults = loadChoices(home);
-  let settings = loadSettings(home);
-  let memory = loadMemory(home); // (notes for every room; each room's own are in room.memory)
+  const defaults = loadChoices(home, damaged);
+  let settings = loadSettings(home, damaged);
+  let memory = loadMemory(home, damaged); // (notes for every room; each room's own are in room.memory)
+  // Saving a chat never gets in the way of the chat itself: when another program has the file open, CrossTalk tries again
+  // every second until it works, and tells the owner if it keeps failing.
+  const unsaved = new Map(); // a room (or "list", for the list of rooms) → { write, since, told }
+  let saveTimer = null;
+  function keepSaving(what, write) {
+    try {
+      write();
+      unsaved.delete(what);
+    } catch (err) {
+      const u = unsaved.get(what) ?? { since: Date.now(), told: false };
+      unsaved.set(what, Object.assign(u, { write }));
+      if (!u.told && Date.now() - u.since > 10_000) {
+        u.told = true;
+        const where = what === "list" ? roomById("general") : what;
+        post(where, "system", `CrossTalk can't save ${what === "list" ? "its list of rooms" : "this chat"} right now (${err.message.split(",")[0]}). It keeps trying, so leave it open until that works.`);
+      }
+      saveTimer ??= setTimeout(() => {
+        saveTimer = null;
+        saveAgain();
+      }, 1000);
+      saveTimer.unref?.();
+    }
+  }
+  const saveAgain = () => [...unsaved].forEach(([what, u]) => keepSaving(what, u.write));
+  const save = (room) => keepSaving(room, () => rooms.includes(room) && saveRoom(home, room));
+  const saveList = () => keepSaving("list", () => saveRoomList(home, rooms));
+
   // (rooms from before each of these existed get the defaults as they are now)
   function fillIn(r) {
     let changed = false;
@@ -197,7 +219,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     if (!r.choices) (r.choices = structuredClone(defaults)), (changed = true);
     if (!r.quiet) (r.quiet = [...settings.quiet]), (changed = true);
     r.worktrees ??= {};
-    if (changed) saveRoom(home, r);
+    if (changed) save(r);
   }
   rooms.forEach(fillIn);
   fs.mkdirSync(filesDir, { recursive: true });
@@ -227,7 +249,6 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   const byId = (id) => agents.find((a) => a.id === id);
   // (an AI that can answer now: one that isn't set up or signed in just isn't asked, with no notice each time)
   const ready = (a) => Boolean(a.adapter && a.exe && a.signedIn !== false);
-  const save = (room) => rooms.includes(room) && saveRoom(home, room);
   const view = () => ({
     version,
     github: GITHUB_REPO,
@@ -726,6 +747,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     if (room.folder && !room.coding) inFolder.set(k, job);
     activity.set(k, "thinking");
     broadcast();
+    let startAgain = false;
     try {
       const pictures = fresh.flatMap((m) => (m.attachments ?? []).filter((a) => a.kind === "picture").map((a) => path.join(filesDir, a.id, a.name)));
       const pick = await runChoice(agent, room.choices[id], null, Boolean(look));
@@ -770,7 +792,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       };
       // (a file there already: can this AI's take its place?)
       const mayReplace = (rel, file) => {
-        if (code.blind && !room.made.includes(rel)) return false;
+        // (without reading the folder, it can't know the owner changed a file it added: that one is the owner's now)
+        if (code.blind && (!room.made.includes(rel) || room.madeAs[rel] !== signature(fs.statSync(file)))) return false;
         if (edits.has(file) && edits.get(file) === signature(fs.statSync(file))) return true; // (nobody changed it after its own edit)
         // Even when the AIs take turns, the owner may have saved the file.
         if (changedSince(file, began) || savedMeanwhile().some((x) => x.rel === rel)) return "changed";
@@ -820,8 +843,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         onKill: (stop) => stoppers.set(k, stop),
       });
       const out = await run.catch(async (err) => {
-        // (it stopped halfway: what it changed before that is still changed)
-        const note = await touched();
+        // (it stopped halfway: what it changed before that is still changed, in its own copy too)
+        const note = code.writable && !folder && !look ? await saveWorkNote(room, agent, "what it had done when it stopped") : await touched();
         if (note && rooms.includes(room)) post(room, "system", note);
         throw err;
       });
@@ -855,6 +878,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       for (const f of kept.aside) kept.problems.push(`${f.rel} changed while ${agent.name} was answering, so its version was saved as ${f.as}.`);
       if (kept.saved.length) {
         room.made = [...new Set([...room.made, ...kept.saved.filter((f) => !f.replaced).map((f) => f.rel)])].slice(-2000);
+        const now = Object.fromEntries(kept.saved.map(({ rel }) => [rel, fs.statSync(path.join(folder, rel), { throwIfNoEntry: false })]).filter(([, s]) => s).map(([rel, s]) => [rel, signature(s)]));
+        room.madeAs = Object.fromEntries(Object.entries({ ...room.madeAs, ...now }).filter(([rel]) => room.made.includes(rel)));
         save(room);
       }
       const workNote = look ? null : folder ? await touched(kept.saved, kept.aside) : code.writable ? await saveWorkNote(room, agent, out.text) : null;
@@ -878,7 +903,12 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         room.sessions[id].memory = digest(memoryText(memory, room.memory));
         save(room);
       }
-      const remembered = () => saved.length && post(room, "system", `${agent.name} saved to this room's memory: ${saved.map((n) => `"${n.text}"`).join(", ")}. See it (or remove it) in Project settings.`);
+      const full = !look && notes.some((t) => !room.memory.some((n) => n.text.toLowerCase() === t.toLowerCase()));
+      const remembered = () => {
+        if (saved.length) post(room, "system", `${agent.name} saved to this room's memory: ${saved.map((n) => `"${n.text}"`).join(", ")}. See it (or remove it) in Project settings.`);
+        if (full) post(room, "system", `${agent.name} wanted to save ${saved.length ? "more " : ""}to this room's memory, but it's full (${MAX_NOTES} notes). Remove some in Project settings first.`);
+        return saved.length > 0 || full;
+      };
       if (open && !ask && !files.length && !toSave.length && (!text || PASS.test(text))) return [remembered(), tellWork()].some(Boolean) || silent(); // (nothing to add: stays quiet)
       const made = files.length ? await saveOutputs(files, filesDir) : { attachments: [], problems: [] };
       if (off()) return tellWork() || silent();
@@ -899,6 +929,13 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         activity.delete(k);
         return broadcast();
       }
+      // (its tool doesn't have this conversation anymore: it carries on in a new one, with the recent messages)
+      if (s.session && lostConversation(err.message)) {
+        room.sessions[id] = { floor: s.floor, summary: s.summary };
+        if (look) return activity.delete(k), save(room), broadcast();
+        startAgain = true;
+        return;
+      }
       const gone = outOfUsage(err.message);
       if (gone) {
         activity.delete(k);
@@ -918,6 +955,11 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       doneWorking(k);
       if (inFolder.get(k) === job) inFolder.delete(k);
       stoppers.delete(k);
+      // (the owner is told after its answer: a notice before it would be the last thing the AI reads)
+      if (startAgain) {
+        await answer(room, id, hop, s.fork ? "" : extra, open, null, job);
+        if (rooms.includes(room)) post(room, "system", `${agent.name}'s earlier conversation for this room wasn't there anymore, so it started a new one with the recent messages.`);
+      }
     }
   }
 
@@ -968,6 +1010,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           room.worktrees[agent.id] = { dir: mine.dir, branch: mine.branch };
           save(room);
         }
+        if (mine.note) post(room, "system", `${agent.name}'s work here couldn't be carried on: ${mine.note}`);
       } catch (err) {
         post(room, "system", `Couldn't make ${agent.name}'s own copy of the project, so it can only read for now: ${err.message}`);
       }
@@ -1094,7 +1137,10 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       if (job.off) return;
       const gone = outOfUsage(err.message);
       if (gone && !paused && rooms.includes(room)) ranOut(room, agent, gone);
-      else if (!paused && rooms.includes(room)) post(room, "system", `Couldn't compact ${agent.name}'s conversation: ${err.message}`);
+      else if (lostConversation(err.message) && !paused && rooms.includes(room)) {
+        room.sessions[id] = { floor: room.sessions[id]?.floor, summary: s.summary };
+        post(room, "system", `${agent.name}'s earlier conversation for this room isn't there anymore, so there's nothing to compact. It starts a new one with your next message.`);
+      } else if (!paused && rooms.includes(room)) post(room, "system", `Couldn't compact ${agent.name}'s conversation: ${err.message}`);
     } finally {
       if (inFolder.get(k) === job) inFolder.delete(k);
       if (job.off) activity.delete(k);
@@ -1158,6 +1204,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   function muteText(name, on) {
     return on ? `${name} is muted in this room: it doesn't hear the chat until it's unmuted.` : `${name} is back: it hears the chat again from here on.`;
   }
+  const mutedAsker = (a) => `${a.name} is muted in this room, so it wouldn't get your answer. Click it on the left to unmute it first.`;
   function setMuted(room, id, on) {
     const i = room.muted.indexOf(id);
     if (on && i < 0) {
@@ -1265,6 +1312,16 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   }
   const tidy = () => settings.keepDays && deleteOld(settings.keepDays);
   tidy();
+  // (said in the room it's about, or in General)
+  function tellDamaged(list) {
+    for (const { file, kept } of list.splice(0)) {
+      const room = rooms.find((r) => path.join(home, "rooms", r.id, "chat.json") === file);
+      const what = room ? "This room's chat" : { "rooms.json": "The list of your rooms", "settings.json": "Your settings", "memory.json": "The memory for every room", "agents.json": "Your AIs' default models" }[path.basename(file)] ?? path.basename(file);
+      const then = path.basename(file) === "rooms.json" ? "CrossTalk found the rooms again by their chats." : "CrossTalk started a new one.";
+      post(room ?? roomById("general"), "system", `${what} couldn't be read: the file is damaged. ${then} The damaged file is kept as ${kept}.`);
+    }
+  }
+  tellDamaged(damaged);
   const tidyTimer = setInterval(tidy, 6 * 60 * 60 * 1000);
   tidyTimer.unref?.();
 
@@ -1287,7 +1344,9 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         dir = `${base} (${n})`;
       }
     }
-    saveRoomList(home, rooms); // (a new CrossTalk hasn't written its list of rooms yet)
+    saveList(); // (a new CrossTalk hasn't written its list of rooms yet)
+    saveAgain();
+    if (unsaved.size) throw new Error("Another program has one of CrossTalk's files open, so the newest messages aren't saved yet. Try again in a moment.");
     const files = chatFiles();
     for (const name of BACKUP) {
       const from = path.join(home, name);
@@ -1324,13 +1383,15 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         const from = path.join(dir, name);
         if (fs.existsSync(from)) fs.cpSync(from, path.join(home, name), { recursive: true });
       }
-      rooms.splice(0, rooms.length, ...loadRooms(home));
+      unsaved.clear();
+      rooms.splice(0, rooms.length, ...loadRooms(home, damaged));
       for (const k of Object.keys(defaults)) delete defaults[k];
-      Object.assign(defaults, loadChoices(home));
-      settings = loadSettings(home);
-      memory = loadMemory(home);
+      Object.assign(defaults, loadChoices(home, damaged));
+      settings = loadSettings(home, damaged);
+      memory = loadMemory(home, damaged);
       codeRoots.clear();
       rooms.forEach(fillIn);
+      tellDamaged(damaged);
       activity.clear();
       spent.clear();
       owed.clear();
@@ -1405,11 +1466,11 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         : "The AIs here work inside that folder: they can read it, not change it. You can change this in Project settings.";
 
   function createRoom({ name, folder, claudeFrom, access = "read", accessFor = {}, team = true, sameTime = false }) {
-    const room = { id: randomBytes(6).toString("hex"), name, folder: folder ?? null, createdAt: Date.now(), claudeFrom: claudeFrom ?? null, messages: [], sessions: {}, shared: [], choices: structuredClone(defaults), usage: {}, muted: [], quiet: [...settings.quiet], instructions: "", memory: [], coding: false, access, accessFor, made: [], pins: [], team, sameTime, worktrees: {} };
+    const room = { id: randomBytes(6).toString("hex"), name, folder: folder ?? null, createdAt: Date.now(), claudeFrom: claudeFrom ?? null, messages: [], sessions: {}, shared: [], choices: structuredClone(defaults), usage: {}, muted: [], quiet: [...settings.quiet], instructions: "", memory: [], coding: false, access, accessFor, made: [], madeAs: {}, pins: [], team, sameTime, worktrees: {} };
     if (claudeFrom) room.sessions.claude = { session: claudeFrom.id, fork: true };
     const teamNote = !team ? "" : " Teamwork is on: the AIs coordinate shared jobs and start their parts when you ask them to work. You can turn it off in Project settings.";
     rooms.push(room);
-    saveRoomList(home, rooms);
+    saveList();
     post(
       room,
       "system",
@@ -1428,11 +1489,17 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     stopLooks(room);
     for (const a of agents) stoppers.get(key(room, a.id))?.();
     rooms.splice(rooms.indexOf(room), 1);
-    saveRoomList(home, rooms);
+    saveList();
     codeRoots.delete(room.id);
     broadcast();
     await settle((r) => r === room); // (Windows won't delete a folder an AI is still working in)
-    removeRoom(home, room.id); // (CrossTalk's copy of the chat; never the project folder itself)
+    // What an AI was still doing in its copy of the project goes on its branch first: the branches stay.
+    let left = null;
+    for (const [id, w] of Object.entries(room.worktrees)) {
+      await saveWork(w.dir, byId(id)?.name ?? id, "what it had done when its room was deleted").catch((err) => (left = err.message));
+    }
+    if (left) post(roomById("general"), "system", `"${room.name}" is deleted, but some of the AIs' work there couldn't be put on their branches (${left}). Their copies of the project are still in ${path.join(home, "rooms", room.id, "code")}.`);
+    removeRoom(home, room.id, { keepCode: Boolean(left) }); // (CrossTalk's copy of the chat; never the project folder itself)
     removeUnused(attachmentIds(room.messages));
     // (the AIs' copies of the project went with it: git forgets them; their branches stay)
     if (room.folder && Object.keys(room.worktrees ?? {}).length) git(room.folder, ["worktree", "prune"]).catch(() => {});
@@ -1600,6 +1667,41 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
 
   // ---------- the web server ----------
 
+  // A file from the chat, or a part of it. It's opened before anything is sent, so one another program holds on to gets
+  // an answer that says so.
+  async function sendFile(req, res, file, headers, parted) {
+    let handle;
+    try {
+      handle = await fs.promises.open(file);
+    } catch (err) {
+      if (err.code === "ENOENT") return reply(res, 404, "Not found.");
+      return reply(res, 500, "Another program is using this file. Try again in a moment.");
+    }
+    const about = await handle.stat();
+    const { size } = about;
+    if (!about.isFile()) {
+      await handle.close();
+      return reply(res, 404, "Not found.");
+    }
+    // (a player asks for parts of a sound or a video, to move around in it)
+    const part = parted && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
+    let start = 0;
+    let stop = size - 1;
+    if (part && (part[1] || part[2])) {
+      start = part[1] ? Number(part[1]) : Math.max(0, size - Number(part[2]));
+      if (part[1] && part[2]) stop = Math.min(Number(part[2]), stop);
+      if (start > stop) {
+        await handle.close();
+        return res.writeHead(416, { "Content-Range": `bytes */${size}` }).end();
+      }
+      res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${stop}/${size}`, "Content-Length": stop - start + 1 });
+    } else res.writeHead(200, { ...headers, "Content-Length": size });
+    // (one that can't be read to the end, or a window that stops listening, ends only this answer)
+    if (size) return pipeline(handle.createReadStream({ start, end: stop }), res).catch(() => {});
+    await handle.close();
+    res.end();
+  }
+
   const okHost = (req) => req.headers.host === `127.0.0.1:${port}` || req.headers.host === `localhost:${port}`;
   function okPage(req) {
     const origin = req.headers.origin;
@@ -1612,18 +1714,19 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     res.writeHead(code, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
     res.end(typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body));
   };
-  function readJson(req, limit = 32_768) {
+  // (one that's too long is still taken in, and dropped: hanging up would leave the window with no answer to show)
+  function readJson(req, limit = 262_144) {
     return new Promise((resolve, reject) => {
       let size = 0;
       const parts = [];
       req.on("data", (c) => {
         size += c.length;
-        if (size > limit) {
-          reject(new Error("That's too long."));
-          req.destroy();
-        } else parts.push(c);
+        if (size > 50 * limit) req.destroy();
+        else if (size > limit) parts.length = 0;
+        else parts.push(c);
       });
       req.on("end", () => {
+        if (size > limit) return reject(new Error("That's too long."));
         try {
           resolve(JSON.parse(Buffer.concat(parts).toString("utf8")));
         } catch {
@@ -1684,36 +1787,24 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         // A picture or file from the chat. Pictures, sound and video play in the window; everything else downloads.
         const [, , fid, name] = url.pathname.split("/").map((p) => decodeURIComponent(p));
         const known = /^[0-9a-f]{12}$/.test(fid ?? "") && (uploads.get(fid) || rooms.some((r) => r.messages.some((m) => m.attachments?.some((a) => a.id === fid && (a.name === name || a.source === name)))));
-        const file = path.join(filesDir, fid ?? "", safeName(name));
-        if (!known || safeName(name) !== name || !fs.existsSync(file)) return reply(res, 404, "Not found.");
+        if (!known || !isStoredName(name)) return reply(res, 404, "Not found.");
         const end = path.extname(name).toLowerCase();
         const page = url.searchParams.get("page") === "1" && /^\.html?$/.test(end);
         const shown = PICTURES[end] ?? MEDIA[end] ?? (page ? "text/html; charset=utf-8" : null);
-        const size = fs.statSync(file).size;
         const headers = {
           "Content-Type": shown ?? "application/octet-stream",
-          "Content-Disposition": `${shown ? "inline" : "attachment"}; filename="${name}"`,
+          "Content-Disposition": `${shown ? "inline" : "attachment"}; filename="${name.replace(/[^\x20-\x7e]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`,
           "Content-Security-Policy": page ? PAGE_IN_FRAME : "default-src 'none'; sandbox",
           "X-Content-Type-Options": "nosniff",
           "Cache-Control": "private, max-age=3600",
           ...(MEDIA[end] ? { "Accept-Ranges": "bytes" } : {}),
         };
-        // (a player asks for parts of a sound or a video, to move around in it)
-        const part = MEDIA[end] && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
-        if (part && (part[1] || part[2])) {
-          const start = part[1] ? Number(part[1]) : Math.max(0, size - Number(part[2]));
-          const stop = part[1] && part[2] ? Math.min(Number(part[2]), size - 1) : size - 1;
-          if (start > stop) return res.writeHead(416, { "Content-Range": `bytes */${size}` }).end();
-          res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${stop}/${size}`, "Content-Length": stop - start + 1 });
-          return fs.createReadStream(file, { start, end: stop }).pipe(res);
-        }
-        res.writeHead(200, { ...headers, "Content-Length": size });
-        return fs.createReadStream(file).pipe(res);
+        return await sendFile(req, res, path.join(filesDir, fid, name), headers, Boolean(MEDIA[end]));
       }
       if (req.method === "POST" && url.pathname === "/api/transcribe") {
         // A recording from the mic button (16 kHz, one channel, 32-bit float samples) → the words in it.
         if (!okPage(req)) return reply(res, 403, "Only the CrossTalk window on this PC can do that. Reload it and try again.");
-        const limit = MAX_SECONDS * SAMPLE_RATE * 4;
+        const limit = (MAX_SECONDS + 10) * SAMPLE_RATE * 4; // (the window stops at 5 minutes, give or take a moment)
         const parts = [];
         let size = 0;
         for await (const c of req) {
@@ -1774,7 +1865,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         if (!okPage(req)) return reply(res, 403, "Only the CrossTalk window on this PC can do that. Reload it and try again.");
         let body;
         try {
-          body = await readJson(req, url.pathname.startsWith("/api/project") || url.pathname === "/api/settings" ? 262_144 : undefined);
+          body = await readJson(req);
         } catch (err) {
           return reply(res, 400, err.message);
         }
@@ -1925,6 +2016,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           if (body.close !== true && !(Number.isInteger(body.option) && m.ask.options[body.option])) return reply(res, 400, "Pick one of the choices.");
           // (nobody would answer it, and a question can be answered only once)
           if (body.close !== true && paused) return reply(res, 400, "The AIs are paused. Resume them first, then pick your answer.");
+          if (body.close !== true && room.muted.includes(m.from)) return reply(res, 400, mutedAsker(asker));
           m.ask.answer = body.close === true ? "closed" : body.option;
           save(room);
           if (body.close === true) broadcast();
@@ -2150,6 +2242,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
             const long = said.length > MAX_QUOTE;
             // (the owner's own answer to an AI's question: it's about the question, which is answered now)
             const answers = body.replyTo.answers === true && about.ask && about.ask.answer === undefined;
+            if (answers && paused) return reply(res, 400, "The AIs are paused. Resume them first, then send your answer.");
+            if (answers && room.muted.includes(about.from)) return reply(res, 400, mutedAsker(byId(about.from)));
             if (answers) about.ask.answer = "own";
             if (answers) replyTo = { id: about.id, from: about.from, text: about.ask.question };
             else replyTo = { id: about.id, from: about.from, text: long ? `${said.slice(0, MAX_QUOTE)}…` : said, ...(long && !part ? { cut: true } : {}) };
@@ -2184,6 +2278,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         setPaused(true);
         clearTimeout(startupCheck);
         clearInterval(tidyTimer);
+        saveAgain(); // (the last try for anything another program was holding up)
+        clearTimeout(saveTimer);
         for (const res of clients) res.end();
         server.close(() => resolve());
         // (and drop the connections still open: the desktop app's browser keeps an idle one open after its window is

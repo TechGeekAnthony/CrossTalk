@@ -19,13 +19,14 @@ import { extractMemory } from "../src/memory.mjs";
 import { outOfUsage, outText } from "../src/usage.mjs";
 import { callNames, createListener, saysGoodbye } from "../public/listen.js";
 import { githubUrl, remoteInfo } from "../src/git.mjs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { accessOf, changeNote, cleanAccessFor, guarded, placeFor, saveInFolder, whyNotWritable } from "../src/access.mjs";
 import { choicesText, extractAsk } from "../src/ask.mjs";
 import { followSteps } from "../src/steps.mjs";
 import { extractFiles, makeFile } from "../src/outputs.mjs";
 import { officeText } from "../src/office.mjs";
-import { parseMarkdown, parseSheets, plainText } from "../public/markdown.js";
+import { parseMarkdown, parseSheets, pieces, plainText, sayable } from "../public/markdown.js";
+import { zip } from "../src/zip.mjs";
 import { AGENTS, claudeAdapter, codexAdapter, isSignedIn, grokAdapter, agyAdapter, runAgent } from "../src/agents.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-agent.mjs");
@@ -2336,9 +2337,6 @@ test("chat formatting stays quick with a long paste", () => {
 });
 
 test("reading aloud: a table is said row by row, without its lines", () => {
-  // (the window's own script isn't a module, so this takes the function out of it)
-  const script = fs.readFileSync(path.join(import.meta.dirname, "..", "public", "app.js"), "utf8");
-  const sayable = new Function(`${/^const sayable =[\s\S]*?\.trim\(\);/m.exec(script)[0]}; return sayable;`)();
   assert.equal(sayable("The plan:\n\n| AI | Work |\n|---|:---:|\n| Claude | **Roof** |\n| Codex | `street.js` |\n\n---\n\n10:30 - 11:00, a || b"), "The plan: AI, Work. Claude, Roof . Codex, street.js. 10:30 - 11:00, a, b");
 });
 
@@ -2848,7 +2846,7 @@ test("turning writing code off reports the actual folder permissions for the nex
 test("switching to read only stops Claude and Gemini, and waiting Codex starts read only", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-stop-"));
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-access-"));
-  const save = (id) => [`\`\`\`save:${id}.txt\nhello\n\`\`\`\nfinished`, 1500];
+  const save = (id) => [`\`\`\`save:${id}.txt\nhello\n\`\`\`\nfinished`, 6000];
   const agents = teamAgents(dir, { claude: { else: save("claude") }, gemini: { else: save("gemini") }, codex: { else: "my turn" } });
   const t = await start(null, { agents, pickFolder: async () => folder });
   try {
@@ -3841,4 +3839,492 @@ test("teamwork is on in new rooms, with or without a folder, and stays off where
     await t.stop();
     fs.rmSync(folder, { recursive: true, force: true });
   }
+});
+
+// ---------- nothing gets lost: damaged files, files held open, lost conversations, half-done merges ----------
+
+// An AI that runs a few lines of JavaScript: `prompt`, `resumed`, `last` (the last line of the chat), fs, and say(text) to answer.
+const scripted = (id, code, mode) => {
+  const agents = fakeAgents(mode ?? { claude: "echo", codex: "echo", [id]: "echo" });
+  const run = `const fs = require("node:fs"); const prompt = fs.readFileSync(0, "utf8"); const [resumed, session] = process.argv.slice(1);
+    const last = prompt.split("--- Chat ---")[1]?.split("--- End ---")[0].trim().split("\\n").at(-1) ?? "";
+    const say = (result) => console.log(JSON.stringify({ type: "result", result, session_id: session }));
+    ${code}`;
+  agents.find((a) => a.id === id).adapter.args = ({ session, isNew }) => ["-e", run, isNew ? "" : "resumed", session];
+  return agents;
+};
+const madeRepo = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-kept-"));
+  const repo = path.join(dir, "project");
+  fs.mkdirSync(repo);
+  const git = (...args) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const first = () => {
+    git("init", "-q", "-b", "main");
+    git("config", "user.name", "T");
+    git("config", "user.email", "t@example.com");
+    fs.writeFileSync(path.join(repo, "a.txt"), "one\n");
+    git("add", "-A");
+    git("commit", "-qm", "first");
+  };
+  first();
+  return { dir, repo, git, first };
+};
+const codeRoom = async (t, folder) => {
+  await t.post("/api/pick-folder", {});
+  const { id } = await (await t.post("/api/rooms/create", { name: "Kept", folder, team: false })).json();
+  assert.equal((await t.post("/api/project/coding", { room: id, on: true })).status, 200);
+  return id;
+};
+const done = (t, room, n = 1, who = "claude") => t.until((s) => s.messages.filter((m) => m.from === who).length >= n && !Object.keys(s.activity).length, 15000, room);
+
+test("a damaged chat or list of rooms is put aside, never written over", async () => {
+  let t = await start("echo", { keepHome: true });
+  const { home } = t;
+  try {
+    const { id } = await (await t.post("/api/rooms/create", { name: "Work", team: false })).json();
+    await t.post("/api/send", { room: id, text: "@Claude hello" });
+    await done(t, id);
+    await t.stop();
+    const at = (...p) => path.join(home, ...p);
+    const chat = fs.readFileSync(at("rooms", id, "chat.json"), "utf8");
+    // (the list of rooms, as a power cut can leave it: the rooms are found by their chats, with their names)
+    fs.writeFileSync(at("rooms.json"), Buffer.alloc(200));
+    t = await start("echo", { home, keepHome: true });
+    let s = await t.state(id);
+    assert.deepEqual(s.rooms.map((r) => r.name), ["General", "Work"]);
+    assert.ok(s.messages.some((m) => m.text === "@Claude hello"));
+    assert.match((await t.state()).messages.at(-1).text, /list of your rooms couldn't be read.*found the rooms again.*rooms\.damaged/);
+    await t.stop();
+    // (half a chat: what's left of it is kept, and the owner is told where)
+    fs.writeFileSync(at("rooms", id, "chat.json"), chat.slice(0, -40));
+    fs.writeFileSync(at("settings.json"), "null");
+    t = await start("echo", { home, keepHome: true });
+    s = await t.state(id);
+    assert.match(s.messages[0].text, /This room's chat couldn't be read.*chat\.damaged/);
+    const kept = fs.readdirSync(at("rooms", id)).find((f) => f.startsWith("chat.damaged"));
+    assert.equal(fs.readFileSync(at("rooms", id, kept), "utf8"), chat.slice(0, -40));
+    assert.ok(fs.readdirSync(home).some((f) => f.startsWith("settings.damaged")));
+  } finally {
+    await t.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a chat file another program holds open doesn't stop a message or an answer, and is saved after", async () => {
+  const t = await start("echo", { keepHome: true });
+  const file = path.join(t.home, "rooms", "general", "chat.json");
+  const swap = fs.renameSync;
+  try {
+    await t.send("@Claude one");
+    await done(t, "general");
+    fs.renameSync = (from, to) => {
+      if (to === file) throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+      return swap(from, to);
+    };
+    assert.equal((await t.send("@Claude two")).status, 200);
+    let s = await done(t, "general", 2);
+    assert.deepEqual(s.messages.map((m) => m.from), ["owner", "claude", "owner", "claude"]);
+    assert.ok(!fs.readFileSync(file, "utf8").includes("@Claude two"));
+    fs.renameSync = swap;
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.ok(fs.readFileSync(file, "utf8").includes("@Claude two"));
+    assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((f) => f.endsWith(".tmp")), []);
+  } finally {
+    fs.renameSync = swap;
+    await t.stop();
+    fs.rmSync(t.home, { recursive: true, force: true });
+  }
+});
+
+test("an AI whose tool lost the conversation starts a new one and answers", async () => {
+  // (as if it was cleared: it knows only conversations it started since "forget" was written)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-lost-"));
+  const known = JSON.stringify(path.join(dir, "known"));
+  const t = await start(null, { agents: scripted("claude", `
+    if (resumed && fs.readFileSync(${known}, "utf8") !== session) { console.error("No conversation found with session ID: " + session); process.exit(1); }
+    fs.writeFileSync(${known}, session);
+    say((resumed ? "carried on: " : "new: ") + last);`) });
+  try {
+    await t.send("@Claude one");
+    await done(t, "general");
+    fs.writeFileSync(path.join(dir, "known"), "another");
+    await t.send("@Claude two");
+    await done(t, "general", 2);
+    await t.send("@Claude three");
+    let s = await done(t, "general", 3);
+    assert.deepEqual(s.messages.filter((m) => m.from === "claude").map((m) => m.text), ["new: [Owner] @Claude one", "new: [Owner] @Claude two", "carried on: [Owner] @Claude three"]);
+    assert.equal(s.messages.filter((m) => /wasn't there anymore, so it started a new one/.test(m.text)).length, 1);
+    fs.writeFileSync(path.join(dir, "known"), "another");
+    await t.post("/api/compact", { room: "general", id: "claude" });
+    s = await t.until((s) => /nothing to compact/.test(s.messages.at(-1).text));
+    await t.send("@Claude four");
+    s = await done(t, "general", 4);
+    assert.equal(s.messages.at(-1).text, "new: [Owner] @Claude four");
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Codex reconnecting on the way doesn't lose its answer", () => {
+  const lines = (...events) => events.map((e) => JSON.stringify(e)).join("\n");
+  const again = { type: "error", message: "Reconnecting... 1/5 (stream disconnected before completion)" };
+  const ok = codexAdapter.parse(lines({ type: "thread.started", thread_id: "t1" }, again, { type: "item.completed", item: { type: "agent_message", text: "here" } }, { type: "turn.completed", usage: { input_tokens: 5, output_tokens: 2 } }), "here", null);
+  assert.deepEqual([ok.text, ok.session, ok.usage.out], ["here", "t1", 2]);
+  assert.throws(() => codexAdapter.parse(lines({ type: "thread.started", thread_id: "t1" }, again), null, null), /Reconnecting/);
+  assert.throws(() => codexAdapter.parse(lines(again, { type: "turn.failed", error: { message: "stream lost" } }), null, null), /stream lost/);
+});
+
+test("an answer isn't held up by a program the AI's tool left running", async () => {
+  const t = await start(null, { agents: scripted("claude", `
+    say("the server is running");
+    const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 9000)"], { cwd: require("node:os").tmpdir(), detached: true, stdio: ["ignore", "inherit", "inherit"], windowsHide: true });
+    child.unref();`) });
+  try {
+    const began = Date.now();
+    await t.send("@Claude start it");
+    const s = await done(t, "general");
+    assert.equal(s.messages.at(-1).text, "the server is running");
+    assert.ok(Date.now() - began < 6000, `${Date.now() - began} ms`);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("merging never touches a merge the owner is in the middle of, and one that fails is taken back", async () => {
+  const { dir, repo, git } = madeRepo();
+  const t = await start(null, { agents: scripted("claude", `fs.writeFileSync("new.txt", "by Claude\\n"); say("done");`), pickFolder: async () => repo });
+  try {
+    const id = await codeRoom(t, repo);
+    await t.post("/api/send", { room: id, text: "@Claude build" });
+    await done(t, id);
+    const put = (f, text) => fs.writeFileSync(path.join(repo, f), text);
+    const commit = (m) => (git("add", "-A"), git("commit", "-qm", m));
+    git("switch", "-qc", "other");
+    put("a.txt", "theirs\n");
+    commit("theirs");
+    git("switch", "-q", "main");
+    put("a.txt", "mine\n");
+    commit("mine");
+    assert.throws(() => git("merge", "other"));
+    put("a.txt", "settled by hand\n");
+    const merge = () => t.post("/api/project/merge", { room: id, agent: "claude" });
+    let res = await merge();
+    assert.equal(res.status, 500);
+    assert.match(await res.text(), /in the middle of a merge/);
+    assert.equal(fs.readFileSync(path.join(repo, "a.txt"), "utf8"), "settled by hand\n");
+    assert.ok(git("rev-parse", "MERGE_HEAD"));
+    commit("settled");
+    // (a hook that refuses the merge's message)
+    const hook = path.join(repo, ".git", "hooks", "commit-msg");
+    fs.mkdirSync(path.dirname(hook), { recursive: true });
+    fs.writeFileSync(hook, "#!/bin/sh\necho start with fix: >&2\nexit 1\n", { mode: 0o755 });
+    res = await merge();
+    assert.equal(res.status, 500);
+    assert.equal(git("status", "--porcelain"), "");
+    assert.throws(() => git("rev-parse", "-q", "--verify", "MERGE_HEAD"));
+    fs.rmSync(hook);
+    assert.equal((await merge()).status, 200);
+    assert.ok(fs.existsSync(path.join(repo, "new.txt")));
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("what an AI had done when it was stopped, or its room deleted, is on its branch", async () => {
+  const { dir, repo, git } = madeRepo();
+  const t = await start(null, { agents: scripted("claude", `fs.writeFileSync(last.match(/make (\\S+)/)[1], "half\\n"); setTimeout(() => say("done"), 9000);`), pickFolder: async () => repo });
+  try {
+    // (the owner signs their commits, and can't right now: the AIs' commits aren't theirs to sign)
+    git("config", "commit.gpgsign", "true");
+    git("config", "gpg.program", "no-such-program");
+    const id = await codeRoom(t, repo);
+    const copy = path.join(t.home, "rooms", id, "code", "claude");
+    const until = async (check) => {
+      for (const end = Date.now() + 8000; !check(); await new Promise((r) => setTimeout(r, 50))) if (Date.now() > end) throw new Error("timed out");
+    };
+    await t.post("/api/send", { room: id, text: "@Claude make first.txt" });
+    await until(() => fs.existsSync(path.join(copy, "first.txt")));
+    await t.post("/api/agent-stop", { room: id, id: "claude" });
+    const s = await t.until((s) => s.messages.some((m) => /saved its work on crosstalk\/claude/.test(m.text)), 8000, id);
+    assert.ok(s.messages.some((m) => m.text === "You stopped Claude."));
+    assert.equal(git("show", "crosstalk/claude:first.txt").trim(), "half");
+    await t.post("/api/send", { room: id, text: "@Claude make second.txt" });
+    await until(() => fs.existsSync(path.join(copy, "second.txt")));
+    assert.equal((await t.post("/api/rooms/delete", { room: id })).status, 200);
+    assert.equal(git("show", "crosstalk/claude:second.txt").trim(), "half");
+    assert.equal(fs.existsSync(copy), false);
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("an AI can write code again after the project was cloned again, or its branch deleted", async () => {
+  const { dir, repo, git, first } = madeRepo();
+  const t = await start(null, { agents: scripted("claude", `fs.writeFileSync(last.match(/make (\\S+)/)[1], "x\\n"); say("done");`), pickFolder: async () => repo });
+  try {
+    const id = await codeRoom(t, repo);
+    const ask = async (text, n) => {
+      await t.post("/api/send", { room: id, text: `@Claude ${text}` });
+      return done(t, id, n);
+    };
+    await ask("make one.txt", 1);
+    fs.rmSync(path.join(repo, ".git"), { recursive: true, force: true });
+    first();
+    let s = await ask("make two.txt", 2);
+    assert.ok(s.messages.some((m) => /git history was made new/.test(m.text)));
+    assert.equal(git("show", "crosstalk/claude:two.txt").trim(), "x");
+    assert.ok(fs.existsSync(path.join(t.home, "rooms", id, "code", "claude-before", "one.txt")));
+    git("worktree", "remove", "--force", path.join(t.home, "rooms", id, "code", "claude"));
+    git("branch", "-D", "crosstalk/claude");
+    s = await ask("make three.txt", 3);
+    assert.ok(s.messages.some((m) => /isn't in the project anymore, so it starts on a new one/.test(m.text)));
+    assert.equal(git("show", "crosstalk/claude:three.txt").trim(), "x");
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("two rooms on one project can ask for their AIs' copies at the same moment", async () => {
+  const { dir, repo, git } = madeRepo();
+  const { ensureWorktree } = await import("../src/coding.mjs");
+  try {
+    const got = await Promise.all(["aaaaaaaa", "bbbbbbbb", "cccccccc"].flatMap((room) => ["claude", "codex"].map((ai) => ensureWorktree(repo, path.join(dir, room, ai), ai, room))));
+    assert.equal(new Set(got.map((g) => g.branch)).size, 6);
+    assert.equal(git("worktree", "list").trim().split("\n").length, 7);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("with only adding allowed, a file the owner changed since the AI added it isn't written over", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-mine-"));
+  const t = await start({ gemini: "save" }, { pickFolder: async () => dir });
+  try {
+    await t.post("/api/pick-folder", {});
+    const { id } = await (await t.post("/api/rooms/create", { name: "Add", folder: dir, access: "write", team: false })).json();
+    const read = (f) => fs.readFileSync(path.join(dir, f), "utf8");
+    const ask = async (n) => {
+      await t.post("/api/send", { room: id, text: "@Gemini go" });
+      await done(t, id, n, "gemini");
+    };
+    await ask(1);
+    await ask(2); // (its own file, as it left it: replaced)
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => /mine/.test(f)), ["mine.txt"]);
+    fs.writeFileSync(path.join(dir, "mine.txt"), "the owner's own words");
+    await ask(3);
+    assert.deepEqual([read("mine.txt"), read("mine (2).txt")], ["the owner's own words", "Gemini"]);
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a file an AI replaces keeps its line endings and its last line break", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-lines-"));
+  try {
+    const save = async (was, content, name = "a.txt") => {
+      fs.writeFileSync(path.join(dir, name), was);
+      await saveInFolder([{ name, content }], dir);
+      return fs.readFileSync(path.join(dir, name), "utf8");
+    };
+    assert.equal(await save("one\r\ntwo\r\n", "one\n2"), "one\r\n2\r\n");
+    assert.equal(await save("one\ntwo\n", "one\n2"), "one\n2\n");
+    assert.equal(await save("one\ntwo", "one\n2"), "one\n2");
+    assert.equal(await save("one\r\ntwo\n", "one\n2"), "one\n2\n"); // (mixed: plain ones)
+    assert.equal(await save("", "one\n2"), "one\n2");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a package's name isn't an @mention, but names joined with a slash are", () => {
+  const ids = (t) => findMentions(t, AGENTS);
+  assert.deepEqual(ids("add @google/genai and @cursor/sdk"), []);
+  assert.deepEqual(ids("npm i @google/gemini-cli, @all/x"), []);
+  assert.deepEqual(ids("@Claude/Codex, look at @google/genai"), ["claude"]);
+  assert.deepEqual(ids("@Claude/@Codex"), ["claude", "codex"]);
+  assert.deepEqual(ids("@Gemini/ @Grok."), ["gemini", "grok"]);
+});
+
+test("a question can't be used up by your own words while paused, or while the AI that asked is muted", async () => {
+  const t = await start({ claude: "ask" });
+  try {
+    await t.send("@Claude which one?");
+    const q = (await t.until((s) => s.messages.at(-1)?.ask && !Object.keys(s.activity).length)).messages.at(-1);
+    const own = () => t.post("/api/send", { room: "general", text: "@Claude MariaDB", replyTo: { id: q.id, answers: true } });
+    const open = async () => (await t.state()).messages.find((m) => m.id === q.id).ask.answer === undefined;
+    await t.post("/api/pause", { paused: true });
+    assert.equal((await own()).status, 400);
+    await t.post("/api/pause", { paused: false });
+    await t.post("/api/room-agent", { room: "general", id: "claude", muted: true });
+    assert.equal((await own()).status, 400);
+    const click = await t.post("/api/answer", { room: "general", id: q.id, option: 0 });
+    assert.deepEqual([click.status, /muted/.test(await click.text()), await open()], [400, true, true]);
+    await t.post("/api/room-agent", { room: "general", id: "claude", muted: false });
+    assert.equal((await own()).status, 200);
+    assert.equal(await open(), false);
+    await done(t, "general", 2);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a full memory never drops the owner's notes for an AI's new one", async () => {
+  const t = await start({ claude: "memory" });
+  try {
+    for (let i = 1; i <= 100; i++) await t.post("/api/memory", { room: "general", action: "add", text: `note ${i}` });
+    await t.send("@Claude remember the sky is blue");
+    const s = await t.until((s) => /it's full \(100 notes\)/.test(s.messages.at(-1)?.text));
+    const notes = s.rooms[0].memory.map((n) => n.text);
+    assert.deepEqual([notes.length, notes[0], notes.at(-1)], [100, "note 1", "note 100"]);
+  } finally {
+    await t.stop();
+  }
+});
+
+const upload = (t, name, body) => fetch(`http://127.0.0.1:${t.port}/api/upload`, { method: "POST", headers: { "X-Crosstalk-Secret": t.secret, "X-File-Name": encodeURIComponent(name) }, body }).then((r) => r.json());
+const fileAt = (t, a, options) => fetch(`http://127.0.0.1:${t.port}/files/${a.id}/${encodeURIComponent(a.name)}`, options);
+
+test("a file from the chat that can't be read gets an answer, and CrossTalk goes on", async () => {
+  const t = await start("echo");
+  try {
+    const a = await upload(t, "song.wav", "0123456789");
+    assert.equal(await (await fileAt(t, a, { headers: { Range: "bytes=2-4" } })).text(), "234");
+    assert.equal(await (await fileAt(t, a, { headers: { Range: "bytes=-3" } })).text(), "789");
+    assert.equal((await fileAt(t, a, { headers: { Range: "bytes=50-" } })).status, 416);
+    const empty = await upload(t, "empty.txt", "");
+    const none = await fileAt(t, empty);
+    assert.deepEqual([none.status, await none.text()], [200, ""]);
+    const at = path.join(t.home, "files", a.id, a.name);
+    if (process.platform === "win32") {
+      // (another program keeps the file to itself, as Windows lets it)
+      const holder = spawn("powershell.exe", ["-NoProfile", "-Command", "$f = [IO.File]::Open($env:HOLD, 'Open', 'Read', 'None'); 'held'; Start-Sleep 30"], { env: { ...process.env, HOLD: at }, windowsHide: true });
+      try {
+        await new Promise((ok) => holder.stdout.once("data", ok));
+        const held = await fileAt(t, a);
+        assert.deepEqual([held.status, /Another program is using/.test(await held.text())], [500, true]);
+      } finally {
+        await new Promise((ok) => (holder.once("exit", ok), holder.kill()));
+      }
+      assert.equal(await (await fileAt(t, a)).text(), "0123456789");
+    }
+    fs.rmSync(at);
+    assert.equal((await fileAt(t, a)).status, 404);
+    fs.mkdirSync(at);
+    assert.equal((await fileAt(t, a)).status, 404);
+    assert.ok(await t.state(), "still running");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a file keeps its name in any language, and one with a very long name opens too", async () => {
+  const t = await start("echo");
+  try {
+    for (const [given, kept] of [
+      ["Résumé.pdf", "Résumé.pdf"],
+      ["Отчёт за год.txt", "Отчёт за год.txt"],
+      ["../../a:b?.txt", "_.._a_b_.txt"],
+      [`${"a".repeat(101)} ${"b".repeat(115)}.txt`, `${"b".repeat(115)}.txt`],
+      ["𠀀".repeat(130) + ".txt", "𠀀".repeat(116) + ".txt"],
+    ]) {
+      const a = await upload(t, given, "hello");
+      assert.equal(a.name, kept);
+      const res = await fileAt(t, a);
+      assert.equal(res.status, 200, given);
+      assert.equal(await res.text(), "hello");
+      assert.ok(res.headers.get("content-disposition").endsWith(`filename*=UTF-8''${encodeURIComponent(kept)}`));
+    }
+    // (the words read from a Word file get a longer name than the file's own)
+    const doc = await upload(t, `${"x".repeat(150)}.docx`, (await makeFile("a.docx", "Hello")).data);
+    assert.equal(await (await fileAt(t, { id: doc.id, name: doc.source })).text(), "Hello");
+    for (const name of ["..", ".", "..\\..\\settings.json", "../../settings.json"]) assert.equal((await fileAt(t, { id: doc.id, name })).status, 404, name);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("long pastes, long chats and a full five minutes of dictation get a proper answer", async () => {
+  const heard = [];
+  const voice = { load: async () => {}, state: () => ({ status: "ready" }), transcribe: async (x) => (heard.push(x.length), "words") };
+  const t = await start("echo", { voice });
+  try {
+    for (const n of [9_000, 40_000]) {
+      const res = await t.post("/api/send", { text: "a".repeat(n) });
+      assert.deepEqual([res.status, /under 8,000 characters/.test(await res.text())], [400, true]);
+    }
+    const huge = await t.post("/api/send", { text: "a".repeat(400_000) });
+    assert.deepEqual([huge.status, await huge.text()], [400, "That's too long."]);
+    const names = Array.from({ length: 300 }, (_, i) => `${"folder/".repeat(25)}${i}.js`);
+    assert.equal((await t.post("/api/find-files", { room: "general", names })).status, 200);
+    const say = (seconds) => fetch(`http://127.0.0.1:${t.port}/api/transcribe`, { method: "POST", headers: { "X-Crosstalk-Secret": t.secret }, body: new Float32Array(16_000 * seconds) });
+    assert.equal((await say(301)).status, 200);
+    assert.deepEqual(heard, [16_000 * 301]);
+    assert.equal((await say(320).catch(() => ({ status: 413 }))).status, 413);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("reading aloud: a long list is read to its end, in short pieces", () => {
+  const list = `Here is the plan:\n${Array.from({ length: 40 }, (_, i) => `- Step ${i + 1}: check the settings page and write down what is missing`).join("\n")}`;
+  for (const text of [list, "word ".repeat(600), "one, two, three, ".repeat(100), "x".repeat(900)]) {
+    const said = pieces(sayable(text));
+    assert.ok(said.every((p) => p.length <= 440), String(said.map((p) => p.length)));
+    assert.equal(said.join("").replace(/\s+/g, ""), sayable(text).replace(/\s+/g, ""), "nothing left out");
+  }
+  assert.equal(sayable("# Plan\n\nWe start\n- Dig\n- Plant!\n\nDone"), "Plan. We start. - Dig. - Plant! Done");
+});
+
+test("spreadsheets keep everyday formulas, and still none that reach outside", async () => {
+  const kept = async (f) => (await officeSheet(f)).includes("<f>");
+  async function officeSheet(f) {
+    const { data } = await makeFile("a.xlsx", `A,B\n1,"${f.replaceAll('"', '""')}"`);
+    const { unzip } = await import("../src/zip.mjs");
+    return unzip(data).get("xl/worksheets/sheet1.xml")().toString("utf8");
+  }
+  for (const f of ["=TODAY()-B2", '=DATEDIF(B2,TODAY(),"Y")', "=YEAR(TODAY())-B2", "=PI()*B2^2", "=ROUND(RAND()*100,0)", "=NOW()", "=SUM(A2:A9)"]) assert.ok(await kept(f), f);
+  for (const f of ["=RTD()", "=WEBSERVICE()", '=HYPERLINK("http://x")', "=1+", "=TODAY()(1)", "=TODAY() 5", "=(,1)"]) assert.ok(!(await kept(f)), f);
+});
+
+test("Office files: text boxes, Japanese, odd dates and other programs' files are read right", () => {
+  const word = (body) => officeText(zip({ "word/document.xml": `<w:document><w:body>${body}</w:body></w:document>` }), ".docx").text;
+  const p = (words, more = "") => `<w:p><w:r><w:t>${words}</w:t></w:r>${more}</w:p>`;
+  const box = `<mc:AlternateContent><mc:Choice><w:txbxContent>${p("in the box")}</w:txbxContent></mc:Choice><mc:Fallback><w:txbxContent>${p("in the box")}</w:txbxContent></mc:Fallback></mc:AlternateContent>`;
+  assert.equal(word(p("The price is 500.", box) + p("next")), "The price is 500.\n\nin the box\n\nnext");
+  assert.equal(word(`<w:tbl><w:tr><w:tc>${p("A", box)}</w:tc><w:tc>${p("B")}</w:tc></w:tr></w:tbl>`), "| A<br>in the box | B |\n| --- | --- |");
+  const book = (cells, shared = "", x = "") => {
+    const tag = (s) => s.replace(/<(\/?)(?=\w)/g, `<$1${x}`);
+    return officeText(zip({
+      "xl/workbook.xml": tag('<workbook><sheets><sheet name="S" sheetId="1" r:id="r1"/></sheets></workbook>'),
+      "xl/_rels/workbook.xml.rels": '<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>',
+      "xl/styles.xml": tag('<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>'),
+      "xl/sharedStrings.xml": tag(`<sst>${shared}</sst>`),
+      "xl/worksheets/sheet1.xml": tag(`<worksheet><sheetData><row r="1">${cells}</row></sheetData></worksheet>`),
+    }), ".xlsx").text;
+  };
+  const day = (n) => `<c r="A1" s="1"><v>${n}</v></c>`;
+  assert.equal(book(day(45000)), "# Sheet: S\n2023-03-15");
+  assert.equal(book(day(123456789)), "# Sheet: S\n123456789");
+  assert.equal(book(day(-5)), "# Sheet: S\n-5");
+  assert.equal(book(day(45000), "", "x:"), "# Sheet: S\n2023-03-15");
+  assert.equal(book('<c r="A1" t="s"><v>0</v></c>', "<si><r><t>東京</t></r><rPh><t>トウキョウ</t></rPh></si>"), "# Sheet: S\n東京");
+});
+
+test("a small file that unpacks to something enormous, and very long tables, don't hold CrossTalk up", async () => {
+  const slide = Buffer.alloc(30 * 1024 * 1024, "<a:t>x</a:t>");
+  const from = performance.now();
+  assert.throws(() => officeText(zip(Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`ppt/slides/slide${i + 1}.xml`, slide]))), ".pptx"));
+  assert.ok(performance.now() - from < 8000, `${Math.round(performance.now() - from)} ms`);
+  assert.ok((await makeFile("a.xlsx", "a,b\n".repeat(200_000))).data.length > 1000);
+  for (const line of [`# a${" ".repeat(40_000)}b`, `a|b\n|-${" ".repeat(40_000)}x`]) {
+    const start = performance.now();
+    parseMarkdown(line, { chat: true });
+    assert.ok(performance.now() - start < 300, line.slice(0, 5));
+  }
+  assert.deepEqual(["# One ##", "# C#", "# Two  ", "## ##"].map((l) => plainText(parseMarkdown(l)[0].runs)), ["One", "C#", "Two", ""]);
 });

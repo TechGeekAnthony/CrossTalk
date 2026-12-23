@@ -13,6 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { runTool } from "./agents.mjs";
+import { readJson, writeJson } from "./store.mjs";
 
 const SAFE = /^[\w.:-]{1,80}$/; // (a model or effort goes on the tool's command line: only plain names)
 const EFFORT_END = /-(none|low|medium|high|xhigh|max)$/;
@@ -106,19 +107,8 @@ export const forgetModels = (id) => cache.delete(id);
 // ---------- the owner's choices ----------
 
 const file = (home) => path.join(home, "agents.json");
-export function loadChoices(home) {
-  try {
-    return JSON.parse(fs.readFileSync(file(home), "utf8"));
-  } catch {
-    return {};
-  }
-}
-export function saveChoices(home, choices) {
-  fs.mkdirSync(home, { recursive: true });
-  const tmp = `${file(home)}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(choices, null, 2));
-  fs.renameSync(tmp, file(home));
-}
+export const loadChoices = (home, damaged) => readJson(file(home), { damaged }) ?? {};
+export const saveChoices = (home, choices) => writeJson(file(home), choices, 2);
 
 // Is this choice one the AI offers? ({ model, effort }, either may be null for "the default")
 export function validChoice(models, { model = null, effort = null, context = null } = {}) {

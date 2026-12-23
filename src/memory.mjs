@@ -9,9 +9,9 @@
 //
 // (one note per line). The AIs get the notes as background, like the owner's instructions, and again when they change.
 
-import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
+import { readJson, writeJson } from "./store.mjs";
 
 export const MAX_NOTE = 500; // characters in one note
 export const MAX_NOTES = 100; // notes in one place (every room, or one room)
@@ -32,35 +32,25 @@ export function cleanNotes(list) {
 
 export const note = (text, by) => ({ id: randomBytes(6).toString("hex"), text: tidy(text), at: Date.now(), by });
 
-// Adds notes to a list (skipping ones it already has), keeping the newest MAX_NOTES. Returns the ones added.
+// Adds notes to a list (skipping ones it already has) until it's full: a note that's there is never pushed out by a new
+// one. Returns the ones added.
 export function addNotes(list, texts, by) {
   const have = new Set(list.map((n) => n.text.toLowerCase()));
   const added = [];
   for (const t of texts) {
     const n = note(t, by);
     if (!n.text || have.has(n.text.toLowerCase())) continue;
+    if (list.length >= MAX_NOTES) break;
     have.add(n.text.toLowerCase());
     list.push(n);
     added.push(n);
   }
-  if (list.length > MAX_NOTES) list.splice(0, list.length - MAX_NOTES);
   return added;
 }
 
 const file = (home) => path.join(home, "memory.json");
-export function loadMemory(home) {
-  try {
-    return cleanNotes(JSON.parse(fs.readFileSync(file(home), "utf8")).notes);
-  } catch {
-    return [];
-  }
-}
-export function saveMemory(home, notes) {
-  fs.mkdirSync(home, { recursive: true });
-  const tmp = `${file(home)}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ notes }, null, 1));
-  fs.renameSync(tmp, file(home));
-}
+export const loadMemory = (home, damaged) => cleanNotes(readJson(file(home), { damaged })?.notes);
+export const saveMemory = (home, notes) => writeJson(file(home), { notes });
 
 // An AI's answer without its memory blocks, and the notes that were in them.
 export function extractMemory(text) {

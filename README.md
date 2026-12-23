@@ -132,7 +132,7 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   Click × to put the question away.
 - **Files from the AIs, shown in the chat:** pictures (drawn as SVG), 3D models to turn around (`.obj`, `.stl`, `.ply`,
   `.dae`, `.gltf`), real PDF, Word, PowerPoint and Excel files (CrossTalk makes them on your PC from what the AI writes),
-  web pages that run closed off from the internet and your files, tables, Markdown, code and text. Each shows a small
+  web pages that run closed off from your files (and, in the desktop app, from the internet), tables, Markdown, code and text. Each shows a small
   preview: click it to open the whole file, or download it. Up to 2 MB each from an AI. The same goes for what you
   attach, plus sound and video; the words in your Word, Excel and PowerPoint files are passed on so every AI can read them.
 - **What the AIs can do in a folder:** pick it when you make a room, or later in **Project settings**: **Read only** (the usual),

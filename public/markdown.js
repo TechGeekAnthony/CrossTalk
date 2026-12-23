@@ -90,6 +90,7 @@ function ownLines(lines) {
 }
 const ITEM = /^(\s*)(?:([-*+•])|(\d{1,9})[.)])\s+(.*)$/;
 const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+const tableRule = (line) => /^[\s|:-]+$/.test(line ?? "") && TABLE_RULE.test(line);
 const RULE = /^ {0,3}([-*_])\s*(?:\1\s*){2,}$/;
 
 // Markdown → blocks: heading { level, runs }, text { runs }, quote { runs }, list { items: [{ level, number, runs }] },
@@ -118,9 +119,14 @@ export function parseMarkdown(src, { chat = false } = {}) {
       blocks.push({ type: "code", lang, text: body.join("\n") });
       continue;
     }
-    const head = /^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(line);
+    const head = /^ {0,3}(#{1,6})\s+(.*)$/.exec(line);
     if (head) {
-      blocks.push({ type: "heading", level: head[1].length, runs: inline(head[2]) });
+      // (the # signs some people also put at the end aren't part of it)
+      const words = head[2].trimEnd();
+      let end = words.length;
+      while (words[end - 1] === "#") end--;
+      const closed = end < words.length && (!end || /\s/.test(words[end - 1]));
+      blocks.push({ type: "heading", level: head[1].length, runs: inline(closed ? words.slice(0, end).trimEnd() : words) });
       i++;
       continue;
     }
@@ -129,7 +135,7 @@ export function parseMarkdown(src, { chat = false } = {}) {
       i++;
       continue;
     }
-    if (line.includes("|") && i + 1 < lines.length && TABLE_RULE.test(lines[i + 1]) && lines[i + 1].includes("-")) {
+    if (line.includes("|") && i + 1 < lines.length && tableRule(lines[i + 1]) && lines[i + 1].includes("-")) {
       const first = cells(line);
       const align = cells(lines[i + 1]).map((c) => (/^:-*:$/.test(c) ? "center" : /:$/.test(c) ? "right" : "left"));
       if (first.length === align.length) {
@@ -170,7 +176,7 @@ export function parseMarkdown(src, { chat = false } = {}) {
       continue;
     }
     const body = [];
-    while (i < lines.length && lines[i].trim() && !(body.length && (FENCE.test(lines[i]) || /^ {0,3}#{1,6}\s/.test(lines[i]) || RULE.test(lines[i]) || /^ {0,3}>/.test(lines[i]) || ITEM.test(lines[i]) || (lines[i].includes("|") && TABLE_RULE.test(lines[i + 1] ?? "") && lines[i + 1].includes("-"))))) body.push(lines[i++].trimEnd());
+    while (i < lines.length && lines[i].trim() && !(body.length && (FENCE.test(lines[i]) || /^ {0,3}#{1,6}\s/.test(lines[i]) || RULE.test(lines[i]) || /^ {0,3}>/.test(lines[i]) || ITEM.test(lines[i]) || (lines[i].includes("|") && tableRule(lines[i + 1] ?? "") && lines[i + 1].includes("-"))))) body.push(lines[i++].trimEnd());
     // (a chat keeps the spaces in front: people paste code as it is)
     blocks.push({ type: "text", runs: inline((chat ? body : body.map((l) => l.trimStart())).join("\n")) });
   }
@@ -240,4 +246,32 @@ export function parseSheets(src, name = "Sheet1") {
   }
   done();
   return sheets.length ? sheets : [{ name, rows: [] }];
+}
+
+// ---------- reading aloud ----------
+
+// (what's worth hearing: code and links are named, not read out)
+export const sayable = (s) =>
+  s
+    .replace(/```[\s\S]*?(```|$)/g, " (code) ")
+    .replace(/`([^`\n]+)`/g, "$1")
+    .replace(/https?:\/\/\S+/g, " (a link) ")
+    .replace(/^(?=.*-)[ \t|:-]+$/gm, " ") // (a line, and the one under a table's headings)
+    // (a heading, a point in a list, or words before an empty line: a stop at the end, even without a full stop)
+    .replace(/^([ \t]*(?:#{1,6}|[-*+•]|\d{1,9}[.)])[ \t].*[^\s.!?:;,…])[ \t]*$|([^\s.!?:;,…|])[ \t]*(?=\n[ \t]*(?:\n|[-*+•][ \t]|\d{1,9}[.)][ \t]|#))/gm, "$1$2.")
+    .replace(/^[ \t]*\|[ \t]*(.*?)[ \t]*\|[ \t]*$/gm, "$1.") // (a table's row, said like a sentence)
+    .replace(/(?:[ \t]*\|)+[ \t]*/g, ", ")
+    .replace(/[*_#>]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+// (long answers in pieces of a sentence or so: some voices stop partway through a very long one)
+export function pieces(s) {
+  const out = [];
+  // (a sentence longer than that: at a comma, or else between two words)
+  const parts = (s.match(/[^.!?¡¿]+[.!?]*\s*/g) ?? [s]).flatMap((one) => one.match(/.{1,200}[,;:]\s+(?=.{20})|.{1,219}(?:\s+|$)|\S{220}/gs) ?? [one]);
+  for (const sentence of parts) {
+    if (out.length && (out.at(-1) + sentence).length < 220) out[out.length - 1] += sentence;
+    else out.push(sentence);
+  }
+  return out.filter((x) => x.trim());
 }

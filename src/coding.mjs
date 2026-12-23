@@ -12,8 +12,18 @@ import { git } from "./git.mjs";
 
 const EMPTY = { add: 0, del: 0, files: [] };
 
-// The AI's copy, made the first time it's needed (or found again). Returns { dir, branch, base }.
-export async function ensureWorktree(root, dir, agentId, roomId, savedBranch) {
+// The AI's copy, made the first time it's needed (or found again). Returns { dir, branch, note }: note is what the owner
+// should know, when its work there couldn't be carried on. (One at a time in each project: two rooms can ask at once.)
+const making = new Map(); // project → the copy being made there
+export function ensureWorktree(root, ...rest) {
+  const at = path.resolve(root).toLowerCase();
+  const job = (making.get(at) ?? Promise.resolve()).then(() => worktreeFor(root, ...rest));
+  const settled = job.catch(() => {});
+  making.set(at, settled);
+  settled.then(() => making.get(at) === settled && making.delete(at));
+  return job;
+}
+async function worktreeFor(root, dir, agentId, roomId, savedBranch) {
   const base = `crosstalk/${agentId}`;
   const own = `${base}-${roomId.slice(0, 6)}`;
   if (savedBranch && savedBranch !== base && savedBranch !== own) throw new Error("the saved branch doesn't match this room.");
@@ -25,6 +35,14 @@ export async function ensureWorktree(root, dir, agentId, roomId, savedBranch) {
     // (another git command can be using the settings right now: the next answer tries again)
     if ((await roomOf(b)) !== roomId) await git(root, ["config", "--local", setting(b), roomId]).catch(() => {});
   };
+  // (the project was cloned again, or its .git was made new: this copy belongs to one that's gone. Its files are kept.)
+  let note = null;
+  if (fs.existsSync(path.join(dir, ".git")) && (await git(dir, ["rev-parse", "--git-dir"]).then(() => false, (err) => /not a git repository/i.test(err.message)))) {
+    let kept = `${dir}-before`;
+    for (let n = 2; fs.existsSync(kept); n++) kept = `${dir}-before-${n}`;
+    fs.renameSync(dir, kept);
+    note = `the project's git history was made new, so it starts on a new branch. The files from its old copy are in ${kept}.`;
+  }
   if (fs.existsSync(path.join(dir, ".git"))) {
     const branch = (await git(dir, ["symbolic-ref", "--short", "-q", "HEAD"], { ok: [0, 1] })).trim();
     if (branch && savedBranch && branch !== savedBranch) throw new Error(`its copy isn't on its saved branch (${savedBranch}).`);
@@ -41,26 +59,27 @@ export async function ensureWorktree(root, dir, agentId, roomId, savedBranch) {
   // An existing branch can belong to another room, even when nobody has it
   // checked out. The one with this room's id in its name can't.
   const exists = async (b) => Boolean((await git(root, ["rev-parse", "--verify", "-q", `refs/heads/${b}`], { ok: [0, 1] })).trim());
-  if (savedBranch && !(await exists(savedBranch))) throw new Error(`the saved branch ${savedBranch} is missing from this project.`);
+  const missing = savedBranch && !(await exists(savedBranch));
+  if (missing) note ??= `its branch ${savedBranch} isn't in the project anymore, so it starts on a new one.`;
   const [hasBase, hasOwn] = [await exists(base), await exists(own)];
-  const found = savedBranch || (hasOwn ? own : hasBase && (await roomOf(base)) === roomId ? base : null);
+  const found = (!missing && savedBranch) || (hasOwn ? own : hasBase && (await roomOf(base)) === roomId ? base : null);
   const branch = found ?? (hasBase ? own : base);
   await git(root, ["worktree", "add", ...(found ? [dir, branch] : ["-b", branch, dir, "HEAD"])], { timeout: 120_000 });
   await claim(branch);
-  return { dir, branch };
+  return { dir, branch, note };
 }
 
 // Saves everything the AI changed in its copy as one commit on its branch. Returns the commit's short id, or null if
 // nothing changed. (The commit carries the AI's name, with the owner's git email, so it shows as the owner's work on
-// GitHub.)
+// GitHub, but never the owner's signature: they didn't write it.)
 export async function saveWork(dir, agentName, summary) {
   if (!fs.existsSync(dir)) return null;
   const changed = (await git(dir, ["status", "--porcelain", "-uall"])).trim();
   if (!changed) return null;
-  await git(dir, ["add", "-A"]);
+  await git(dir, ["add", "-A"], { timeout: 120_000 }); // (big files take a while)
   const email = (await git(dir, ["config", "user.email"], { ok: [0, 1] })).trim() || "crosstalk@localhost";
   const line = String(summary ?? "").replace(/```[\s\S]*?```/g, " ").replace(/\s+/g, " ").trim().slice(0, 72) || "work in CrossTalk";
-  await git(dir, ["-c", `user.name=${agentName} (CrossTalk)`, "-c", `user.email=${email}`, "commit", "-q", "--no-verify", "-m", `${agentName}: ${line}`]);
+  await git(dir, ["-c", `user.name=${agentName} (CrossTalk)`, "-c", `user.email=${email}`, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", `${agentName}: ${line}`], { timeout: 120_000 });
   return (await git(dir, ["rev-parse", "--short", "HEAD"])).trim();
 }
 
@@ -86,15 +105,27 @@ export const branchDiff = async (root, base, branch, file) => {
   return text.replace(/^diff --git .*\n(?:(?:index|new file mode|deleted file mode|old mode|new mode) .*\n)*/m, "");
 };
 
+// Is a merge (or a rebase, cherry-pick or revert) half done in this folder?
+async function halfDone(dir) {
+  for (const ref of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]) if ((await git(dir, ["rev-parse", "-q", "--verify", ref], { ok: [0, 1] })).trim()) return true;
+  for (const d of ["rebase-merge", "rebase-apply"]) if (fs.existsSync(path.resolve(dir, (await git(dir, ["rev-parse", "--git-path", d])).trim()))) return true;
+  return Boolean((await git(dir, ["ls-files", "-u"])).trim());
+}
+// A merge CrossTalk started and couldn't finish, for any reason: taken back. Says whether it was a conflict.
+async function takeBack(dir, err) {
+  const conflict = /conflict/i.test(err.message) || Boolean((await git(dir, ["ls-files", "-u"], { ok: [0, 1] })).trim());
+  if (await halfDone(dir)) await git(dir, ["merge", "--abort"], { ok: [0, 1, 128] });
+  return conflict;
+}
+
 // Merges an AI's branch into the owner's branch (in the owner's own folder). A conflict is undone at once, leaving
 // everything as it was, and reported: the owner settles it (or asks an AI to update its branch first).
 export async function mergeBranch(root, branch, agentName) {
+  if (await halfDone(root)) throw new Error(`You're in the middle of a merge or rebase in this folder. Finish it first (or undo it), then merge ${agentName}'s work.`);
   try {
     await git(root, ["merge", "--no-ff", "--no-edit", "-m", `Merge ${agentName}'s work (${branch})`, branch], { timeout: 120_000 });
   } catch (err) {
-    const conflict = /conflict/i.test(err.message) || (await git(root, ["ls-files", "-u"], { ok: [0, 1] })).trim();
-    if (conflict) {
-      await git(root, ["merge", "--abort"], { ok: [0, 1, 128] });
+    if (await takeBack(root, err)) {
       throw new Error(`${agentName}'s work and yours changed the same lines, so CrossTalk didn't merge anything (everything is as it was). Click "Update from" first so ${agentName} gets your newest work, ask it to sort out the overlap, then merge again.`);
     }
     throw err;
@@ -103,12 +134,12 @@ export async function mergeBranch(root, branch, agentName) {
 
 // Brings the owner's branch's newest work into an AI's copy. A conflict is undone and reported the same way.
 export async function updateBranch(dir, base, agentName) {
+  if (await halfDone(dir)) throw new Error(`${agentName}'s copy is in the middle of a merge or rebase. Finish it there first (or undo it).`);
   await saveWork(dir, agentName, "work before an update");
   try {
-    await git(dir, ["-c", "user.name=CrossTalk", "-c", "user.email=crosstalk@localhost", "merge", "--no-edit", "-m", `Bring in ${base}`, base], { timeout: 120_000 });
+    await git(dir, ["-c", "user.name=CrossTalk", "-c", "user.email=crosstalk@localhost", "-c", "commit.gpgsign=false", "merge", "--no-verify", "--no-edit", "-m", `Bring in ${base}`, base], { timeout: 120_000 });
   } catch (err) {
-    if (/conflict/i.test(err.message) || (await git(dir, ["ls-files", "-u"], { ok: [0, 1] })).trim()) {
-      await git(dir, ["merge", "--abort"], { ok: [0, 1, 128] });
+    if (await takeBack(dir, err)) {
       throw new Error(`Your newest work and ${agentName}'s changed the same lines, so nothing was brought in. Ask ${agentName} to look at what you changed and redo its part on top of it, or merge it as it is and settle the overlap in your editor.`);
     }
     throw err;

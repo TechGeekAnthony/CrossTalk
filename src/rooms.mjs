@@ -6,26 +6,31 @@ import fs from "node:fs";
 import path from "node:path";
 import { cleanAccessFor } from "./access.mjs";
 import { cleanNotes } from "./memory.mjs";
-
-const readJson = (file, fallback) => {
-  try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return fallback;
-  }
-};
-
-// (written to a temporary file first, then swapped in, so a crash mid-write can't leave half a chat behind)
-function writeJson(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 1));
-  fs.renameSync(tmp, file);
-}
+import { readJson, writeJson } from "./store.mjs";
 
 const META = ["id", "name", "folder", "createdAt", "claudeFrom"];
+const okId = (id) => typeof id === "string" && /^[\w-]+$/.test(id);
+const metaOf = (r) => Object.fromEntries(META.map((k) => [k, r[k] ?? null]));
 
-export function loadRooms(home) {
+// With no list of rooms (or a damaged one), the rooms are found again by their chats. Each chat says which room it is;
+// one from before they did gets a name of its own.
+function findRooms(dir) {
+  const found = [];
+  for (const id of fs.readdirSync(dir)) {
+    const file = path.join(dir, id, "chat.json");
+    if (!okId(id) || !fs.existsSync(file)) continue;
+    let about = null;
+    try {
+      about = JSON.parse(fs.readFileSync(file, "utf8")).about;
+    } catch {}
+    const name = typeof about?.name === "string" && about.name ? about.name : id === "general" ? "General" : `Found room ${found.length + 1}`;
+    found.push({ ...metaOf(about ?? {}), id, name, createdAt: Number(about?.createdAt) || fs.statSync(file).birthtimeMs });
+  }
+  return found.sort((a, b) => (b.id === "general") - (a.id === "general") || a.createdAt - b.createdAt);
+}
+
+// (`damaged` gets the files that couldn't be read and were put aside: see store.mjs)
+export function loadRooms(home, damaged = []) {
   const dir = path.join(home, "rooms");
   fs.mkdirSync(dir, { recursive: true });
   const before = path.join(home, "chat.json"); // (the chat from before rooms)
@@ -34,12 +39,12 @@ export function loadRooms(home) {
     fs.mkdirSync(path.dirname(general), { recursive: true });
     fs.renameSync(before, general);
   }
-  const list = readJson(path.join(home, "rooms.json"), []).filter((r) => r && typeof r.id === "string" && /^[\w-]+$/.test(r.id));
+  const list = (readJson(path.join(home, "rooms.json"), { fits: Array.isArray, damaged }) ?? findRooms(dir)).filter((r) => okId(r?.id));
   if (!list.some((r) => r.id === "general")) list.unshift({ id: "general", name: "General", folder: null, createdAt: Date.now() });
   return list.map((meta) => {
-    const data = readJson(path.join(dir, meta.id, "chat.json"), {});
+    const data = readJson(path.join(dir, meta.id, "chat.json"), { damaged }) ?? {};
     return {
-      ...Object.fromEntries(META.map((k) => [k, meta[k] ?? null])),
+      ...metaOf(meta),
       messages: Array.isArray(data.messages) ? data.messages : [],
       sessions: data.sessions && typeof data.sessions === "object" ? data.sessions : {}, // agent id → { session, seen, fork }
       shared: Array.isArray(data.shared) ? data.shared.filter((p) => typeof p === "string") : [],
@@ -60,6 +65,8 @@ export function loadRooms(home) {
       access: ["write", "both"].includes(data.access) ? data.access : "read",
       accessFor: cleanAccessFor(data.accessFor), // (agent id → its own, when the owner picked one for each AI)
       made: Array.isArray(data.made) ? data.made.filter((x) => typeof x === "string") : [],
+      // (each of those files' size and time as CrossTalk saved it: one the owner changed since is the owner's)
+      madeAs: data.madeAs && typeof data.madeAs === "object" ? data.madeAs : {},
       // (teamwork: plan shared jobs first, and quick looks at each other's messages; and Claude and Codex working in the
       // folder at the same time instead of taking turns. New rooms start with teamwork on; rooms from before that keep
       // what they had; see app.mjs)
@@ -72,6 +79,12 @@ export function loadRooms(home) {
   });
 }
 
-export const saveRoom = (home, room) => writeJson(path.join(home, "rooms", room.id, "chat.json"), { messages: room.messages, sessions: room.sessions, shared: room.shared, choices: room.choices ?? {}, usage: room.usage ?? {}, muted: room.muted ?? [], quiet: room.quiet ?? [], instructions: room.instructions ?? "", memory: room.memory ?? [], coding: Boolean(room.coding), access: room.access ?? "read", accessFor: room.accessFor ?? {}, made: room.made ?? [], pins: room.pins ?? [], team: Boolean(room.team), sameTime: Boolean(room.sameTime), worktrees: room.worktrees ?? {} });
-export const saveRoomList = (home, rooms) => writeJson(path.join(home, "rooms.json"), rooms.map((r) => Object.fromEntries(META.map((k) => [k, r[k] ?? null]))));
-export const removeRoom = (home, id) => fs.rmSync(path.join(home, "rooms", id), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+export const saveRoom = (home, room) => writeJson(path.join(home, "rooms", room.id, "chat.json"), { about: metaOf(room), messages: room.messages, sessions: room.sessions, shared: room.shared, choices: room.choices ?? {}, usage: room.usage ?? {}, muted: room.muted ?? [], quiet: room.quiet ?? [], instructions: room.instructions ?? "", memory: room.memory ?? [], coding: Boolean(room.coding), access: room.access ?? "read", accessFor: room.accessFor ?? {}, made: room.made ?? [], madeAs: room.madeAs ?? {}, pins: room.pins ?? [], team: Boolean(room.team), sameTime: Boolean(room.sameTime), worktrees: room.worktrees ?? {} });
+export const saveRoomList = (home, rooms) => writeJson(path.join(home, "rooms.json"), rooms.map(metaOf));
+// (keepCode: everything but the AIs' copies of the project, when work in one couldn't be saved)
+export function removeRoom(home, id, { keepCode = false } = {}) {
+  const dir = path.join(home, "rooms", id);
+  const remove = (p) => fs.rmSync(p, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  if (!keepCode) return remove(dir);
+  for (const f of fs.readdirSync(dir)) if (f !== "code") remove(path.join(dir, f));
+}

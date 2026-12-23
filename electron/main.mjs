@@ -142,6 +142,10 @@ async function start() {
   ses.setPermissionRequestHandler((wc, permission, done, details) => done(ours(details.requestingUrl) && (permission === "notifications" || (permission === "media" && !details.mediaTypes?.includes("video")))));
   ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => ours(requestingOrigin) && (permission === "notifications" || (permission === "media" && details?.mediaType !== "video")));
 
+  // (a web page an AI made can't reach the internet: its rules stop everything but calls between browsers (WebRTC), which
+  // ignore them. The window only ever needs CrossTalk itself, so anything else is sent to a proxy that isn't there)
+  await ses.setProxy({ mode: "fixed_servers", proxyRules: "socks5://127.0.0.1:9", proxyBypassRules: "127.0.0.1" });
+
   win = new BrowserWindow({
     width: 1280,
     height: 860,
@@ -152,6 +156,7 @@ async function start() {
     show: false,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  win.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp"); // (with the proxy above: no WebRTC at all)
   if (process.platform === "win32") app.setAppUserModelId("app.crosstalk.desktop"); // (the installer's app id: so its notifications say CrossTalk)
   // (maximized, unless Windows started it and it's set to start minimized)
   const minimized = process.argv.includes(AT_LOGIN) && desktopSettings.startMinimized;
@@ -161,11 +166,12 @@ async function start() {
   });
   // Pictures and files from the chat (and any other link) open in the browser; the window stays on CrossTalk.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    if (/^(https?:\/\/|mailto:)/i.test(url)) shell.openExternal(url);
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (e, url) => {
-    if (!url.startsWith(origin)) e.preventDefault();
+    const to = new URL(url);
+    if (to.origin !== origin || to.pathname !== "/") e.preventDefault(); // (a file from the chat never takes the window's place)
   });
   // (the close button minimizes it when that's on, unless CrossTalk is quitting: Quit CrossTalk, an update
   // restarting it, or Windows shutting down)

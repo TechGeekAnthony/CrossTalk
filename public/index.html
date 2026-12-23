@@ -67,6 +67,7 @@
         <button type="button" id="history-latest">Back to latest ↓</button>
       </nav>
       <div id="log" class="log" aria-live="polite"></div>
+      <button type="button" id="to-latest" class="to-latest" hidden>New messages ↓</button>
       <div id="typing" class="typing" role="group" aria-label="What the AIs are doing"></div>
       <aside id="search-panel" class="files-panel" hidden>
         <div class="files-head">
@@ -512,7 +513,7 @@
         <label class="toggle"><input id="feedback-info" type="checkbox" checked /> Add CrossTalk's version and Windows version</label>
         <p class="hint">Posts on GitHub are public. Nothing from your chats is added, only what you write here.</p>
         <div class="dialog-buttons">
-          <button type="submit" value="cancel" class="plain">Cancel</button>
+          <button type="button" id="feedback-cancel" class="plain">Cancel</button>
           <button type="submit" value="send">Continue on GitHub</button>
         </div>
       </form>

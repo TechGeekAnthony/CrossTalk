@@ -218,6 +218,23 @@ body {
   flex-direction: column;
   gap: 14px;
 }
+/* (over the bottom of the chat, while reading further up) */
+.to-latest:not([hidden]) {
+  align-self: center;
+  position: relative;
+  z-index: 2;
+  height: 32px;
+  margin: -40px 0 8px;
+  padding: 0 14px;
+  border: 1px solid var(--accent);
+  border-radius: 16px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  box-shadow: 0 4px 14px #0004;
+}
 .chat-history:not([hidden]) {
   display: flex;
   flex-wrap: wrap;

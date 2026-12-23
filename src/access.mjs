@@ -107,6 +107,16 @@ function addNew(tmp, file) {
   return true;
 }
 
+// A text file that takes the place of one there: an AI's block always has plain line endings, and none after its last
+// line. Keep the file's own, so only what the AI changed is changed.
+function likeBefore(text, file) {
+  const was = fs.readFileSync(file);
+  if (was.includes(0)) return text;
+  const crlf = was.includes("\r\n") && !/(^|[^\r])\n/.test(was.toString("latin1"));
+  const whole = was.at(-1) === 10 && text && !text.endsWith("\n") ? `${text}\n` : text;
+  return crlf ? whole.replace(/\r?\n/g, "\r\n") : whole;
+}
+
 // Saves what an AI put in ```save: blocks. `mayReplace(rel, file)` says whether a file that's there already can be
 // written over: true, false, or "changed" when someone else changed it while this AI was answering. If not, it's saved
 // next to it as "name (2).ext", so nobody's work is lost. Returns { saved: [{ rel, replaced }], problems, aside }:
@@ -136,13 +146,15 @@ export async function saveInFolder(files, folder, mayReplace = () => true, maySa
       const next = () => named(`${path.basename(made.name, end)} (${n++})${end}`);
       while (to.exists && (changed || may(to) !== true)) to = next();
       if (!maySave()) break;
+      const asWritten = !made.source && made.data.equals(Buffer.from(f.content));
+      const data = to.exists && asWritten ? likeBefore(f.content, to.file) : made.data;
       fs.mkdirSync(path.dirname(to.file), { recursive: true });
       // Only clean up a temporary file we created, even when the write fails halfway.
       const tmp = `${to.file}.${process.pid}.crosstalk`;
       const fd = fs.openSync(tmp, "wx");
       try {
         try {
-          fs.writeFileSync(fd, made.data);
+          fs.writeFileSync(fd, data);
         } finally {
           fs.closeSync(fd);
         }

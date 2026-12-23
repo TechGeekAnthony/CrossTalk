@@ -3,6 +3,7 @@
 // frame (see /files/ in app.mjs): it can't reach CrossTalk, this PC or the internet.
 
 import { parseCsv, parseMarkdown, parseSheets, parseSlides } from "./markdown.js";
+export { pieces, sayable } from "./markdown.js"; // (for reading an answer aloud)
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -144,7 +145,7 @@ const ROWS = 1000;
 const COLUMNS = 60;
 const letter = (n) => (n >= 26 ? letter(Math.floor(n / 26) - 1) : "") + String.fromCharCode(65 + (n % 26));
 function drawRows(rows, { limit = ROWS, letters = false } = {}) {
-  const wide = Math.min(COLUMNS, Math.max(0, ...rows.map((r) => r.length)));
+  const wide = Math.min(COLUMNS, rows.reduce((n, r) => Math.max(n, r.length), 0));
   const table = el("table", "doc-sheet");
   if (letters) {
     const tr = el("tr", "doc-letters");
@@ -219,7 +220,8 @@ export async function preview(a) {
 // ---------- the whole file ----------
 
 // Shows it in `host`, and says what there is to say about it with note(text). Resolves to a function that closes it.
-export async function openFile(a, host, note) {
+// (sealed: the desktop app keeps web pages off the internet altogether: see electron/main.mjs)
+export async function openFile(a, host, note, { sealed = false } = {}) {
   const how = showing(a);
   host.replaceChildren();
   const page = el("div", "doc-view");
@@ -239,7 +241,7 @@ export async function openFile(a, host, note) {
     frame.title = a.name;
     frame.src = `${url(a)}?page=1`;
     host.append(frame);
-    note("Runs closed off: it can't reach the internet or your files");
+    note(sealed ? "Runs closed off: it can't reach the internet or your files" : "Runs closed off: it can't reach your files or your chats");
     return () => host.replaceChildren();
   } else if (how.as === "pdf") {
     const pdf = await openPdf(a);

@@ -200,6 +200,8 @@ export const codexAdapter = {
     let thread = session ?? null;
     let last = null;
     let usage = null;
+    let wrong = null; // (it also says "error" when it's only reconnecting, and then goes on)
+    let done = false;
     for (const line of stdout.split(/\r?\n/)) {
       if (!line.trim().startsWith("{")) continue;
       let e;
@@ -211,8 +213,11 @@ export const codexAdapter = {
       if (e.type === "thread.started" && e.thread_id) thread = e.thread_id;
       if (e.type === "item.completed" && e.item?.type === "agent_message" && e.item.text) last = e.item.text;
       if (e.type === "turn.completed" && e.usage) usage = runningUsage(e.usage);
-      if (e.type === "error" || e.type === "turn.failed") throw toolError(String(e.message ?? e.error?.message ?? "Codex reported an error."));
+      if (e.type === "turn.completed") done = true;
+      if (e.type === "error" || e.type === "turn.failed") wrong = String(e.message ?? e.error?.message ?? "Codex reported an error.");
+      if (e.type === "turn.failed") throw toolError(wrong);
     }
+    if (wrong && !done) throw toolError(wrong);
     if (usage && thread) Object.assign(usage, codexContext(thread));
     return { text: String(outText ?? last ?? ""), session: thread, usage };
   },
@@ -527,6 +532,17 @@ export function killTree(child) {
   else child.kill("SIGTERM");
 }
 
+// A program the tool started (a dev server, say) can keep the tool's output open after the tool itself is done. What the
+// tool wrote is all there by then, so CrossTalk lets go of it soon after, and the answer isn't held up.
+const letGo = (child) =>
+  child.on("exit", () => {
+    const timer = setTimeout(() => (child.stdout?.destroy(), child.stderr?.destroy()), 2000);
+    child.on("close", () => clearTimeout(timer));
+  });
+
+// Did a tool say the conversation it was asked to carry on isn't there (cleared, or kept on another PC)?
+export const lostConversation = (message) => !/\bsso\b/i.test(message) && /\b(conversation|session|thread|rollout)\b.{0,80}\bnot found\b|\bno (saved )?(conversation|session|rollout) found\b/i.test(message);
+
 export const lastLines = (s, n = 4) => s.trim().split(/\r?\n/).filter((l) => l.trim()).slice(-n).join(" ").slice(0, 600);
 
 // Start one of the AIs' tools (or an installer). An .exe starts directly; an npm .cmd shim goes through cmd.exe.
@@ -546,6 +562,7 @@ export function runTool(exe, args, { timeoutMs = 60_000, input = null, ...option
     } catch (err) {
       return reject(err);
     }
+    letGo(child);
     let out = "";
     const take = (d) => {
       if (out.length < 200_000) out += d;
@@ -601,6 +618,7 @@ export function runAgent(agent, prompt, { cwd, session, fork = false, timeoutMs 
       if (promptFile) fs.rmSync(promptFile, { force: true });
       return reject(err);
     }
+    letGo(child);
     let out = "";
     let err = "";
     // (line by line: the ones that only say what it's doing are passed on and not kept; see steps.mjs)
