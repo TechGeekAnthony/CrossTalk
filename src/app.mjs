@@ -135,6 +135,8 @@ const MAX_TEXT = 8000;
 const MAX_QUOTE = 1500; // characters of a message kept with a reply to it
 const MAX_QUOTED = 40_000; // … and of one that goes to an AI in full
 const MAX_PINS = 100; // pinned messages in one room
+// Some folder names would be read as patterns by the tools. CrossTalk handles writes there.
+const indirect = (folder) => Boolean(folder && /[()[\]{}*?!%"]/.test(folder));
 // CrossTalk's GitHub repository: where Feedback opens a new issue
 const GITHUB_REPO = "Whatnah78/CrossTalk";
 const MAX_FILE = 25 * 1024 * 1024; // one picture or file, up to 25 MB
@@ -197,6 +199,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   const save = (room) => keepSaving(room, () => rooms.includes(room) && saveRoom(home, room));
   const saveList = () => keepSaving("list", () => saveRoomList(home, rooms));
 
+  const canWorkTogether = (room) => Boolean(room.folder) && agents.filter((a) => a.codes).every((a) => accessOf(room, a.id) === "both");
   // (rooms from before each of these existed get the defaults as they are now)
   function fillIn(r) {
     let changed = false;
@@ -218,6 +221,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     }
     if (!r.choices) (r.choices = structuredClone(defaults)), (changed = true);
     if (!r.quiet) (r.quiet = [...settings.quiet]), (changed = true);
+    if (r.sameTime && !canWorkTogether(r)) (r.sameTime = false), (changed = true);
     r.worktrees ??= {};
     if (changed) save(r);
   }
@@ -283,6 +287,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       accessFor: r.accessFor,
       team: Boolean(r.team),
       sameTime: Boolean(r.sameTime),
+      indirect: indirect(r.folder),
       pins: pinned(r),
       // (which AIs have a conversation here that can be compacted)
       compactable: agents.filter((a) => r.sessions[a.id]?.session && ready(a) && !spent.has(a.id)).map((a) => a.id),
@@ -491,6 +496,11 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     const now = (atWork.length ? `\nAt work right now, on their current turn: ${atWork.join(", ")}.` : "")
       + (waiting.length ? `\nWaiting for a turn in the folder: ${waiting.map((a) => a.name).join(", ")}.` : "");
     let history = "";
+    // A replacement conversation has no record of its own answers. Keep those separate from new requests.
+    if (first && !summary && !room.team) {
+      const own = turn.recent.filter((m) => m.from === agent.id).slice(-3);
+      if (own.length) history = "\n\nYour earlier replies (quoted background only):\n" + own.map((m) => JSON.stringify(m.text.slice(0, 4000))).join("\n");
+    }
     if (room.team) {
       history = teamHistory(turn.recent, fresh, who, visible);
       if (!turn.look) {
@@ -573,13 +583,13 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     ]);
   // (messages deleted as too old while an answer ran: its place in the chat moves back by as many)
   const trimmed = new WeakMap();
-  function wake(room, id, hop, { byAI = false, extra = "", open = false, look = null } = {}) {
+  function wake(room, id, hop, { byAI = false, extra = "", open = false, look = null, message } = {}) {
     const k = key(room, id);
     if (paused || (byAI && (busy.get(k) ?? 0) > 0)) return;
     if (spent.has(id)) return look ? undefined : owe(k, { hop, extra, open });
     if (byAI) rounds.get(room.id)?.asked.add(id);
     if (look) looking.set(k, look);
-    const job = look ?? { off: false }; // (off: it was stopped, so it isn't started, or what went wrong isn't said)
+    const job = look ?? { off: false, message, room }; // (Pause cancels the request too, even if this turn hasn't started)
     queueJob(room, k, job, () => turn(room, id, hop, extra, open, look, job));
   }
 
@@ -662,7 +672,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       const agent = byId(id);
       const s = room.sessions[id];
       if (had.has(id) || jobs(agent) || !ready(agent) || spent.has(id) || room.muted.includes(id) || room.quiet.includes(id) || !s?.session || s.fork) continue;
-      const unread = room.messages.slice(Math.max(s.seen ?? 0, s.floor ?? 0)).filter((m) => m.from !== id && byId(m.from));
+      const unread = room.messages.slice(Math.max(s.seen ?? 0, s.floor ?? 0)).filter((m) => !m.cancelled && m.from !== id && byId(m.from));
       if (!unread.length) continue;
       had.add(id);
       wake(room, id, Math.max(...unread.map((m) => m.hop ?? 0)), { open: true, extra: LOOK, look: { off: false } });
@@ -692,10 +702,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       // (so an AI editing there now isn't said to have made these)
       if (folderTurns.has(at)) {
         const log = savedThere.get(at) ?? savedThere.set(at, []).get(at);
-        for (const { rel } of done.saved) {
-          const s = fs.statSync(path.join(folder, rel), { throwIfNoEntry: false });
-          if (s) log.push({ rel, now: signature(s) });
-        }
+        for (const [rel, now] of done.signatures) log.push({ rel, now });
       }
       return done;
     });
@@ -705,7 +712,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     return job;
   }
   async function turn(room, id, hop, extra = "", open = false, look = null, job = {}) {
-    if (look || !room.folder || room.coding || !byId(id) || !folderFor(room, byId(id)).writable) return answer(room, id, hop, extra, open, look, job);
+    // Take turns even when the folder name means CrossTalk has to save for them.
+    if (look || !room.folder || room.coding || room.sameTime || !byId(id)?.codes || accessOf(room, id) !== "both") return answer(room, id, hop, extra, open, look, job);
     const k = key(room, id);
     const at = folderKey(room.folder);
     const before = folderTurns.get(at);
@@ -742,8 +750,9 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     // (and never anything from while it was muted: `floor`)
     const recent = Math.max(s.floor ?? 0, upTo - contextSize);
     const from = started ? Math.max(s.floor ?? 0, s.seen ?? 0) : s.summary ? Math.max(recent, s.seen ?? 0) : recent;
-    const fresh = room.messages.slice(from, upTo).filter((m) => m.from !== id);
-    if (!fresh.length) return; // (woken twice for the same messages: it has answered them already)
+    const fresh = room.messages.slice(from, upTo).filter((m) => m.from !== id && !m.cancelled);
+    // A retry may already have answered a queued message. Its recovery notice needs no reply.
+    if (!fresh.length || (!s.fork && !fresh.some((m) => m.from !== "system"))) return;
     if (room.folder && !room.coding) inFolder.set(k, job);
     activity.set(k, "thinking");
     broadcast();
@@ -817,7 +826,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       working.set(k, w);
       tellSteps(k);
       if (!look && room.team && rounds.get(room.id)?.asked.size > 1) openChat(w, job, upTo + cut0);
-      const context = room.messages.slice(recent, upTo);
+      const context = room.messages.slice(recent, upTo).filter((m) => !m.cancelled);
       const chat = moved ? context.filter((m) => m.from !== id) : fresh;
       const access = look || (again && (s.coding ?? "") === codeNow) ? "" : code.text ? `${code.text}\n\n` : again ? "What you may do here changed: you can read files, but not change them.\n\n" : "";
       const request = prompt(room, agent, chat, !again, intro + extra + switched + access, s.summary, rules, again && (s.rules ?? "") !== rulesNow, mem, again && (s.memory ?? "") !== memNow, { hop, look, recent: context, file: w.chat?.file });
@@ -878,7 +887,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       for (const f of kept.aside) kept.problems.push(`${f.rel} changed while ${agent.name} was answering, so its version was saved as ${f.as}.`);
       if (kept.saved.length) {
         room.made = [...new Set([...room.made, ...kept.saved.filter((f) => !f.replaced).map((f) => f.rel)])].slice(-2000);
-        const now = Object.fromEntries(kept.saved.map(({ rel }) => [rel, fs.statSync(path.join(folder, rel), { throwIfNoEntry: false })]).filter(([, s]) => s).map(([rel, s]) => [rel, signature(s)]));
+        const now = Object.fromEntries(kept.signatures);
         room.madeAs = Object.fromEntries(Object.entries({ ...room.madeAs, ...now }).filter(([rel]) => room.made.includes(rel)));
         save(room);
       }
@@ -923,7 +932,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       if (reply.hop >= maxHops) {
         return post(room, "system", `The AIs have handed the chat to each other ${maxHops} times in a row, so CrossTalk stopped there. Send a message to keep going.`);
       }
-      for (const c of called) wake(room, c, reply.hop, { byAI: true });
+      for (const c of called) wake(room, c, reply.hop, { byAI: true, message: reply });
     } catch (err) {
       if (job.off || paused || room.muted.includes(id) || !rooms.includes(room)) {
         activity.delete(k);
@@ -1061,7 +1070,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       };
     // (a folder whose name has signs the tools read as a pattern can't be named to them safely: CrossTalk saves instead)
     // (nor when the owner lets Claude and Codex work at the same time: CrossTalk saves, so neither writes over the other)
-    if (agent.codes && !room.sameTime && !/[()[\]{}*?!%"]/.test(room.folder))
+    if (agent.codes && !room.sameTime && !indirect(room.folder))
       return {
         ...none,
         writable: room.folder,
@@ -1183,7 +1192,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   function ownerSays(room, text, attachments = [], about = {}) {
     for (const a of attachments) if (a.kind === "folder" && !room.shared.includes(a.path)) room.shared.push(a.path);
     const message = post(room, "owner", text, 0, attachments, about);
-    // An AI wrote the button label. Only the AI that asked gets the click.
+    // Both the button and Write my own answer the AI that asked.
     const called = about.answerTo ? [about.answerTo] : findMentions(text, agents);
     // (the AIs this is for that are out of usage: said when they were called by name, or when nobody else is left to answer)
     const everyone = agents.filter((a) => ready(a) && !room.muted.includes(a.id) && !room.quiet.includes(a.id)).map((a) => a.id);
@@ -1194,9 +1203,9 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     if (muted.length) post(room, "system", `${muted.map((id) => byId(id).name).join(" and ")} ${muted.length > 1 ? "are" : "is"} muted in this room, so ${muted.length > 1 ? "they don't" : "it doesn't"} hear the chat. Click ${muted.length > 1 ? "them" : "it"} on the left to unmute.`);
     const going = (called.length ? called.filter((x) => !muted.includes(x)) : everyone).filter((id) => ready(byId(id)) && !spent.has(id));
     newRound(room, going, message.id);
-    if (called.length) for (const id of called.filter((x) => !muted.includes(x))) wake(room, id, 0, { open: room.team && going.length > 1 && going.includes(id) });
+    if (called.length) for (const id of called.filter((x) => !muted.includes(x))) wake(room, id, 0, { message, open: room.team && going.length > 1 && going.includes(id) });
     // (a message for the whole room: every AI that's here, not muted, and not set to answer only when @mentioned)
-    else for (const id of everyone) wake(room, id, 0, { open: true, extra: OPEN });
+    else for (const id of everyone) wake(room, id, 0, { message, open: true, extra: OPEN });
   }
 
   // Mute: the AI stops hearing the chat in this room (it's still connected, and still in other rooms). Unmuted, it
@@ -1205,6 +1214,13 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     return on ? `${name} is muted in this room: it doesn't hear the chat until it's unmuted.` : `${name} is back: it hears the chat again from here on.`;
   }
   const mutedAsker = (a) => `${a.name} is muted in this room, so it wouldn't get your answer. Click it on the left to unmute it first.`;
+  function cannotAnswer(room, asker) {
+    if (!asker) return "The AI that asked isn't here anymore.";
+    if (paused) return "The AIs are paused. Resume them first, then send your answer.";
+    if (room.muted.includes(asker.id)) return mutedAsker(asker);
+    if (!ready(asker)) return `Connect ${asker.name} first, then send your answer.`;
+    if (spent.has(asker.id)) return `${asker.name} is out of usage. Click Try again when it has usage, then send your answer.`;
+  }
   function setMuted(room, id, on) {
     const i = room.muted.indexOf(id);
     if (on && i < 0) {
@@ -1499,7 +1515,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       await saveWork(w.dir, byId(id)?.name ?? id, "what it had done when its room was deleted").catch((err) => (left = err.message));
     }
     if (left) post(roomById("general"), "system", `"${room.name}" is deleted, but some of the AIs' work there couldn't be put on their branches (${left}). Their copies of the project are still in ${path.join(home, "rooms", room.id, "code")}.`);
-    removeRoom(home, room.id, { keepCode: Boolean(left) }); // (CrossTalk's copy of the chat; never the project folder itself)
+    const recovered = removeRoom(home, room.id, { keepCode: Boolean(left) });
+    if (recovered) post(roomById("general"), "system", `"${room.name}" is deleted. Files recovered from earlier copies of the project are still in ${recovered}.`);
     removeUnused(attachmentIds(room.messages));
     // (the AIs' copies of the project went with it: git forgets them; their branches stay)
     if (room.folder && Object.keys(room.worktrees ?? {}).length) git(room.folder, ["worktree", "prune"]).catch(() => {});
@@ -1511,7 +1528,15 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     if (on) {
       // Resume only allows new jobs. Let the old ones finish stopping before
       // a new turn uses the same conversation and progress indicators.
-      for (const list of jobs.values()) for (const job of list) job.off = true;
+      const changed = new Set();
+      for (const list of jobs.values()) for (const job of list) {
+        job.off = true;
+        if (job.message) {
+          job.message.cancelled = true;
+          changed.add(job.room);
+        }
+      }
+      for (const room of changed) save(room);
       for (const stop of stoppers.values()) stop();
       busy.clear();
       rounds.clear();
@@ -1533,8 +1558,12 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   async function project(action, room, body, res) {
     const folders = [...new Set([room.folder, ...room.shared].filter((f) => f && fs.existsSync(f)))];
     const json = (data) => reply(res, 200, data, "application/json; charset=utf-8");
+    // Refreshing the panel can pick another folder. An action belongs to the one the owner saw.
+    const target = body.folder ?? room.folder ?? folders[0];
+    if (action && !folders.includes(target))
+      return reply(res, 400, "That project folder isn't available anymore. Open Project settings and pick a folder again.");
     if (!folders.length) return json({ folders: [] });
-    const folder = body.folder && folders.includes(String(body.folder)) ? String(body.folder) : folders[0];
+    const folder = folders.includes(target) ? target : folders[0];
     let info;
     try {
       info = await repoInfo(folder);
@@ -1878,8 +1907,9 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           return reply(res, 200, { ok: true }, "application/json");
         }
         if (url.pathname === "/api/settings") {
-          settings = applySettings(settings, body, agents.map((a) => a.id));
-          saveSettings(home, settings);
+          const next = applySettings(settings, body, agents.map((a) => a.id));
+          saveSettings(home, next);
+          settings = next;
           // (AIs already at work get the new limit too, unless they'd be stopped on the spot)
           for (const w of working.values()) if (body.timeLimit !== undefined && !w.look && (!limitNow() || w.since + limitNow() > Date.now())) w.limit = limitNow();
           if (body.keepDays !== undefined) tidy();
@@ -1956,7 +1986,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) return reply(res, 400, "That isn't a folder CrossTalk can read.");
           if (path.resolve(folder) === path.parse(folder).root) return reply(res, 400, "Pick a folder, not a whole drive: the AIs would be able to read everything on it.");
           picked.add(folder);
-          return reply(res, 200, { kind: "folder", path: folder, name: path.basename(folder) }, "application/json");
+          return reply(res, 200, { kind: "folder", path: folder, name: path.basename(folder), indirect: indirect(folder) }, "application/json");
         }
         const room = roomById(String(body.room ?? "general"));
         if (url.pathname === "/api/history") {
@@ -2012,11 +2042,11 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           if (!m) return reply(res, 400, "That question isn't there anymore.");
           if (m.ask.answer !== undefined) return reply(res, 400, "That question has an answer already.");
           const asker = byId(m.from);
-          if (body.close !== true && !asker) return reply(res, 400, "The AI that asked isn't here anymore.");
-          if (body.close !== true && !(Number.isInteger(body.option) && m.ask.options[body.option])) return reply(res, 400, "Pick one of the choices.");
-          // (nobody would answer it, and a question can be answered only once)
-          if (body.close !== true && paused) return reply(res, 400, "The AIs are paused. Resume them first, then pick your answer.");
-          if (body.close !== true && room.muted.includes(m.from)) return reply(res, 400, mutedAsker(asker));
+          if (body.close !== true) {
+            if (!(Number.isInteger(body.option) && m.ask.options[body.option])) return reply(res, 400, "Pick one of the choices.");
+            const why = cannotAnswer(room, asker);
+            if (why) return reply(res, 400, why);
+          }
           m.ask.answer = body.close === true ? "closed" : body.option;
           save(room);
           if (body.close === true) broadcast();
@@ -2138,7 +2168,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
             claudeFrom = { id: claudeFrom.id, title: claudeFrom.title };
           }
           // (taking turns or not is only a choice while Claude and Codex can both change the folder's files)
-          const sameTime = body.sameTime === true && Boolean(folder) && agents.filter((a) => a.codes).every((a) => accessOf(can, a.id) === "both");
+          const sameTime = body.sameTime === true && canWorkTogether({ folder, ...can });
           const made = createRoom({ name: name || (folder ? path.basename(folder) : "New room"), folder, claudeFrom, ...can, team: body.team !== false, sameTime });
           return reply(res, 200, { ok: true, id: made.id }, "application/json");
         }
@@ -2149,6 +2179,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           const changed = agents.filter((a) => accessOf(room, a.id) !== accessOf(can, a.id));
           room.access = can.access;
           room.accessFor = can.accessFor;
+          if (!canWorkTogether(room)) room.sameTime = false;
           save(room);
           if (!changed.length) broadcast();
           else {
@@ -2176,6 +2207,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         if (url.pathname === "/api/room-team") {
           // (teamwork, and Claude and Codex working in the folder at the same time)
           if (!room) return reply(res, 400, "That room isn't there anymore.");
+          if (body.sameTime === true && !canWorkTogether(room)) return reply(res, 400, "Claude and Codex both need Read and write to work at the same time here.");
           const changed = ["team", "sameTime"].filter((f) => typeof body[f] === "boolean" && body[f] !== Boolean(room[f]));
           for (const f of changed) room[f] = body[f];
           if (changed.includes("team")) {
@@ -2234,23 +2266,25 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         if (text.length > MAX_TEXT) return reply(res, 400, `Keep a message under ${MAX_TEXT.toLocaleString()} characters, or split it in two.`);
         // (a reply: the message it's about goes with it, or just the part the owner had selected)
         let replyTo = null;
+        let answerTo;
         if (body.replyTo?.id) {
           const about = room.messages.find((m) => m.id === String(body.replyTo.id) && m.from !== "system");
-          if (about) {
+          if (body.replyTo.answers === true) {
+            if (!about?.ask || about.ask.answer !== undefined) return reply(res, 400, "That question isn't open anymore.");
+            const why = cannotAnswer(room, byId(about.from));
+            if (why) return reply(res, 400, why);
+            about.ask.answer = "own";
+            answerTo = about.from;
+            replyTo = { id: about.id, from: about.from, text: about.ask.question };
+          } else if (about) {
             const part = String(body.replyTo.part ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
             const said = part || about.text || (about.attachments ?? []).map((a) => a.name).join(", ");
             const long = said.length > MAX_QUOTE;
-            // (the owner's own answer to an AI's question: it's about the question, which is answered now)
-            const answers = body.replyTo.answers === true && about.ask && about.ask.answer === undefined;
-            if (answers && paused) return reply(res, 400, "The AIs are paused. Resume them first, then send your answer.");
-            if (answers && room.muted.includes(about.from)) return reply(res, 400, mutedAsker(byId(about.from)));
-            if (answers) about.ask.answer = "own";
-            if (answers) replyTo = { id: about.id, from: about.from, text: about.ask.question };
-            else replyTo = { id: about.id, from: about.from, text: long ? `${said.slice(0, MAX_QUOTE)}…` : said, ...(long && !part ? { cut: true } : {}) };
+            replyTo = { id: about.id, from: about.from, text: long ? `${said.slice(0, MAX_QUOTE)}…` : said, ...(long && !part ? { cut: true } : {}) };
           }
         }
         for (const a of attachments) if (a.id) uploads.delete(a.id);
-        ownerSays(room, text, attachments, { replyTo, voice: body.voice === true });
+        ownerSays(room, text, attachments, { replyTo, answerTo, voice: body.voice === true });
         return reply(res, 200, { ok: true }, "application/json");
       }
       reply(res, 404, "Not found.");

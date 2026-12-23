@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
+import { runInNewContext } from "node:vm";
 import { fileURLToPath } from "node:url";
 import { findMentions } from "../src/mentions.mjs";
 import { cleanUp } from "../src/voice.mjs";
@@ -3876,6 +3877,298 @@ const codeRoom = async (t, folder) => {
   return id;
 };
 const done = (t, room, n = 1, who = "claude") => t.until((s) => s.messages.filter((m) => m.from === who).length >= n && !Object.keys(s.activity).length, 15000, room);
+
+test("a missing commit target never falls back to another project or reports success", async () => {
+  const { dir, repo, git } = madeRepo();
+  const other = path.join(dir, "other");
+  fs.mkdirSync(other);
+  const folders = [repo, other];
+  const t = await start("echo", { pickFolder: async () => folders.shift() });
+  try {
+    fs.writeFileSync(path.join(repo, "a.txt"), "pending");
+    await t.post("/api/pick-folder", {});
+    const shared = await (await t.post("/api/pick-folder", {})).json();
+    const { id: room } = await (await t.post("/api/rooms/create", { folder: repo })).json();
+    await t.post("/api/send", { room, text: "@Claude see this", attachments: [shared] });
+    await done(t, room);
+    assert.equal((await (await t.post("/api/project", { room, folder: other })).json()).folder, other);
+    fs.renameSync(other, other + "-moved");
+    const commit = (room) => t.post("/api/project/commit", { room, folder: other, message: "Only the other project", files: ["a.txt"] });
+    assert.equal((await commit(room)).status, 400);
+    assert.equal((await commit("general")).status, 400);
+    assert.equal(git("show", "HEAD:a.txt").trim(), "one");
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("write only protects an owner's edit during the rest of a batch", async (test) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-batch-"));
+  const agents = scripted("claude", 'say("Done.\\n```save:plan.txt\\nAI\\n```" + (resumed ? "" : "\\n```save:report.txt\\nreport\\n```"))');
+  const t = await start(null, { agents, pickFolder: async () => dir });
+  try {
+    await t.post("/api/pick-folder", {});
+    const { id: room } = await (await t.post("/api/rooms/create", { folder: dir, access: "write" })).json();
+    const plan = path.join(dir, "plan.txt");
+    const open = fs.openSync;
+    test.mock.method(fs, "openSync", (file, ...args) => {
+      if (file === path.join(dir, `report.txt.${process.pid}.crosstalk`)) fs.writeFileSync(plan, "owner's revision");
+      return open(file, ...args);
+    });
+    for (const n of [1, 2]) {
+      await t.post("/api/send", { room, text: "@Claude write the plan" });
+      await done(t, room, n);
+    }
+    assert.equal(fs.readFileSync(plan, "utf8"), "owner's revision");
+    assert.equal(fs.readFileSync(path.join(dir, "plan (2).txt"), "utf8"), "AI");
+  } finally {
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("deleting a room preserves all recovered copies and tells the owner where they are", async () => {
+  const t = await start("echo");
+  try {
+    const { id: room } = await (await t.post("/api/rooms/create", { name: "Old work" })).json();
+    const code = path.join(t.home, "rooms", room, "code");
+    const copies = ["claude-before", "codex-before-2"];
+    for (const copy of copies) {
+      fs.mkdirSync(path.join(code, copy), { recursive: true });
+      fs.writeFileSync(path.join(code, copy, "plan.txt"), copy);
+    }
+    assert.equal((await t.post("/api/rooms/delete", { room })).status, 200);
+    for (const copy of copies) assert.equal(fs.readFileSync(path.join(code, copy, "plan.txt"), "utf8"), copy);
+    assert.equal(fs.existsSync(path.join(code, "..", "chat.json")), false);
+    assert.ok((await t.state()).messages.some((m) => m.text.includes(code)));
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a failed retention change cannot delete messages after a later settings save", async (test) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-retention-"));
+  fs.writeFileSync(path.join(home, "chat.json"), JSON.stringify({ messages: [{ id: "old", from: "owner", text: "keep me", at: 1 }] }));
+  let t = await start("echo", { home, keepHome: true });
+  try {
+    const rename = fs.renameSync;
+    const blocked = test.mock.method(fs, "renameSync", (a, b) => {
+      if (b === path.join(home, "settings.json")) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      return rename(a, b);
+    });
+    assert.equal((await t.post("/api/settings", { keepDays: 7 })).status, 500);
+    blocked.mock.restore();
+    assert.ok((await t.post("/api/settings", { notify: false })).ok);
+    await t.stop();
+    t = await start("echo", { home, keepHome: true });
+    assert.ok((await t.state()).messages.some((m) => m.id === "old"));
+  } finally {
+    await t.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("pause never sends a cancelled queued request again on the next turn", async () => {
+  const agents = scripted("claude", 'say(prompt.includes("cancelled.txt") ? "replayed" : "new work")');
+  const parse = agents[0].adapter.parse;
+  let finish;
+  agents[0].adapter.parse = (...args) => finish ? parse(...args) : new Promise((resolve) => (finish = () => resolve(parse(...args))));
+  const t = await start(null, { agents });
+  try {
+    await t.send("@Claude initial work");
+    await t.until(() => finish);
+    await t.send("@Claude make cancelled.txt");
+    await t.post("/api/pause", { paused: true });
+    await t.post("/api/pause", { paused: false });
+    finish();
+    await t.send("@Claude what day is it?");
+    const s = await done(t, "general");
+    assert.equal(s.messages.at(-1).text, "new work");
+    assert.ok(s.messages.some((m) => m.text.includes("cancelled.txt")), "owner still sees the cancelled message");
+  } finally {
+    finish?.();
+    await t.stop();
+  }
+});
+
+test("a chat still busy after all retries stays in place for the next start", async (test) => {
+  const { readJson } = await import("../src/store.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-busy-"));
+  const file = path.join(dir, "chat.json");
+  try {
+    fs.writeFileSync(file, '{"messages":["still here"]}');
+    const read = fs.readFileSync;
+    const lock = test.mock.method(fs, "readFileSync", (p, ...args) => {
+      if (p === file) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      return read(p, ...args);
+    });
+    assert.throws(() => readJson(file), { code: "EBUSY" });
+    lock.mock.restore();
+    assert.deepEqual(readJson(file).messages, ["still here"]);
+    assert.deepEqual(fs.readdirSync(dir), ["chat.json"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a slow send keeps the follow-up draft and new reply after switching rooms", async () => {
+  // Exercise the window's submit handler with a delayed response and two rooms.
+  const source = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const handler = source.slice(source.indexOf("let sending = false"), source.indexOf('text.addEventListener("keydown"'));
+  let submit, finish;
+  const ui = {
+    $: () => ({ addEventListener: (_, fn) => (submit = fn) }),
+    text: { value: "sent", focus() {} }, reply: { id: "old" }, state: { settings: {} },
+    pending: [], drafts: {}, draftRoom: "A", room: () => ({ id: "A" }),
+    call: () => new Promise((resolve) => (finish = resolve)),
+    closePrompts() {}, keepDraft() {}, drawTray() {},
+  };
+  runInNewContext(handler, ui);
+  const request = submit({ preventDefault() {} });
+  ui.drafts.A = { text: "sent follow-up", reply: { id: "new" } };
+  ui.draftRoom = "B";
+  ui.text.value = "other room";
+  finish();
+  await request;
+  assert.equal(ui.drafts.A?.text, "follow-up");
+  assert.equal(ui.drafts.A.reply.id, "new");
+  assert.equal(ui.text.value, "other room");
+});
+
+test("session recovery includes the AI's own recent answer with Teamwork off", async () => {
+  const agents = scripted("claude", `
+    if (resumed) { console.error("No conversation found"); process.exit(1); }
+    say(last.includes("suggestions") ? "First: oak. Second: pine." : prompt.includes("Second: pine.") ? "pine" : "unknown");`);
+  const t = await start(null, { agents });
+  try {
+    await t.post("/api/room-team", { room: "general", team: false });
+    await t.send("@Claude give two suggestions");
+    await done(t, "general");
+    await t.send("@Claude what was your second suggestion?");
+    const s = await done(t, "general", 2);
+    assert.equal(s.messages.findLast((m) => m.from === "claude").text, "pine");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a queued message handled by a retry doesn't wake the AI for just a recovery notice", async () => {
+  const agents = fakeAgents("chat");
+  let fail, calls = 0;
+  agents[0].adapter.parse = (...args) => ++calls === 2
+    ? new Promise((_, reject) => (fail = () => reject(new Error("No conversation found"))))
+    : claudeAdapter.parse(...args);
+  const t = await start(null, { agents });
+  try {
+    await t.send("@Claude start");
+    await done(t, "general");
+    await t.send("@Claude first part");
+    await t.until(() => fail);
+    await t.send("@Claude second part");
+    fail();
+    const s = await done(t, "general", 2);
+    assert.match(s.messages.filter((m) => m.from === "claude")[1].text, /first part[\s\S]*second part/);
+    await t.send("@Claude follow-up");
+    await done(t, "general", 3);
+    assert.equal(calls, 4);
+  } finally {
+    fail?.();
+    await t.stop();
+  }
+});
+
+test("a typed answer without a mention goes only to the mentions-only AI that asked", async () => {
+  const t = await start({ claude: "ask", codex: "chat" });
+  try {
+    await t.post("/api/room-agent", { room: "general", id: "claude", quiet: true });
+    await t.send("@Claude which one?");
+    const q = (await done(t, "general")).messages.at(-1);
+    await t.post("/api/send", { text: "MariaDB", replyTo: { id: q.id, answers: true } });
+    const s = await t.until((s) => s.messages.at(-1).from !== "owner" && !Object.keys(s.activity).length);
+    assert.equal(s.messages.at(-1).from, "claude");
+    assert.match(s.messages.at(-1).text, /got:.*MariaDB/);
+    assert.ok(!s.messages.some((m) => m.from === "codex"));
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a signed-out asker leaves its question available for a click or typed answer after reconnecting", async () => {
+  const agents = fakeAgents({ claude: "ask" });
+  const t = await start(null, { agents });
+  try {
+    await t.send("@Claude which one?");
+    const { id } = (await done(t, "general")).messages.at(-1);
+    agents[0].signedIn = false;
+    const click = () => t.post("/api/answer", { id, option: 0 });
+    assert.equal((await click()).status, 400);
+    assert.equal((await t.post("/api/send", { text: "MariaDB", replyTo: { id, answers: true } })).status, 400);
+    assert.equal((await t.state()).messages.at(-1).ask.answer, undefined);
+    agents[0].signedIn = true;
+    assert.ok((await click()).ok);
+    assert.match((await done(t, "general", 2)).messages.at(-1).text, /got:.*SQLite/);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("reducing one writer's permission clears hidden simultaneous work for the other", async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-writer-"));
+  const agents = fakeAgents("echo");
+  const codex = agents.find((a) => a.id === "codex");
+  const args = codex.adapter.args;
+  let writable;
+  codex.adapter.args = (options) => (writable = options.writable, args(options));
+  const t = await start(null, { agents, pickFolder: async () => folder });
+  try {
+    await t.post("/api/pick-folder", {});
+    const { id: room } = await (await t.post("/api/rooms/create", { folder, access: "both", sameTime: true })).json();
+    await t.post("/api/room-access", { room, accessFor: { claude: "read", codex: "both" } });
+    const same = async () => (await t.state()).rooms.find((r) => r.id === room).sameTime;
+    assert.equal(await same(), false);
+    await t.post("/api/room-team", { room, sameTime: true });
+    assert.equal(await same(), false);
+    await t.post("/api/send", { room, text: "@Codex check" });
+    await done(t, room, 1, "codex");
+    assert.equal(writable, folder);
+  } finally {
+    await t.stop();
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("take turns also works in Project (copy) while direct writes stay disabled", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-turns-"));
+  const folder = path.join(dir, "Project (copy)");
+  fs.mkdirSync(folder);
+  const agents = fakeAgents("chat"); // don't repeat the mentions and start another turn
+  const calls = [];
+  for (const a of agents.filter((a) => a.exe)) {
+    const args = a.adapter.args;
+    a.adapter.args = (o) => (calls.push([a.id, Boolean(o.writable)]), args(o));
+  }
+  let release;
+  agents[0].adapter.parse = (...args) => new Promise((resolve) => (release = () => resolve(claudeAdapter.parse(...args))));
+  const t = await start(null, { agents, pickFolder: async () => folder });
+  try {
+    const picked = await (await t.post("/api/pick-folder", {})).json();
+    const { id: room } = await (await t.post("/api/rooms/create", { folder, access: "both", team: false })).json();
+    await t.post("/api/send", { room, text: "@Claude @Codex go" });
+    const s = await t.until(() => release, 5000, room);
+    assert.equal(s.activity.codex, "waiting");
+    assert.equal(picked.indirect, true);
+    assert.equal(s.rooms.find((r) => r.id === room).indirect, true);
+    assert.deepEqual(calls, [["claude", false]]);
+    release();
+    await done(t, room, 1, "codex");
+    assert.deepEqual(calls, [["claude", false], ["codex", false]]);
+  } finally {
+    release?.();
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("a damaged chat or list of rooms is put aside, never written over", async () => {
   let t = await start("echo", { keepHome: true });

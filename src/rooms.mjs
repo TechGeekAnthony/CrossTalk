@@ -85,6 +85,13 @@ export const saveRoomList = (home, rooms) => writeJson(path.join(home, "rooms.js
 export function removeRoom(home, id, { keepCode = false } = {}) {
   const dir = path.join(home, "rooms", id);
   const remove = (p) => fs.rmSync(p, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
-  if (!keepCode) return remove(dir);
+  const code = path.join(dir, "code");
+  // Files set aside after a re-clone have no branch in the current project.
+  const copies = fs.lstatSync(code, { throwIfNoEntry: false })?.isDirectory() ? fs.readdirSync(code) : [];
+  const recovered = (name) => /-before(?:-\d+)?$/.test(name);
+  const hasRecovery = copies.some(recovered);
+  if (!keepCode && !hasRecovery) return remove(dir);
+  if (!keepCode) for (const name of copies) if (!recovered(name)) remove(path.join(code, name));
   for (const f of fs.readdirSync(dir)) if (f !== "code") remove(path.join(dir, f));
+  if (hasRecovery) return code;
 }

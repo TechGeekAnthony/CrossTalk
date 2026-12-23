@@ -1064,7 +1064,7 @@ function drawAccess(box) {
     const pick = (now) => {
       saving = saving
         .then(() => call("/api/room-access", { room: r.id, ...now }))
-        .then(() => (note.textContent = accessNote({ ...now, sameTime: r.sameTime })))
+        .then(() => (note.textContent = accessNote({ ...r, ...now, sameTime: room().sameTime })))
         .catch((err) => {
           alert(err.message);
           if (room().id === r.id) drawProject();
@@ -1094,7 +1094,7 @@ function drawTeamOptions(box, r, pick) {
   };
   option("team", "checkbox", r.team, "Teamwork", "The AIs divide shared jobs, start their parts and can read new replies as they work. You can ask for a plan first. Each AI can also take up to two extra looks per message from you. This uses more of your plans.", (e) => pick({ team: e.target.checked }));
   if (!r.folder || r.coding) return;
-  if (!["claude", "codex"].every((id) => accessOf(r, id) === "both"))
+  if (!bothWriters(r))
     return void box.append(el("div", "team-title", "When Claude and Codex can both read and write in the folder, you can also pick whether they take turns there or work at the same time."));
   box.append(el("div", "team-title", "When Claude and Codex both change files here"));
   option("turns", "radio", !r.sameTime, "Take turns", "One waits while the other works. Best for changing files that are already there.", () => pick({ sameTime: false }));
@@ -2218,6 +2218,8 @@ $("composer").addEventListener("submit", async (e) => {
   closePrompts();
   const from = room().id;
   const sent = [...pending];
+  const sentReply = reply;
+  const remaining = (value) => value.startsWith(typed) ? value.slice(typed.length).trimStart() : value;
   if (state.settings.notify) askToNotify();
   try {
     await call("/api/send", { room: from, text: value, attachments: sent.map((p) => (p.kind === "folder" ? { kind: "folder", path: p.path } : { id: p.id })), ...(reply ? { replyTo: { id: reply.id, part: reply.part, answers: reply.answers } } : {}) });
@@ -2226,14 +2228,19 @@ $("composer").addEventListener("submit", async (e) => {
       dropPending(p);
     }
     if (draftRoom === from) {
-      text.value = text.value.startsWith(typed) ? text.value.slice(typed.length).trimStart() : text.value; // (what's typed since stays)
-      reply = null;
+      text.value = remaining(text.value);
+      if (reply === sentReply) reply = null;
       drawReply();
       text.placeholder = PLACEHOLDER;
       grow();
     } else {
-      // (another room was opened while it was being sent)
-      delete drafts[from];
+      // Switching rooms moves any follow-up text and its reply into the old room's draft.
+      const draft = drafts[from];
+      if (draft) {
+        draft.text = remaining(draft.text);
+        if (draft.reply === sentReply) draft.reply = null;
+        if (!draft.text && !draft.reply) delete drafts[from];
+      }
       keepDraft();
     }
     drawTray();
@@ -2720,11 +2727,18 @@ const ACCESS_NOTE = {
   both: "The AIs can change or replace anything in this folder, and CrossTalk can't undo it: keep a copy of what matters, or use git. Codex can also run commands in it (no internet). Claude is blocked from secret files like .env and keys; the other AIs can't be blocked from reading them, or Codex from changing them (CrossTalk tells you if it does).",
 };
 const accessOf = (r, id) => r.accessFor?.[id] ?? r.access;
+const bothWriters = (r) => ["claude", "codex"].every((id) => accessOf(r, id) === "both");
 const accessAgents = () => state.agents.filter((a) => a.status !== "soon");
 // What to know about what's picked: one note when it's the same for every AI, or what goes for each.
 function accessNote(now) {
-  const runs = !now.sameTime;
-  if (!Object.keys(now.accessFor ?? {}).length) return runs ? ACCESS_NOTE[now.access] : ACCESS_NOTE[now.access].replace(" Codex can also run commands in it (no internet).", "").replace(", or Codex from changing them (CrossTalk tells you if it does)", "");
+  const runs = !now.indirect && !(now.sameTime && bothWriters(now));
+  const via = now.indirect && ["claude", "codex"].some((id) => accessOf(now, id) === "both")
+    ? "This folder's name contains special characters. CrossTalk saves files for the AIs here, and Codex can't run programs that change files."
+    : "";
+  if (!Object.keys(now.accessFor ?? {}).length) {
+    const note = ACCESS_NOTE[now.access];
+    return runs ? note : [note.replace(" Codex can also run commands in it (no internet).", "").replace(", or Codex from changing them (CrossTalk tells you if it does)", ""), via].filter(Boolean).join(" ");
+  }
   const who = (a) => accessAgents().filter((x) => accessOf(now, x.id) === a);
   const names = (list) => list.map((a) => a.name).join(", ").replace(/, ([^,]+)$/, " and $1");
   const codexEdits = runs && who("both").some((a) => a.id === "codex");
@@ -2733,6 +2747,7 @@ function accessNote(now) {
   return [
     who("both").length && `${names(who("both"))} can change or replace anything in this folder, and CrossTalk can't undo it: keep a copy of what matters, or use git.`,
     codexEdits && "Codex can also run commands in it (no internet).",
+    via,
     adds.length && `${names(adds)} can only replace files the AIs added.`,
     told.length && `${names(told)} ${told.length > 1 ? "are" : "is"} told not to look in the folder, but can't be blocked from reading it.`,
     `Claude is blocked from secret files like .env and keys; the other AIs can't be blocked from reading them${codexEdits ? ", or Codex from changing them (CrossTalk tells you if it does)" : ""}.`,
@@ -2808,6 +2823,7 @@ function accessPicker(name, now, pick) {
 }
 
 function drawNewTeam() {
+  if (!bothWriters(newRoom)) newRoom.sameTime = false;
   $("room-warning").textContent = accessNote(newRoom);
   drawTeamOptions($("room-team"), newRoom, (now) => (Object.assign(newRoom, now), drawNewTeam()));
 }
@@ -2872,7 +2888,7 @@ $("room-pick").onclick = async () => {
   try {
     const r = await call("/api/pick-folder", {});
     if (r.cancelled) return;
-    newRoom = { ...newRoom, folder: r.path, session: null, past: [] };
+    newRoom = { ...newRoom, folder: r.path, indirect: r.indirect, session: null, past: [] };
     $("history-box").hidden = true;
     drawDialog();
     const { conversations } = await call("/api/claude-history", { folder: r.path });

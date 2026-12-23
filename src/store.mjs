@@ -22,12 +22,18 @@ function patiently(job, tries = 6) {
 // file put aside is added to `damaged` ({ file, kept }), to tell the owner. Throws only when the file can't be read or
 // moved: starting without it would write over it.
 export function readJson(file, { fits = (x) => x && typeof x === "object" && !Array.isArray(x), damaged = [] } = {}) {
+  let text;
   try {
-    const data = JSON.parse(patiently(() => fs.readFileSync(file, "utf8"), 12));
-    if (fits(data)) return data;
+    text = patiently(() => fs.readFileSync(file, "utf8"), 12);
   } catch (err) {
     if (err.code === "ENOENT") return null;
+    throw err; // A locked file may be perfectly good. Leave it in place for the next start.
   }
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {}
+  if (data !== undefined && fits(data)) return data;
   const { dir, name, ext } = path.parse(file);
   const stamp = new Date().toISOString().slice(0, 19).replace("T", " ").replaceAll(":", "-");
   let kept = path.join(dir, `${name}.damaged ${stamp}${ext}`);

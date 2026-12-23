@@ -125,8 +125,11 @@ export async function saveInFolder(files, folder, mayReplace = () => true, maySa
   const saved = [];
   const problems = [];
   const aside = [];
-  // (a file it saved itself, earlier in this same answer, is its own to replace)
-  const may = (to) => saved.some((x) => x.rel === to.rel) || mayReplace(to.rel, to.file);
+  // The owner can edit the first file while we're still making the next one.
+  const signatures = new Map();
+  const may = (to) => signatures.has(to.rel)
+    ? signatures.get(to.rel) === signature(fs.statSync(to.file)) || "changed"
+    : mayReplace(to.rel, to.file);
   for (const f of files) {
     if (!maySave()) break;
     try {
@@ -166,13 +169,15 @@ export async function saveInFolder(files, folder, mayReplace = () => true, maySa
       } finally {
         fs.rmSync(tmp, { force: true });
       }
+      const written = fs.statSync(to.file, { throwIfNoEntry: false });
+      signatures.set(to.rel, written ? signature(written) : null);
       saved.push({ rel: to.rel, replaced: to.exists });
       if (changed) aside.push({ rel: wanted, as: to.rel });
     } catch (err) {
       problems.push(`${String(f.name).slice(0, 120)} wasn't saved: ${err.code === "EPERM" || err.code === "EBUSY" || err.code === "EACCES" ? "another program has it open, or it's read-only" : String(err.message).split("\n")[0]}.`);
     }
   }
-  return { saved, problems, aside };
+  return { saved, problems, aside, signatures };
 }
 export const signature = (s) => `${s.size}|${s.mtimeMs}`;
 

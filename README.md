@@ -97,7 +97,7 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   last commit (with +/− counts, and each file's changes line by line), a commit button (files that look like they
   hold passwords or keys are left out unless you tick them), switching and making branches, and a link to the
   project's GitHub repository with **Push** and **Pull**. Pushing and pulling use git's own GitHub sign-in: CrossTalk
-  never sees your GitHub password.
+  never sees your GitHub password. If the selected folder disappears, CrossTalk stops the action and asks you to pick a folder again.
 - **AIs writing code together:** in a project that's a git repository, turn on "Let Claude and Codex write code here"
   in Project settings. Each gets its own copy of the project on its own branch (`crosstalk/claude`,
   `crosstalk/codex`) and can change only that copy, so they never overwrite each other's work or yours. They agree in
@@ -105,6 +105,8 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   settings you see each AI's changes and decide: **Merge** them into your branch, or **Update** an AI's copy with your
   newest work (that's how one AI gets another's merged work). Nothing reaches your branch without your click. Gemini
   and Grok read and review the work but don't write code yet, as their tools can't be kept to one folder.
+  If you clone the project again and CrossTalk sets older copies aside, deleting the room keeps those copies.
+  General shows where to find them.
 - **Memory:** notes every AI in a room gets with its messages, like "we use tabs, not spaces". Add them in Project
   settings (for this room or every room), or an AI saves one when something is worth remembering; you see each one and
   can remove it.
@@ -128,7 +130,8 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   and once when they finish. These checks use more of your plans. They can only read and reply. Turning Teamwork
   off stops the checks and lets work already underway continue.
 - **Questions with choices:** when an AI needs you to decide, it can give you buttons to click, with a last one for
-  writing your own answer. A click sends that choice only to the AI that asked, even if the button mentions another AI.
+  writing your own answer. Both kinds of answers go only to the AI that asked, even if the answer mentions another AI.
+  If that AI signs out, you can reconnect and answer the same question.
   Click × to put the question away.
 - **Files from the AIs, shown in the chat:** pictures (drawn as SVG), 3D models to turn around (`.obj`, `.stl`, `.ply`,
   `.dae`, `.gltf`), real PDF, Word, PowerPoint and Excel files (CrossTalk makes them on your PC from what the AI writes),
@@ -142,7 +145,9 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   other. The others answer at the same time. When CrossTalk saves a file for any AI, including a document for Claude or
   Codex, it keeps a file you added or changed during the answer and saves the AI's copy beside it under a new name.
   (Or let Claude and Codex **work at the same time**, when you make the room or later in **Project settings**: CrossTalk then saves their files too, so Codex
-  can't run programs there.) If you take away read or write access while an AI is working in the folder, CrossTalk
+  can't run programs there.) If either loses **Read and write**, this option turns off. In folders with special characters
+  such as parentheses in the path, CrossTalk saves files for both AIs even when they take turns. Codex can only run
+  read-only commands there. If you take away read or write access while an AI is working in the folder, CrossTalk
   stops that AI and tells you in the chat. Other AIs carry on, and anyone waiting starts with the new permissions.
   Turning **AIs writing code** on or off affects the next answer. Turning it off restores the room's usual folder
   permissions and shows them in the chat. CrossTalk lists what each AI changed and tells
