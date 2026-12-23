@@ -861,25 +861,26 @@ function viewerFor(page) {
   $("model-reload").hidden = $("model-folder").hidden = !page;
   $("model-download").hidden = Boolean(page);
 }
-async function openPage(name, id = room().id) {
+async function openPage(name, id = room().id, again = false) {
   const mine = ++opening;
+  const wanted = () => mine === opening && (!again || $("model-dialog").open); // (closed while it loaded again: it stays closed)
   try {
     const { page, name: called, online } = await call("/api/open-page", { room: id, name });
-    if (mine !== opening) return;
+    if (!wanted()) return;
     viewerFor({ room: id, name });
     closeModel?.();
     const host = $("model-view");
     host.classList.add("docs");
     $("model-name").textContent = called;
-    $("model-note").textContent = online ? "It asks for files from the internet, which stays off here. If something's missing, ask an AI to save them in the folder" : "Runs closed off: no internet, and it can't reach your chats or change your files";
+    $("model-note").textContent = online ? "It asks for files from the internet, which don't load here. If something's missing, ask an AI to save them in the folder" : `Runs closed off: it can't ${state.desktop ? "go online" : "load anything from the internet"}, reach your chats or change your files`;
     host.replaceChildren(viewers.pageFrame(called, page));
     closeModel = () => host.replaceChildren();
     if (!$("model-dialog").open) $("model-dialog").showModal();
   } catch (err) {
-    alert(err.message);
+    if (wanted()) alert(err.message);
   }
 }
-$("model-reload").onclick = () => pageOpen && openPage(pageOpen.name, pageOpen.room);
+$("model-reload").onclick = () => pageOpen && openPage(pageOpen.name, pageOpen.room, true);
 $("model-folder").textContent = `Show in ${EXPLORER}`;
 $("model-folder").onclick = () => pageOpen && showFile(pageOpen);
 async function openModel(a) {
@@ -921,15 +922,16 @@ const typeOf = (a) => (a.kind === "picture" ? "pictures" : a.kind === "model" ? 
 const ICON = { models: "🧊", folders: "📁", documents: "📄", code: "🧾", other: "📦" };
 let allFiles = [];
 let filesLoading = null;
+const PAGES_FIRST = 12; // (the newest ones; the rest after a click, so they don't bury what's shared in the chat)
 let pagesHere = { key: "", list: [] }; // the web pages in this room's folder, looked for again after each message
 async function loadPages() {
   const r = room();
   const key = `${r.id}|${r.folder}|${r.messages.at(-1)?.id}`;
   if (pagesHere.key === key) return;
-  pagesHere = { key, list: pagesHere.key.startsWith(`${r.id}|`) ? pagesHere.list : [] };
-  const { pages } = r.folder ? await call("/api/pages", { room: r.id }).catch(() => ({ pages: [] })) : { pages: [] };
+  pagesHere = pagesHere.key.startsWith(`${r.id}|`) ? { ...pagesHere, key } : { key, list: [] };
+  const { pages, total, partial } = r.folder ? await call("/api/pages", { room: r.id }).catch(() => ({ pages: [] })) : { pages: [] };
   if (pagesHere.key !== key) return;
-  pagesHere.list = pages;
+  Object.assign(pagesHere, { list: pages, missing: Boolean(partial) || total > pages.length });
   drawFiles();
 }
 
@@ -968,7 +970,8 @@ function drawFiles() {
   const pages = here && ["all", "code"].includes(type) && who.value === "all" && pagesHere.key.startsWith(`${room().id}|`) ? pagesHere.list.filter((p) => p.name.toLowerCase().includes(q)) : [];
   const count = list.length + pages.length;
   $("files-count").textContent = `${count} ${count === 1 ? "item" : "items"}`;
-  for (const p of pages) {
+  const shown = q || pagesHere.all ? pages : pages.slice(0, PAGES_FIRST);
+  for (const p of shown) {
     const item = el("div", "file-item");
     const info = el("div", "file-info");
     const actions = el("div", "file-actions");
@@ -983,6 +986,12 @@ function drawFiles() {
     item.title = p.name;
     box.append(item);
   }
+  if (pages.length > shown.length) {
+    const more = el("button", "files-more", `Show ${pages.length - shown.length} older web page${pages.length - shown.length === 1 ? "" : "s"}`);
+    more.type = "button";
+    more.onclick = () => ((pagesHere.all = true), drawFiles());
+    box.append(more);
+  } else if (pages.length && pagesHere.missing) box.append(el("p", "files-note", "This folder has a lot in it, so some web pages aren't listed. They still open when you click their name in the chat."));
   if (!count) box.append(el("p", "files-empty", allFiles.length ? "Nothing matches these filters." : "Pictures, 3D models and files shared in the chat show up here."));
   for (const f of list) {
     const item = el("div", "file-item");

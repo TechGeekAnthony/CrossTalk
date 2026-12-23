@@ -35,7 +35,7 @@ import { extractFiles, isStoredName, MODELS, readUpload, safeName, saveOutputs }
 import { choicesText, extractAsk } from "./ask.mjs";
 import { createPages, isPage, pagesIn, rootFor } from "./pages.mjs";
 import { ACCESS, accessOf, changedSince, changeNote, cleanAccessFor, inside, lookThrough, real, saveInFolder, signature, whyNotWritable } from "./access.mjs";
-import { effortName, listModels, loadChoices, runChoice, saveChoices, validChoice } from "./models.mjs";
+import { choiceLabel, goneFrom, listModels, loadChoices, runChoice, saveChoices, tokensText, validChoice } from "./models.mjs";
 import { readLimits } from "./limits.mjs";
 import { outOfUsage, outText } from "./usage.mjs";
 import { applySettings, loadSettings, saveSettings } from "./settings.mjs";
@@ -151,7 +151,6 @@ const MEDIA = { ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", 
 const PAGE_IN_FRAME = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 // (CrossTalk's version, shown in Settings)
 const VERSION = JSON.parse(fs.readFileSync(path.join(PUBLIC, "..", "package.json"), "utf8")).version;
-const tokensText = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M` : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n));
 const sizeText = (n) => (n < 1024 ? `${n} bytes` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
 export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextSize = 30, lookDelay = 3000, connector = realConnector, pickFolder = realPickFolder, showInFolder = realShowInFolder, voice: givenVoice, speech: givenSpeech, updates = null, desktop = null, version = VERSION, limitsReader = readLimits }) {
@@ -278,7 +277,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       messageCount: r.messages.length,
       firstMessage: r.messages[0]?.id,
       shared: r.shared.map((p) => ({ path: p, name: path.basename(p) || p })),
-      choices: Object.fromEntries(Object.entries(r.choices).map(([id, c]) => [id, c?.label ?? null])),
+      choices: Object.fromEntries(Object.entries(r.choices).map(([id, c]) => [id, choiceLabel(id, c)])),
       usage: r.usage,
       muted: r.muted,
       quiet: r.quiet,
@@ -308,7 +307,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       out: spent.get(a.id) ?? null,
       reads: a.reads ?? null,
       codes: Boolean(a.codes),
-      defaultChoice: defaults[a.id]?.label ?? null,
+      defaultChoice: choiceLabel(a.id, defaults[a.id]),
       install: a.install ?? null,
       login: a.login ?? null,
     })),
@@ -769,6 +768,13 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         activity.delete(k);
         return broadcast();
       }
+      // (its model or effort isn't offered anymore: the owner is told once what it answers with instead)
+      const choice = room.choices[id];
+      const gone = goneFrom(agent, choice);
+      if (choice && gone !== undefined && choice.told !== gone?.text) {
+        choice.told = gone?.text; // (not saved when there's nothing to tell)
+        if (gone) post(room, "system", gone.text);
+      }
       const rules = instructionsFor(room, agent);
       const rulesNow = rules ? digest(rules) : "";
       const mem = memoryText(memory, room.memory);
@@ -776,8 +782,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       // (the owner switched this AI to another model since its last answer here: it's told once, so a conversation
       // that another model had until now doesn't leave it unsure which model it is)
       const modelNow = pick.model ?? "";
-      const modelName = pick.model ? (room.choices[id]?.model ? room.choices[id].label.split(" · ")[0] : pick.model) : `${agent.name}'s default model`;
-      const switched = !look && started && s.model != null && s.model !== modelNow ? `Note: the owner just switched you to ${modelName}${s.modelName ? ` (from ${s.modelName})` : ""} for this room. Earlier answers in this conversation may have come from a different model; from now on you're ${modelName}. No need to mention the switch unless the owner asks.\n\n` : "";
+      const modelName = pick.model ? (choice?.model ? (choiceLabel(id, choice)?.split(" · ")[0] ?? pick.model) : pick.model) : `${agent.name}'s default model`;
+      const switched = !look && started && s.model != null && s.model !== modelNow ? `Note: ${gone?.model ? "the model the owner picked isn't offered anymore, so you're now switched" : "the owner just switched you"} to ${modelName}${s.modelName ? ` (from ${s.modelName})` : ""} for this room. Earlier answers in this conversation may have come from a different model; from now on you're ${modelName}. No need to mention the switch unless the owner asks.\n\n` : "";
       // (writing code: an AI that can is given its own copy of the project to work in; see coding.mjs)
       const code = await codingFor(room, agent);
       const cwd = code.writable ?? workDir(room, id);
@@ -873,6 +879,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       room.sessions[id] = { session: out.session ?? (moved ? null : s.session), seen, floor, tokenTotals, rules: rulesNow, memory: memNow, model: modelNow, modelName, cwd, coding: look ? s.coding : codeNow, ...(look ? { model: s.model, modelName: s.modelName } : {}) };
       if (!look) owed.delete(k);
       checkLimits(id, { thread: id === "codex" ? out.session : null });
+      if (id === "claude") checkVersions();
       activity.delete(k);
       // (stopped just as it finished: its answer isn't posted and its files aren't saved, as if it had stopped in time)
       const off = () => paused || job.off;
@@ -1271,7 +1278,23 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       broadcast();
     }
   }
-  const startupCheck = setTimeout(() => agents.filter(ready).forEach((a) => checkLimits(a.id)), 5000);
+  // Claude's models show the version they are today ("Opus 5.6"). That changes when Claude Code updates itself, so it's
+  // asked when CrossTalk starts, and after an answer if the last time was over an hour ago (no model runs for it).
+  async function checkVersions() {
+    const claude = byId("claude");
+    if (claude && ready(claude)) await modelsOf(claude, 60 * 60_000);
+  }
+  // (a list that changed can change what's shown on the left, so every window hears about it)
+  const lists = new Map(); // agent id → its list the last time
+  async function modelsOf(agent, maxAge) {
+    const now = await listModels(agent, { maxAge, cwd: home });
+    if (lists.get(agent.id) !== now) lists.set(agent.id, now), broadcast();
+    return now.models;
+  }
+  const startupCheck = setTimeout(() => {
+    agents.filter(ready).forEach((a) => checkLimits(a.id));
+    checkVersions();
+  }, 5000);
   startupCheck.unref?.();
 
   // ---------- search ----------
@@ -1442,7 +1465,9 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   // A file or folder named in the chat can be clicked to see it in File Explorer. Only what's inside this room's own
   // folders (its project, the ones shared in it, the AIs' copies of the project): an AI's message can't point anywhere
   // else on the PC, not through a shortcut to another folder either.
-  const placesIn = (room) => [...new Set([room.folder, ...room.shared, ...Object.values(room.worktrees ?? {}).map((w) => w.dir)])].filter((p) => p && fs.existsSync(p));
+  // (its project and the AIs' own copies of it, and with those the folders shared in the chat)
+  const ownPlaces = (room) => [room.folder, ...Object.values(room.worktrees ?? {}).map((w) => w.dir)].filter((p) => p && fs.existsSync(p));
+  const placesIn = (room) => [...new Set([room.folder, ...room.shared, ...ownPlaces(room)])].filter((p) => p && fs.existsSync(p));
   function placeOf(room, name) {
     const said = name.trim().replace(/^file:\/\/\//i, "").replace(/(:\d+){1,2}$|#L\d+(-L?\d+)?$/, ""); // (with or without a line: a.js:12, a.js#L12)
     if (!said || said.length > 400 || /[\u0000-\u001f"<>|*?]/.test(said) || /^[\\/]{2}/.test(said)) return null;
@@ -2146,7 +2171,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           if (!agent?.adapter || !agent.exe) return reply(res, 400, "That AI isn't set up yet.");
           let models;
           try {
-            models = (await listModels(agent)).models;
+            // (opening the list looks for new models, at most every 10 minutes)
+            models = await modelsOf(agent, url.pathname === "/api/models" ? 10 * 60_000 : Infinity);
           } catch (err) {
             return reply(res, 500, err.message);
           }
@@ -2154,12 +2180,11 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           const where = body.room == null ? null : roomById(String(body.room));
           if (body.room != null && !where) return reply(res, 400, "That room doesn't exist anymore.");
           const choices = where ? where.choices : defaults;
+          models = models.filter((m) => !m.hidden || m.id === choices[agent.id]?.model);
           if (url.pathname === "/api/models") return reply(res, 200, { models: models.map(({ id, name, efforts, def, credits, contexts }) => ({ id, name, efforts, def: def ?? null, credits: credits ?? null, contexts: contexts?.length > 1 ? contexts : null })), choice: choices[agent.id] ?? {} }, "application/json");
           const want = { model: body.model ? String(body.model) : null, effort: body.effort ? String(body.effort) : null, context: body.context ? Number(body.context) : null };
           if (!validChoice(models, want)) return reply(res, 400, `${agent.name} doesn't offer that.`);
-          const name = want.model ? models.find((m) => m.id === want.model).name : null;
-          const label = [name, want.effort ? effortName(want.effort) : null, want.context ? `${tokensText(want.context)} context` : null].filter(Boolean).join(" · ") || null;
-          if (want.model || want.effort || want.context) choices[agent.id] = { model: want.model, effort: want.effort, ...(want.context ? { context: want.context } : {}), label };
+          if (want.model || want.effort || want.context) choices[agent.id] = { model: want.model, effort: want.effort, ...(want.context ? { context: want.context } : {}), label: choiceLabel(agent.id, want) };
           else delete choices[agent.id];
           if (where) save(where);
           else saveChoices(home, defaults);
@@ -2268,9 +2293,13 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           const at = room && placeOf(room, String(body.name ?? ""));
           if (!at) return reply(res, 404, "That isn't there anymore. It may have been moved, renamed or deleted.");
           if (!isPage(at) || !fs.statSync(at).isFile()) return reply(res, 400, "Only web pages (.html) open here.");
-          return reply(res, 200, pages.open(rootFor(placesIn(room).filter((p) => !room.shared.includes(p)), at), at), "application/json");
+          try {
+            return reply(res, 200, await pages.open(rootFor(ownPlaces(room), at), at), "application/json");
+          } catch (err) {
+            return reply(res, 400, `CrossTalk can't open that page: ${err.message}.`);
+          }
         }
-        if (url.pathname === "/api/pages") return reply(res, 200, { pages: room?.folder ? await pagesIn(room.folder) : [] }, "application/json");
+        if (url.pathname === "/api/pages") return reply(res, 200, room?.folder ? await pagesIn(room.folder) : { pages: [], total: 0, partial: false }, "application/json");
         if (url.pathname === "/api/rooms/delete") {
           if (!room || room.id === "general") return reply(res, 400, "General can't be deleted.");
           await deleteRoom(room);

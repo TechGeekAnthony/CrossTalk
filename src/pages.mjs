@@ -5,7 +5,7 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { guarded, inside, lookThrough, placeFor, real } from "./access.mjs";
+import { inside, partsOf, placeFor, real, SKIP } from "./access.mjs";
 
 export const isPage = (name) => /\.html?$/i.test(name);
 
@@ -62,18 +62,33 @@ const rules = (own, sealed) =>
 // Does it ask for files from the internet? (They don't load here, so the window can say why it may look empty.)
 const ONLINE = /<(?:script|link|img)\b[^>]*\b(?:src|href)\s*=\s*["']?\s*(?:https?:)?\/\/|\bfrom\s*["']https?:\/\/|\bimport\s*\(?\s*["']https?:\/\/|"\s*:\s*"https?:\/\/[^"]+\.m?js|@import\s+(?:url\()?["']?https?:\/\//i;
 
+// (only the start of it: a page with a whole 3D scene inside can be huge)
+async function asksOnline(file) {
+  const h = await fs.promises.open(file);
+  try {
+    const start = Buffer.alloc(Math.min((await h.stat()).size, 2_000_000));
+    const { bytesRead } = await h.read(start, 0, start.length, 0);
+    return ONLINE.test(start.toString("utf8", 0, bytesRead));
+  } finally {
+    await h.close();
+  }
+}
+
 const MAX_OPEN = 20; // pages with an address at the same time: the oldest one's stops working
 
 export function createPages({ sealed = false } = {}) {
   const roots = new Map(); // a page's secret address → the folder it can load from
   return {
-    // A page gets an address nobody can guess, for as long as CrossTalk runs.
-    open(root, file) {
+    // A page gets an address nobody can guess, for as long as CrossTalk runs. (Throws with the reason when it's one
+    // `find` wouldn't give.)
+    async open(root, file) {
+      const rel = path.relative(real(root), file).split(path.sep);
+      placeFor(root, rel.join("/"));
+      const online = await asksOnline(file);
       const key = randomBytes(16).toString("hex");
       roots.set(key, real(root));
       if (roots.size > MAX_OPEN) roots.delete(roots.keys().next().value);
-      const rel = path.relative(real(root), file).split(path.sep);
-      return { page: `/page/${key}/${rel.map(encodeURIComponent).join("/")}`, name: rel.join("/"), online: ONLINE.test(fs.readFileSync(file, "utf8").slice(0, 2_000_000)) };
+      return { page: `/page/${key}/${rel.map(encodeURIComponent).join("/")}`, name: rel.join("/"), online };
     },
     // What's at this address, for a page that's open (null: nothing it may have).
     find(pathname, host) {
@@ -104,14 +119,36 @@ export function createPages({ sealed = false } = {}) {
   };
 }
 
-// The web pages in a folder, newest first (for the Files panel).
-export async function pagesIn(folder, most = 12) {
-  const all = (await lookThrough(folder).catch(() => null)) ?? new Map();
-  return [...all]
-    .filter(([rel]) => isPage(rel) && !guarded(rel))
-    .map(([name, s]) => ({ name, size: Number(s.split("|")[0]), at: Number(s.split("|")[1]) }))
-    .sort((a, b) => b.at - a.at)
-    .slice(0, most);
+// The web pages in a folder that open here, newest first (for the Files panel): { pages, total, partial }.
+// (`partial`: the folder is so big that it wasn't looked through to the end. It goes from the top down, so what's missing
+// is deep inside)
+export async function pagesIn(folder, { most = 200, limit = 100_000 } = {}) {
+  const found = [];
+  const dirs = [""];
+  let seen = 0;
+  let partial = false;
+  for (let i = 0; i < dirs.length && !partial; i++) {
+    for (const d of await fs.promises.readdir(path.join(folder, dirs[i]), { withFileTypes: true }).catch(() => [])) {
+      if (++seen > limit) {
+        partial = true;
+        break;
+      }
+      const name = dirs[i] ? `${dirs[i]}/${d.name}` : d.name;
+      if (d.isDirectory()) SKIP.has(d.name) || dirs.push(name);
+      else if (d.isFile() && isPage(name) && opens(name)) {
+        const s = await fs.promises.stat(path.join(folder, name)).catch(() => null);
+        if (s) found.push({ name, size: s.size, at: Math.floor(s.mtimeMs) });
+      }
+    }
+  }
+  return { pages: found.sort((a, b) => b.at - a.at).slice(0, most), total: found.length, partial };
+}
+function opens(name) {
+  try {
+    return name === name.trim() && Boolean(partsOf(name));
+  } catch {
+    return false;
+  }
 }
 
 // The folder a page may load from: the project it's in, or only the page's own folder when it's in a shared one (that can

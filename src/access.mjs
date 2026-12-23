@@ -58,16 +58,22 @@ export const guarded = (rel) => {
 export const guardedRules = (root) =>
   [...GUARDED_DIRS.flatMap((d) => [`${d}/**`, `**/${d}/**`]), ...[".env", ".env.*", ".mcp.json", ".npmrc", ".gitmodules", "*.pem", "*.key"].flatMap((f) => [f, `**/${f}`])].flatMap((p) => [`Edit(${root}/${p})`, `Write(${root}/${p})`]);
 
-// Where a file an AI wants to save goes: always inside the folder. Throws with the reason when it can't go there.
-export function placeFor(folder, name) {
-  const asked = String(name ?? "").trim().replace(/^\.[\\/]/, "");
-  const root = real(folder);
-  const wide = process.platform === "win32" && path.isAbsolute(asked) && inside(root, path.resolve(asked)) ? path.relative(root, path.resolve(asked)) : asked; // (its full location, inside the folder: fine)
+// A file's name inside a folder, in its parts. Throws with the reason when CrossTalk doesn't use a name like that.
+export function partsOf(wide) {
   const parts = wide.split(/[\\/]+/);
   if (!wide || parts.length > 20 || wide.length > 200) throw new Error("that isn't a file name CrossTalk can use");
   if (path.isAbsolute(wide) || /^[A-Za-z]:/.test(wide) || parts.includes("..")) throw new Error("it's outside this room's folder");
   for (const p of parts) if (!p || p === "." || /[<>:"|?*\u0000-\u001f\u007f]|[ .]$/.test(p) || /^(con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(\.|$)/i.test(p)) throw new Error("Windows can't use that file name");
   if (guarded(wide)) throw new Error("that file is a secret, or one your programs run: change it yourself");
+  return parts;
+}
+
+// Where a file an AI wants to save goes: always inside the folder. Throws with the reason when it can't go there.
+export function placeFor(folder, name) {
+  const asked = String(name ?? "").trim().replace(/^\.[\\/]/, "");
+  const root = real(folder);
+  const wide = process.platform === "win32" && path.isAbsolute(asked) && inside(root, path.resolve(asked)) ? path.relative(root, path.resolve(asked)) : asked; // (its full location, inside the folder: fine)
+  const parts = partsOf(wide);
   // (a link inside the folder can point out of it: the nearest folder that exists has to really be inside)
   const wanted = path.join(root, ...parts);
   let at = path.dirname(wanted);
@@ -183,7 +189,7 @@ export const signature = (s) => `${s.size}|${s.mtimeMs}`;
 
 // What's in the folder now: a Map of each file → its size and time, to see what an AI changed. (null: too many files
 // to look through each time)
-const SKIP = new Set([".git", "node_modules", ".venv", "venv", "__pycache__"]);
+export const SKIP = new Set([".git", "node_modules", ".venv", "venv", "__pycache__"]);
 export async function lookThrough(folder, limit = 20_000) {
   const files = new Map();
   const dirs = [""];

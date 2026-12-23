@@ -826,6 +826,8 @@ a.file:hover {
 .files-filters input { grid-column: 1 / -1; }
 .files-filters input, .files-filters select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 13px; }
 .files-list { flex: 1; overflow: auto; padding: 8px 10px 16px; display: flex; flex-direction: column; gap: 6px; }
+.files-note { color: var(--dim); font-size: 12px; margin: 2px 6px 8px; }
+.files-more { align-self: center; margin: 2px 0 8px; }
 .files-empty { color: var(--dim); font-size: 13px; text-align: center; margin: 30px 10px; }
 .file-item { display: flex; gap: 10px; padding: 8px; border-radius: 10px; border: 1px solid transparent; }
 .file-item:hover { background: var(--panel-2); border-color: var(--line); }
@@ -835,8 +837,8 @@ a.file:hover {
 .file-name { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-meta { color: var(--dim); font-size: 12px; margin-top: 2px; }
 .file-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.file-actions button { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 6px; padding: 2px 8px; font: inherit; font-size: 12px; cursor: pointer; }
-.file-actions button:hover { color: var(--text); border-color: var(--accent); }
+.file-actions button, .files-more { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 6px; padding: 2px 8px; font: inherit; font-size: 12px; cursor: pointer; }
+.file-actions button:hover, .files-more:hover { color: var(--text); border-color: var(--accent); }
 .msg.flash { animation: flash 1.8s ease; }
 @keyframes flash { 0%, 40% { background: #7c8cff33; } 100% { background: transparent; } }
 

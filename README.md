@@ -17,8 +17,12 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 - CrossTalk runs on your PC only. Nothing else on your network or the internet can reach it.
 - **Model and effort:** click an AI on the left to pick its model and how hard it thinks in the room you're in (more
   effort: slower and more careful, and more of your plan; Max and above say so). Settings has the models each new room
-  starts with. Models paid with usage credits (Claude's Fable) are marked, with where to buy the credits. Each AI offers only its own company's models: Gemini and Grok's tools can run other
-  companies' models too, but in CrossTalk Gemini is always Gemini and Grok is always Grok.
+  starts with. The names show the version (Opus 5.6). They come from each AI's own tool, so newer versions show up by
+  themselves once that tool is up to date: for Claude its newest Opus, Fable, Sonnet and Haiku, for the others every model
+  the tool lists. If a model or effort you picked isn't offered anymore, CrossTalk tells you what's used instead. Models
+  paid with usage credits (Claude's Fable) are marked, with where to buy the credits. Each AI offers only its own
+  company's models: Gemini and Grok's tools can run other companies' models too, but in CrossTalk Gemini is always Gemini
+  and Grok is always Grok.
 - **Tokens and context:** under each AI on the left, a bar shows how full its conversation in this room is (its context
   window, where its tool says how big that is), and clicking the AI shows the tokens it has used in the room. Codex can
   be set to its larger context window (more usage). Each AI's own tool reports these numbers with its answers.
@@ -144,7 +148,7 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 - **Web pages in a project:** when the AIs build a web page, a game or a 3D scene in a room's folder, click its name in the
   chat (or **Open** next to it) and it opens inside CrossTalk, with the scripts, pictures and models it uses from that
   folder. **Reload** shows the newest changes, and **Files** lists the pages in the folder. A page runs closed off: it can't
-  reach the internet or your chats, or change anything.
+  load anything from the internet (the desktop app keeps it offline altogether), see your chats, or change anything.
 - **What the AIs can do in a folder:** pick it when you make a room, or later in **Project settings**: **Read only** (the usual),
   **Write only** (add files without reading what's there) or **Read and write**, the same for every AI or one for each. Claude and Codex edit files in that
   folder themselves; Gemini and Grok can't be kept to one folder, so they write the file in their answer and CrossTalk

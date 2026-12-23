@@ -12,7 +12,7 @@ import { runInNewContext } from "node:vm";
 import { fileURLToPath } from "node:url";
 import { findMentions } from "../src/mentions.mjs";
 import { cleanUp } from "../src/voice.mjs";
-import { forgetModels, parseAgyModels, parseGrokModels, runChoice, validChoice } from "../src/models.mjs";
+import { choiceLabel, forgetModels, listModels, parseAgyModels, parseClaudeModels, parseGrokModels, runChoice, validChoice } from "../src/models.mjs";
 import { parseAgyUsage, parseClaudeUsage, parseCodexLimits } from "../src/limits.mjs";
 import { createApp } from "../src/app.mjs";
 import { NATURAL_VOICES, wav } from "../src/speech.mjs";
@@ -21,7 +21,8 @@ import { outOfUsage, outText } from "../src/usage.mjs";
 import { callNames, createListener, saysGoodbye } from "../public/listen.js";
 import { git, githubUrl, remoteInfo } from "../src/git.mjs";
 import { execFileSync, spawn } from "node:child_process";
-import { accessOf, changeNote, cleanAccessFor, guarded, placeFor, saveInFolder, whyNotWritable } from "../src/access.mjs";
+import { accessOf, changeNote, cleanAccessFor, guarded, placeFor, real, saveInFolder, whyNotWritable } from "../src/access.mjs";
+import { createPages, pagesIn } from "../src/pages.mjs";
 import { choicesText, extractAsk } from "../src/ask.mjs";
 import { followSteps } from "../src/steps.mjs";
 import { extractFiles, makeFile } from "../src/outputs.mjs";
@@ -68,6 +69,7 @@ function fakeAgents(mode) {
       ? {
           ...a,
           exe: process.execPath,
+          modelArgs: null, // (so Claude's models have no version, except in the test about that)
           adapter: { ...claudeAdapter, args: ({ session, isNew, fork, model, effort }) => [FAKE, a.name, typeof mode === "object" ? mode[a.id] : mode, isNew ? "new" : fork ? "fork" : "resume", session, model ?? "-", effort ?? "-"] },
         }
       : { ...a, exe: null },
@@ -986,6 +988,130 @@ test("Gemini and Grok offer only their own models, and always name one", async (
   assert.equal(validChoice(grok, { effort: "high" }), true);
 });
 
+// (Claude Code's own answer, cut short: which models it has now)
+const claudeSays = (models) => `${JSON.stringify({ type: "system" })}\n${JSON.stringify({ type: "control_response", response: { response: { models, account: {} } } })}\n`;
+const claudeHas = (version, efforts = ["low", "medium", "high"]) => [FAKE, "Claude", "say", claudeSays(["opus", "sonnet"].map((id) => ({ value: id, resolvedModel: `claude-${id}-${version}`, supportedEffortLevels: efforts })))];
+
+test("models show their version, and Claude's follow the one Claude Code uses now", async () => {
+  // (an older Claude Code doesn't say what "sonnet" is)
+  const now = parseClaudeModels(claudeSays([
+    { value: "default", resolvedModel: "claude-opus-5-6" },
+    { value: "opus", resolvedModel: "claude-opus-5-6", supportedEffortLevels: ["low", "high", "--bad"] },
+    { value: "fable", resolvedModel: "claude-fable-6", supportedEffortLevels: [] },
+    { value: "sonnet", displayName: "Sonnet" },
+    { value: "haiku", resolvedModel: "claude-haiku-4-5-20251001" },
+  ]));
+  assert.deepEqual(now.map((m) => [m.id, m.name]), [["opus", "Opus 5.6"], ["fable", "Fable 6"], ["sonnet", "Sonnet"], ["haiku", "Haiku 4.5"]]);
+  // (no levels is an answer too; not saying anything about them isn't, unless it does for the others)
+  assert.deepEqual(now.map((m) => m.efforts.length), [2, 0, 5, 5]);
+  assert.deepEqual(parseClaudeModels(claudeSays([{ value: "opus", supportsEffort: true, supportedEffortLevels: ["low"] }, { value: "haiku", resolvedModel: "claude-haiku-4-5" }])).map((m) => m.efforts.length), [1, 5, 5, 0]);
+  for (const nothing of ["error: unknown option\n{broken", claudeSays([]), claudeSays([{ value: "something-new", resolvedModel: "claude-something-1" }]), claudeSays("no")]) assert.deepEqual(parseClaudeModels(nothing), []);
+  // (Antigravity leaves the version out of some names)
+  assert.deepEqual(parseAgyModels("gemini-4-neon-high\tGemini Neon (High)\ngemini-helium-low\tGemini Helium (Low)\n").map((m) => m.name), ["Gemini 4 Neon", "Gemini Helium"]);
+
+  const agents = fakeAgents("echo");
+  const claude = agents.find((a) => a.id === "claude");
+  claude.modelArgs = claudeHas("5-5");
+  forgetModels("claude");
+  const t = await start("echo", { agents });
+  const live = new AbortController();
+  try {
+    const names = async () => (await (await t.post("/api/models", { id: "claude", room: "general" })).json()).models.map((m) => m.name);
+    const label = async () => (await (await fetch(`http://127.0.0.1:${t.port}/api/state`)).json()).rooms[0].choices.claude;
+    assert.deepEqual(await names(), ["Opus 5.5", "Fable", "Sonnet 5.5", "Haiku"]);
+    await t.post("/api/agent-choice", { id: "claude", room: "general", model: "opus", effort: "high" });
+    assert.equal(await label(), "Opus 5.5 · High");
+    // Claude Code updates itself: the same pick is the newer Opus. Opening the list is enough for every open window to
+    // hear about it, without picking it again.
+    let heard = "";
+    const events = await fetch(`http://127.0.0.1:${t.port}/api/events`, { signal: live.signal });
+    (async () => {
+      for await (const part of events.body.pipeThrough(new TextDecoderStream())) heard += part;
+    })().catch(() => {});
+    claude.modelArgs = claudeHas("5-6");
+    assert.deepEqual(await names(), ["Opus 5.5", "Fable", "Sonnet 5.5", "Haiku"]); // (looked up a moment ago)
+    (await listModels(claude)).at -= 11 * 60_000;
+    assert.deepEqual(await names(), ["Opus 5.6", "Fable", "Sonnet 5.6", "Haiku"]);
+    for (let i = 0; i < 60 && !heard.includes("Opus 5.6 · High"); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.match(heard, /Opus 5\.6 · High/);
+    // It can't say this time, or says nothing to go by: the list stays as it was.
+    for (const args of [[FAKE, "Claude", "fail"], [FAKE, "Claude", "say", claudeSays([])]]) {
+      claude.modelArgs = args;
+      await listModels(claude, { maxAge: 0 });
+      assert.equal(await label(), "Opus 5.6 · High");
+    }
+    // Asked for twice at once, it's looked up once.
+    claude.modelArgs = claudeHas("5-7");
+    const [one, two] = await Promise.all([listModels(claude, { maxAge: 0 }), listModels(claude, { maxAge: 0 })]);
+    assert.equal(one, two);
+    assert.equal(one.models[0].name, "Opus 5.7");
+  } finally {
+    live.abort();
+    await t.stop();
+    forgetModels("claude");
+  }
+});
+
+test("a model or effort that isn't offered anymore: the owner is told, and what's shown is what's used", async () => {
+  const agents = fakeAgents({ claude: "model", codex: "model", gemini: "model" });
+  const [claude, gemini] = ["claude", "gemini"].map((id) => agents.find((a) => a.id === id));
+  claude.modelArgs = claudeHas("5-5", ["low", "high", "max"]);
+  gemini.modelArgs = [FAKE, "Gemini", "say", "gemini-4-neon-high\tGemini Neon (High)\n"];
+  const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-codex-"));
+  const codexHas = (...models) => fs.writeFileSync(path.join(codexHome, "models_cache.json"), JSON.stringify({ models: models.map(([slug, visibility]) => ({ slug, display_name: slug.toUpperCase(), visibility, supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }], context_window: 272000, max_context_window: 872000 })) }));
+  codexHas(["gpt-7", "list"], ["gpt-6", "list"]);
+  const all = ["claude", "codex", "gemini"];
+  all.forEach(forgetModels);
+  const t = await start(null, { agents });
+  try {
+    await withEnv({ CODEX_HOME: codexHome }, async () => {
+      const labels = async () => (await (await fetch(`http://127.0.0.1:${t.port}/api/state`)).json()).rooms[0].choices;
+      const answers = async (n, text) => {
+        await t.send(text);
+        const s = await t.until((s) => all.every((id) => s.messages.filter((m) => m.from === id).length === n));
+        return { said: all.map((id) => s.messages.filter((m) => m.from === id).at(-1).text), told: s.messages.filter((m) => m.from === "system").map((m) => m.text) };
+      };
+      const ask = "@Claude @Codex @Gemini which model?";
+      for (const [id, pick] of [["claude", { model: "opus", effort: "max" }], ["codex", { model: "gpt-6", effort: "high", context: 872000 }], ["gemini", { model: "gemini-4-neon", effort: "high" }]]) assert.equal((await t.post("/api/agent-choice", { id, room: "general", ...pick })).status, 200, id);
+      assert.deepEqual(await labels(), { claude: "Opus 5.5 · Max", codex: "GPT-6 · High · 872K context", gemini: "Gemini 4 Neon · High" });
+      let now = await answers(1, ask);
+      assert.deepEqual(now, { said: ["model=opus effort=max", "model=gpt-6 effort=high", "model=gemini-4-neon-high effort=-"], told: [] });
+      // Codex stops offering a model: it isn't in the list for others, but where it was picked it stays.
+      const again = (id) => listModels(agents.find((a) => a.id === id), { maxAge: 0 });
+      const offered = async (id, room) => (await (await t.post("/api/models", { id, room })).json()).models.map((m) => m.id);
+      codexHas(["gpt-7", "list"], ["gpt-6", "hide"]);
+      await again("codex");
+      assert.deepEqual([await offered("codex", "general"), await offered("codex")], [["gpt-7", "gpt-6"], ["gpt-7"]]);
+      assert.equal((await t.post("/api/agent-choice", { id: "codex", model: "gpt-6" })).status, 400);
+      // All three lose what was picked.
+      claude.modelArgs = claudeHas("5-6", ["low", "high"]);
+      gemini.modelArgs = [FAKE, "Gemini", "say", "gemini-5-star-low\tGemini Star (Low)\n"];
+      codexHas(["gpt-7", "list"]);
+      for (const id of all) await again(id);
+      assert.deepEqual(await labels(), { claude: "Opus 5.6", codex: "High · 872K context", gemini: "Gemini 5 Star" });
+      now = await answers(2, ask);
+      assert.deepEqual(now.said, ["model=opus effort=-", "model=- effort=high", "model=gemini-5-star-low effort=-"]);
+      assert.deepEqual(now.told.sort(), [
+        "Codex doesn't offer GPT-6 anymore, so it answers with its default model here. Click Codex on the left to pick something else.",
+        "Gemini doesn't offer Gemini 4 Neon anymore, so it answers with Gemini 5 Star here, with the usual effort. Click Gemini on the left to pick something else.",
+        "Opus 5.6 doesn't have the Max effort, so Claude answers with its usual effort here. Click Claude on the left to pick something else.",
+      ]);
+      // (told once, not with every answer; and the pick is back by itself when it's offered again)
+      assert.equal((await answers(3, ask)).told.length, 3);
+      claude.modelArgs = claudeHas("5-6", ["low", "high", "max"]);
+      await again("claude");
+      assert.equal((await labels()).claude, "Opus 5.6 · Max");
+      now = await answers(4, ask);
+      assert.deepEqual([now.said[0], now.told.length], ["model=opus effort=max", 3]);
+    });
+  } finally {
+    await t.stop();
+    all.forEach(forgetModels);
+    fs.rmSync(codexHome, { recursive: true, force: true });
+  }
+  assert.equal(choiceLabel("claude", { model: "opus", label: "Opus 5.6 · Max" }), "Opus 5.6 · Max"); // (no list yet: as it was picked)
+});
+
 test("a model and effort picked for an AI go to its tool on every run, per room, and new rooms start with the defaults", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
   const t = await start("model", { home });
@@ -1246,7 +1372,8 @@ test("Codex can be set to its larger context window", async () => {
   assert.equal(validChoice(models, { model: "a", context: 872000 }), true);
   assert.equal(validChoice(models, { model: "a", context: 999999 }), false);
   assert.equal(validChoice(models, { model: "b", context: 500000 }), false, "only one size: nothing to choose");
-  assert.deepEqual(await runChoice({ id: "codex" }, { model: "a", context: 872000 }), { model: "a", effort: null, context: 872000 });
+  assert.deepEqual(await runChoice({ id: "codex" }, { model: "a", context: 872000 }, models), { model: "a", effort: null, context: 872000 });
+  assert.deepEqual(await runChoice({ id: "codex" }, { model: "b", context: 872000 }, models), { model: "b", effort: null, context: null });
   assert.deepEqual(await runChoice({ id: "claude" }, { model: "opus", context: 872000 }), { model: "opus", effort: null, context: null });
 });
 const has = (args, ...want) => assert.ok(args.join(" ").includes(want.join(" ")), `${want.join(" ")} in ${args.join(" ")}`);
@@ -3732,11 +3859,55 @@ test("a web page in a room's folder opens with the files it uses, and gets nothi
       assert.equal(outside.status, 403);
       assert.deepEqual((await (await t.post("/api/pages", { room: id })).json()).pages.map((p) => p.name).sort(), ["index.html", "online.html"]);
       assert.deepEqual((await (await t.post("/api/pages", { room: "general" })).json()).pages, []);
+      // (the room's own folder, shared in the chat as well: a page can still use what's next to its own folder)
+      put("my parts/room.html", '<script src="walls.js"></script><script src="../top.js"></script>');
+      put("top.js", "let top = 1;");
+      await t.post("/api/pick-folder", {});
+      assert.equal((await t.post("/api/send", { room: id, text: "look", attachments: [{ kind: "folder", path: folder }] })).status, 200);
+      await t.until((s) => s.messages.some((m) => m.from === "claude") && !Object.keys(s.activity).length, 8000, id); // (or it still runs in the folder when that goes away)
+      const deeper = await (await t.post("/api/open-page", { room: id, name: "my parts/room.html" })).json();
+      assert.equal(deeper.name, "my parts/room.html");
+      assert.equal((await fetch(url(deeper.page.replace("my%20parts/room.html", "top.js")))).status, 200);
+      fs.rmSync(path.join(folder, "my parts", "room.html"));
+      // (too deep to be served: it isn't listed, and opening it says why)
+      const deep = path.join(folder, ...Array(20).fill("d"));
+      fs.mkdirSync(deep, { recursive: true });
+      fs.writeFileSync(path.join(deep, "index.html"), "deep");
+      assert.deepEqual((await (await t.post("/api/pages", { room: id })).json()).pages.map((p) => p.name).sort(), ["index.html", "online.html"]);
+      const no = await t.post("/api/open-page", { room: id, name: `${"d/".repeat(20)}index.html` });
+      assert.deepEqual([no.status, await no.text()], [400, "CrossTalk can't open that page: that isn't a file name CrossTalk can use."]);
+      fs.rmSync(path.join(folder, "d"), { recursive: true, force: true });
     } finally {
       await t.stop();
     }
   }
   fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
+test("a folder's web pages are found in a very big folder too, and a huge page is only read at its start", async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-pages-"));
+  try {
+    fs.mkdirSync(path.join(folder, "a", "deep"), { recursive: true });
+    for (let i = 0; i < 15; i++) fs.writeFileSync(path.join(folder, `p${i}.html`), "x"), fs.utimesSync(path.join(folder, `p${i}.html`), 1000 + i, 1000 + i);
+    for (let i = 0; i < 30; i++) fs.writeFileSync(path.join(folder, "a", `${i}.txt`), "x");
+    fs.writeFileSync(path.join(folder, "a", "deep", "far.html"), "x");
+    const all = await pagesIn(folder);
+    assert.deepEqual([all.pages.length, all.total, all.partial], [16, 16, false]);
+    // (more than fit in the list: the newest ones, and how many there are)
+    const few = await pagesIn(folder, { most: 3 });
+    assert.deepEqual([few.pages.map((p) => p.name), few.total], [["a/deep/far.html", "p14.html", "p13.html"], 16]);
+    // (too much to look through: what's near the top, and that it isn't everything)
+    const some = await pagesIn(folder, { limit: 20 });
+    assert.deepEqual([some.pages.length, some.partial], [15, true]);
+    const online = '<script src="https://example.com/three.js"></script>';
+    const pages = createPages();
+    fs.writeFileSync(path.join(folder, "big.html"), online + "x".repeat(3_000_000));
+    assert.equal((await pages.open(folder, real(path.join(folder, "big.html")))).online, true);
+    fs.writeFileSync(path.join(folder, "big.html"), "x".repeat(3_000_000) + online);
+    assert.equal((await pages.open(folder, real(path.join(folder, "big.html")))).online, false);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test("a file named in the chat can be shown in File Explorer, but only one in this room's own folders", async () => {

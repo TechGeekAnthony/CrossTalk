@@ -402,6 +402,8 @@ export const AGENTS = [
     // (its own installer puts it here, and CrossTalk looks here before the PATH change reaches it)
     knownPaths: () => [path.join(os.homedir(), ".local", "bin", isWindows ? "claude.exe" : "claude")],
     statusArgs: ["auth", "status"],
+    // (asks how it's set up, to know which version "opus" is today: see models.mjs)
+    modelArgs: ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--restricted", "--strict-mcp-config", "--no-session-persistence"],
     signInArgs: ["auth", "login"],
     installers: () =>
       isWindows
@@ -450,6 +452,7 @@ export const AGENTS = [
         ? [path.join(process.env.LOCALAPPDATA ?? "", "agy", "bin", "agy.exe"), path.join(process.env.LOCALAPPDATA ?? "", "Programs", "agy", "agy.exe"), path.join(os.homedir(), ".antigravity", "bin", "agy.exe"), path.join(os.homedir(), ".local", "bin", "agy.exe")]
         : [path.join(os.homedir(), ".local", "bin", "agy"), "/usr/local/bin/agy", "/opt/homebrew/bin/agy"],
     statusArgs: ["login", "--status"],
+    modelArgs: ["models"],
     signInArgs: ["login"],
     installers: () =>
       isWindows
@@ -469,6 +472,7 @@ export const AGENTS = [
     login: "grok login",
     knownPaths: () => [path.join(process.env.GROK_HOME || path.join(os.homedir(), ".grok"), "bin", isWindows ? "grok.exe" : "grok")],
     // (Grok has no command that says whether you're signed in; its sign-in leaves auth.json in its folder)
+    modelArgs: ["models"],
     signedInCheck: () => fs.existsSync(path.join(process.env.GROK_HOME || path.join(os.homedir(), ".grok"), "auth.json")),
     signInArgs: ["login"],
     installers: () =>

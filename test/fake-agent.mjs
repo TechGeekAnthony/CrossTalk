@@ -30,6 +30,7 @@
 //   code      writes <name>-was-here.txt where it runs and says which folder that was
 //   memory    answers with the memory notes it was given ("none" if none); asked to "remember X", saves X in a
 //             memory block
+//   say       writes what comes after it, as it is (a tool's own list of models)
 //   status-in / status-out   answers a sign-in check the way Claude Code does (signed in / not)
 
 import fs from "node:fs";
@@ -39,6 +40,10 @@ if (mode?.startsWith("status-")) {
   const yes = mode === "status-in";
   process.stdout.write(JSON.stringify({ loggedIn: yes }) + "\n");
   process.exit(yes ? 0 : 1);
+}
+if (mode === "say") {
+  process.stdout.write(how);
+  process.exit(0);
 }
 const prompt = fs.readFileSync(0, "utf8");
 const chat = prompt.split("--- Chat ---\n")[1]?.split("\n--- End ---")[0] ?? "";
