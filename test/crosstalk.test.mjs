@@ -873,7 +873,23 @@ test("a message with no @mention goes to every AI; one with nothing to add stays
     await new Promise((r) => setTimeout(r, 300));
     const after = await t.state();
     assert.deepEqual(after.messages.map((m) => m.from), ["owner", "claude"]); // (Codex's PASS isn't shown)
+    assert.deepEqual(after.messages[0].passed, ["codex"]); // (the window says it had nothing to add)
+    await t.send("@Codex and you?");
+    const later = await t.until((s) => s.messages.some((m) => m.from === "codex"));
+    assert.deepEqual(later.messages[0].passed, ["codex"], "an answer to a later message doesn't change that");
+    assert.equal(later.messages.find((m) => m.text === "@Codex and you?").passed, undefined);
     assert.match(after.messages[1].text, /Claude heard: \[Owner\] what do you all think\?/);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("when the owner greets everyone, every AI is told to answer", async () => {
+  const agents = scripted("claude", 'say(/greets everyone[^\\n]*always answer/.test(prompt) ? "told to" : "not told")');
+  const t = await start(null, { agents });
+  try {
+    await t.send("Hi everyone");
+    assert.equal((await done(t, "general")).messages.find((m) => m.from === "claude").text, "told to");
   } finally {
     await t.stop();
   }
@@ -3572,6 +3588,7 @@ test("teamwork: one AI plans, the others answer the plan on a look, and then it 
     await t.send("make a street together");
     const s = await t.until((s) => s.messages.some((m) => /make the street\./.test(m.text) && m.from === "codex") && s.messages.some((m) => /make the sky\.$/.test(m.text) && m.from === "gemini"));
     assert.ok(!s.messages.some((m) => /PASS/.test(m.text)));
+    assert.ok(!s.messages.some((m) => m.passed?.length), "they had something to add after all");
     await quietFor(1200);
     // (Claude reads their answers once; nobody is asked more than twice, and then nothing runs)
     assert.equal(kinds("claude"), "else plan look");

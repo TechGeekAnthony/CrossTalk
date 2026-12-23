@@ -441,6 +441,9 @@ function messageRow(m) {
   if (m.text) body.append(richText(m.text));
   if (m.attachments?.length) body.append(attachmentsView(m.attachments));
   if (m.ask && m.ask.answer !== "closed") body.append(askView(m));
+  // (the AIs that read it and stayed quiet, so nobody wonders whether they're stuck)
+  const quiet = (m.passed ?? []).map((id) => agentById(id)?.name).filter(Boolean);
+  if (quiet.length) body.append(el("div", "passed", `${[quiet.slice(0, -1).join(", "), quiet.at(-1)].filter(Boolean).join(" and ")} read this and had nothing to add`));
   row.dataset.id = m.id;
   row.append(avatar(a.name, a.color), body);
   return row;
@@ -484,6 +487,10 @@ function drawRooms() {
     }
     li.title = r.folder ?? r.name;
     li.onclick = () => openRoom(r.id);
+    li.oncontextmenu = (e) => {
+      e.preventDefault();
+      showRoomMenu(r, e.clientX, e.clientY);
+    };
     list.append(li);
   }
   const r = room();
@@ -2947,11 +2954,41 @@ for (const b of exportMenu.querySelectorAll("button")) {
   };
 }
 
-$("delete-room").onclick = () => {
-  const r = room();
+$("delete-room").onclick = () => deleteRoom(room());
+function deleteRoom(r) {
   const ok = confirm(`Delete the room "${r.name}", its chat and CrossTalk's copies of attachments used only here?${r.folder ? `\n\nThe project folder itself (${r.folder}) isn't touched${r.claudeFrom ? ", and neither is your original Claude Code conversation" : ""}.` : ""}\n\nThis can't be undone.`);
   if (ok) call("/api/rooms/delete", { room: r.id }).catch((err) => alert(err.message));
-};
+}
+
+// Right-click a room in the list: its menu, where the mouse is. (On the page itself, not in the list: the list is drawn
+// again whenever something changes.)
+let roomMenu = null;
+function closeRoomMenu() {
+  roomMenu?.remove();
+  roomMenu = null;
+}
+function showRoomMenu(r, x, y) {
+  closeRoomMenu();
+  roomMenu = el("div", "menu room-menu");
+  roomMenu.setAttribute("role", "menu");
+  const b = el("button", "bad", r.id === "general" ? "General can't be deleted" : "Delete room");
+  b.type = "button";
+  b.setAttribute("role", "menuitem");
+  b.disabled = r.id === "general"; // (there's always one room)
+  b.onclick = () => {
+    closeRoomMenu();
+    deleteRoom(r);
+  };
+  roomMenu.append(b);
+  document.body.append(roomMenu);
+  const size = roomMenu.getBoundingClientRect();
+  roomMenu.style.left = `${Math.max(8, Math.min(x, innerWidth - size.width - 8))}px`;
+  roomMenu.style.top = `${Math.max(8, Math.min(y, innerHeight - size.height - 8))}px`;
+}
+document.addEventListener("pointerdown", (e) => roomMenu && !roomMenu.contains(e.target) && closeRoomMenu());
+document.addEventListener("keydown", (e) => e.key === "Escape" && closeRoomMenu());
+document.addEventListener("wheel", closeRoomMenu, { passive: true });
+window.addEventListener("blur", closeRoomMenu);
 
 
 // ---------- plan limits and usage alerts ----------

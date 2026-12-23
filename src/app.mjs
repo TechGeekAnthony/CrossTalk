@@ -47,6 +47,7 @@ import { branchDiff, branchWork, ensureWorktree, mergeBranch, removeWorktree, sa
 const OPEN = [
   "The owner's message doesn't @mention anyone, so it went to the AIs that answer the whole room.",
   "Answer if it's a question or request for the group, if it's meant for you, or if you have something useful to add.",
+  "If the owner greets everyone or checks who's here, always answer, even if the others already did: one short line is enough.",
   "If the owner is clearly talking to a different AI (for example \"Codex, ...\" or \"this is for ChatGPT\"), or you have nothing to add, reply with exactly: PASS",
   "",
   "",
@@ -412,6 +413,9 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     }
     if (voice) m.voice = true;
     if (ask) m.ask = ask;
+    // (an AI that had nothing to add to the owner's message, and has now)
+    const quiet = byId(from) && room.messages.findLast((x) => x.from === "owner");
+    if (quiet?.passed?.includes(from)) quiet.passed = quiet.passed.filter((x) => x !== from);
     room.messages.push(m);
     save(room);
     broadcast();
@@ -918,7 +922,13 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         if (full) post(room, "system", `${agent.name} wanted to save ${saved.length ? "more " : ""}to this room's memory, but it's full (${MAX_NOTES} notes). Remove some in Project settings first.`);
         return saved.length > 0 || full;
       };
-      if (open && !ask && !files.length && !toSave.length && (!text || PASS.test(text))) return [remembered(), tellWork()].some(Boolean) || silent(); // (nothing to add: stays quiet)
+      if (open && !ask && !files.length && !toSave.length && (!text || PASS.test(text))) {
+        // (nothing to add: it stays quiet, and the window says so under the owner's message. No chat message: the other
+        // AIs would have to read it)
+        const read = !look && fresh.findLast((m) => m.from === "owner");
+        if (read && !read.passed?.includes(id)) read.passed = [...(read.passed ?? []), id];
+        return [remembered(), tellWork()].some(Boolean) || silent();
+      }
       const made = files.length ? await saveOutputs(files, filesDir) : { attachments: [], problems: [] };
       if (off()) return tellWork() || silent();
       if (!text && !ask && !made.attachments.length) return [remembered(), tellWork(), ...made.problems.map((p) => post(room, "system", `From ${agent.name}: ${p}`))].some(Boolean) || post(room, "system", `${agent.name} answered with an empty message.`);

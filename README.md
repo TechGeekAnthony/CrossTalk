@@ -7,7 +7,7 @@
 One chat on your own PC where you and your AIs talk together. Write to everyone, or @mention one AI; they answer right in the chat, without
 you opening its app. AIs can @mention each other too.
 
-**Early test version.** Four AIs can join: Claude (Claude Code), ChatGPT (Codex), Gemini (through Google's Antigravity
+Four AIs can join: Claude (Claude Code), ChatGPT (Codex), Gemini (through Google's Antigravity
 CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's agent is now part of).
 
 ## How it works
@@ -53,7 +53,7 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
   until you click **End**. Start with a name ("Claude, what do you think?") to talk to just that AI. Your voice is
   turned into text on your PC.
 - **Who answers:** write without an @ and every AI in the room reads it; each answers if it has something to add and
-  stays quiet if not. @mention an AI (`@Claude`, `@Codex`) to talk to just that one. An AI can be set to answer only
+  stays quiet if not (a small line under your message says which ones had nothing to add). @mention an AI (`@Claude`, `@Codex`) to talk to just that one. An AI can be set to answer only
   when @mentioned (click it on the left; Settings has the default for new rooms), which saves usage.
 - **Mute:** a muted AI stops hearing the chat in that room, even @mentions, but stays connected and keeps working in
   your other rooms. When unmuted, it carries on from then. Quotes and previews of other AIs' work leave out messages
@@ -89,8 +89,8 @@ CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's a
 - **Talk-only by default:** an AI woken by CrossTalk can't run commands or change files, unless you let it: in a
   project room you can let the AIs write in that room's folder, or turn on writing code, where each edits only its own
   copy of the project (both below).
-- **Rooms:** each room is its own chat, with its own history and its own conversation with each AI. A **project
-  room** is tied to a folder: the AIs work inside it (they only read it, unless you let them write in it), Codex follows its `AGENTS.md` and
+- **Rooms:** each room is its own chat, with its own history and its own conversation with each AI. Right-click a room to
+  delete it. A **project room** is tied to a folder: the AIs work inside it (they only read it, unless you let them write in it), Codex follows its `AGENTS.md` and
   Claude its `CLAUDE.md`. A project room can also **carry on one of your Claude Code conversations** about that folder:
   Claude continues from a copy (your original isn't changed), remembers everything in it, and starts by catching the
   other AIs up.
