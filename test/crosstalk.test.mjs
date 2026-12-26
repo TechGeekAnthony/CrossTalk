@@ -118,6 +118,19 @@ async function start(mode, options = {}) {
   return { port, secret, send, post, state, until, stop, home };
 }
 
+test("Local AI is a coming-soon note below Grok, separate from the available AIs", async () => {
+  const t = await start("echo");
+  try {
+    const page = await (await fetch(`http://127.0.0.1:${t.port}/`)).text();
+    const note = page.match(/<ul id="agents"[^>]*><\/ul>\s*(.*?)<div id="shared-box"/s)?.[1] ?? "";
+    assert.match(note, /Local AI.*Coming soon/s);
+    assert.doesNotMatch(note, /<button|<a\b|tabindex|onclick/);
+    assert.deepEqual((await t.state()).agents.map((a) => a.id), ["claude", "codex", "gemini", "grok"]);
+  } finally {
+    await t.stop();
+  }
+});
+
 test("closing finishes even while a browser keeps an idle connection open", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
   const app = createApp({ home, agents: fakeAgents("echo"), limitsReader: async () => ({ unavailable: "test", at: Date.now() }) });

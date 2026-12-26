@@ -11,6 +11,7 @@ you opening its app. AIs can @mention each other too.
 
 Four AIs can join: Claude (Claude Code), ChatGPT (Codex), Gemini (through Google's Antigravity
 CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's agent is now part of).
+The **Local AI** entry below Grok is marked **Coming soon**. Local models aren't available yet.
 
 ## How it works
 

@@ -78,6 +78,14 @@ body {
 .agent:hover {
   background: var(--panel-2);
 }
+.agent.local-soon {
+  cursor: default;
+  background: none;
+}
+.local-soon .avatar {
+  background: var(--owner);
+  color: var(--accent);
+}
 .agent .who {
   display: flex;
   flex-direction: column;
