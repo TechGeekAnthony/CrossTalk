@@ -4,6 +4,7 @@
 
 import { execFile, spawn } from "node:child_process";
 import path from "node:path";
+import { inWindows } from "./find.mjs";
 
 const WINDOWS_PICKER = [
   "Add-Type -AssemblyName System.Windows.Forms",
@@ -29,7 +30,7 @@ function ask(cmd, args) {
 
 // The folder the user picked, or null if they closed the picker.
 export function pickFolder() {
-  if (process.platform === "win32") return ask("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", WINDOWS_PICKER]);
+  if (process.platform === "win32") return ask(inWindows("powershell.exe"), ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", WINDOWS_PICKER]);
   if (process.platform === "darwin") return ask("osascript", ["-e", 'POSIX path of (choose folder with prompt "Pick a folder to share with the AIs in CrossTalk")']);
   return ask("zenity", ["--file-selection", "--directory", "--title=Pick a folder to share with the AIs in CrossTalk"]);
 }

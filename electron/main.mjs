@@ -6,6 +6,7 @@
 // CrossTalk's page only (for dictation), notifications too (usage alerts), and every other permission is refused.
 
 import { app, BrowserWindow, dialog, Menu, session, shell } from "electron";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -81,12 +82,13 @@ let win = null;
 let quitting = false; // (set once CrossTalk is really quitting, so the close button stops minimizing it)
 let crosstalk = null;
 let origin = "";
+const windowKey = randomBytes(24).toString("hex"); // (only this window gets the chats: see app.mjs)
 
 // Is something already answering on this port, and is it CrossTalk (started with `npm start`)?
 async function crosstalkAt(port) {
   try {
     const page = await (await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(2000) })).text();
-    return page.includes('name="crosstalk-secret"');
+    return page.includes('name="crosstalk-secret"') || page.startsWith("Open CrossTalk with the link");
   } catch {
     return false;
   }
@@ -103,6 +105,7 @@ async function start() {
     agents,
     updates,
     desktop,
+    windowKey,
     version: app.getVersion(),
     // (the PC's own folder picker, in front of CrossTalk's window)
     pickFolder: async () => {
@@ -142,6 +145,12 @@ async function start() {
   // A 3D page can hold the mouse to look around, until Esc)
   ses.setPermissionRequestHandler((wc, permission, done, details) => done(ours(details.requestingUrl) && (permission === "notifications" || permission === "pointerLock" || (permission === "media" && !details.mediaTypes?.includes("video")))));
   ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => ours(requestingOrigin) && (permission === "notifications" || (permission === "media" && details?.mediaType !== "video")));
+
+  // (never for the address of a web page an AI made)
+  ses.webRequest.onBeforeSendHeaders({ urls: [`${origin}/*`] }, ({ url, requestHeaders }, done) => {
+    if (!new URL(url).pathname.startsWith("/page/")) requestHeaders["X-Crosstalk-Window"] = windowKey;
+    done({ requestHeaders });
+  });
 
   // (a web page an AI made can't reach the internet: its rules stop everything but calls between browsers (WebRTC), which
   // ignore them. The window only ever needs CrossTalk itself, so anything else is sent to a proxy that isn't there)

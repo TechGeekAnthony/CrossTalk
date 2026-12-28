@@ -27,7 +27,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { guardedRules } from "./access.mjs";
-import { onPath } from "./find.mjs";
+import { inWindows, onPath } from "./find.mjs";
 
 const isWindows = process.platform === "win32";
 
@@ -42,7 +42,7 @@ const toolError = (message) => Object.assign(new Error(message), { fromTool: tru
 // A folder in Claude Code's own way of writing it in a permission rule: //c/Users/… on Windows, //home/… elsewhere.
 export const rulePath = (dir) => `//${path.resolve(dir).replace(/\\/g, "/").replace(/^([A-Za-z]):/, (m, d) => d.toLowerCase()).replace(/^\/+/, "")}`;
 // (Codex can't be stopped this way; the window says so.)
-export const SECRET_FILES = ["Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)", "Read(**/*.key)", "Read(**/id_rsa*)", "Read(**/id_ed25519*)", "Read(**/.ssh/**)"];
+export const SECRET_FILES = ["Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)", "Read(**/*.key)", "Read(**/*.pfx)", "Read(**/*.p12)", "Read(**/*.kdbx)", "Read(**/id_rsa*)", "Read(**/id_dsa*)", "Read(**/id_ecdsa*)", "Read(**/id_ed25519*)", "Read(**/.ssh/**)", "Read(**/.aws/**)", "Read(**/.kube/**)", "Read(**/.gnupg/**)", "Read(**/.npmrc)", "Read(**/.netrc)", "Read(**/_netrc)", "Read(**/.pypirc)", "Read(**/.git-credentials)"];
 
 // A conversation carried on from Claude Code (a project room) starts as a copy: --resume <its id> --fork-session, so
 // the original conversation in Claude Code is never changed. Claude answers with the copy's new id.
@@ -407,7 +407,7 @@ export const AGENTS = [
     signInArgs: ["auth", "login"],
     installers: () =>
       isWindows
-        ? [{ exe: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex"] }]
+        ? [{ exe: inWindows("powershell.exe"), args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex"] }]
         : [{ exe: "bash", args: ["-c", "curl -fsSL https://claude.ai/install.sh | bash"] }],
   },
   {
@@ -456,7 +456,7 @@ export const AGENTS = [
     signInArgs: ["login"],
     installers: () =>
       isWindows
-        ? [{ exe: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "$f = Join-Path $env:TEMP 'agy-install.ps1'; irm https://antigravity.google/cli/install.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f; Remove-Item $f"] }]
+        ? [{ exe: inWindows("powershell.exe"), args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "$f = Join-Path $env:TEMP 'agy-install.ps1'; irm https://antigravity.google/cli/install.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f; Remove-Item $f"] }]
         : [{ exe: "bash", args: ["-c", "curl -fsSL https://antigravity.google/cli/install.sh | bash"] }],
   },
   {
@@ -478,7 +478,7 @@ export const AGENTS = [
     installers: () =>
       isWindows
         ? [
-            { exe: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://x.ai/cli/install.ps1 | iex"] },
+            { exe: inWindows("powershell.exe"), args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://x.ai/cli/install.ps1 | iex"] },
           ]
         : [{ exe: "bash", args: ["-c", "curl -fsSL https://x.ai/cli/install.sh | bash"] }],
   },
@@ -507,10 +507,13 @@ export async function detectAgents(list = AGENTS) {
 
 // The environment an AI starts with: CrossTalk's own, minus what would change how the tool behaves. Claude Code
 // refuses to start inside another Claude Code session, and an ANTHROPIC_API_KEY would make it bill that key instead of
-// the user's plan.
+// the user's plan. Passwords and keys for other things (GitHub, a cloud) aren't an AI's business either: only the AI
+// companies' own stay, as a tool may be set up with one.
+const PASSWORD = /(^|_)(TOKEN|SECRET|PASSWORD|PASSWD|PAT|CREDENTIALS?|(API|ACCESS|PRIVATE|SECRET|ACCOUNT|AUTH)_?KEY)(_ID)?$/i;
+const MAKERS_OWN = /^(CLAUDE|ANTHROPIC|OPENAI|CODEX|GOOGLE|GEMINI|ANTIGRAVITY|AGY|XAI|GROK)_/i;
 export function cleanEnv() {
   const env = { ...process.env };
-  for (const k of Object.keys(env)) if (k === "CLAUDECODE" || k.startsWith("CLAUDE_CODE_") || k === "ANTHROPIC_API_KEY") delete env[k];
+  for (const k of Object.keys(env)) if (k === "CLAUDECODE" || k.startsWith("CLAUDE_CODE_") || k === "ANTHROPIC_API_KEY" || (PASSWORD.test(k) && !MAKERS_OWN.test(k))) delete env[k];
   return env;
 }
 
@@ -527,7 +530,7 @@ function cmdQuote(a) {
 
 export function killTree(child) {
   if (child.exitCode !== null || !child.pid) return;
-  if (isWindows) execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
+  if (isWindows) execFile(inWindows("taskkill.exe"), ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
   else child.kill("SIGTERM");
 }
 

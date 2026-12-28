@@ -24,7 +24,7 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
-    "electron": "^45.7.0",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0"
   },
   "overrides": {
@@ -65,6 +65,13 @@
       "!node_modules/@napi-rs/**",
       "!node_modules/pdfmake/{build,src,standard-fonts}/**"
     ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
+    },
     "asarUnpack": [
       "node_modules/onnxruntime-node/**",
       "node_modules/sharp/**",

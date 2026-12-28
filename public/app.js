@@ -1359,7 +1359,13 @@ function drawCoding(box, info) {
   tick.type = "checkbox";
   tick.checked = c.on;
   tick.disabled = Boolean(projectBusy) || !c.possible;
-  tick.onchange = () => projectDo(tick.checked ? "Turning it on" : "Turning it off", "coding", { on: tick.checked });
+  tick.onchange = () => {
+    const turn = (more) => projectDo(tick.checked ? "Turning it on" : "Turning it off", "coding", { on: tick.checked, ...more }, ({ runs }) => {
+      // (the project's own git settings start a program: the owner says whether that's fine)
+      if (runs && confirm(`This project's git settings start a program when files are saved or copied:\n\n${runs.join("\n")}\n\nMaking the AIs' copies runs it on this PC. Go on if you know this project.`)) setTimeout(() => turn({ trust: true }));
+    });
+    turn();
+  };
   toggle.append(tick, el("span", null, `Let ${names} write code here, each on its own branch`));
   sec.append(toggle);
   const base = info.branch && !info.detached ? info.branch : null;

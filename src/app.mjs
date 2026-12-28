@@ -41,7 +41,7 @@ import { outOfUsage, outText } from "./usage.mjs";
 import { applySettings, loadSettings, saveSettings } from "./settings.mjs";
 import { createHash } from "node:crypto";
 import { addNotes, extractMemory, loadMemory, MAX_NOTES, memoryText, saveMemory } from "./memory.mjs";
-import { branches, commit, fileDiff, git, githubUrl, linkGithub, pull, push, repoInfo, switchBranch, validBranchName } from "./git.mjs";
+import { branches, commit, fileDiff, git, githubUrl, linkGithub, programsIn, pull, push, repoInfo, switchBranch, validBranchName } from "./git.mjs";
 import { branchDiff, branchWork, ensureWorktree, mergeBranch, removeWorktree, saveWork, updateBranch } from "./coding.mjs";
 
 // What an AI is told when the owner's message is for the whole room.
@@ -153,7 +153,7 @@ const PAGE_IN_FRAME = "sandbox allow-scripts; default-src 'none'; script-src 'un
 const VERSION = JSON.parse(fs.readFileSync(path.join(PUBLIC, "..", "package.json"), "utf8")).version;
 const sizeText = (n) => (n < 1024 ? `${n} bytes` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
-export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextSize = 30, lookDelay = 3000, connector = realConnector, pickFolder = realPickFolder, showInFolder = realShowInFolder, voice: givenVoice, speech: givenSpeech, updates = null, desktop = null, version = VERSION, limitsReader = readLimits }) {
+export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextSize = 30, lookDelay = 3000, connector = realConnector, pickFolder = realPickFolder, showInFolder = realShowInFolder, voice: givenVoice, speech: givenSpeech, updates = null, desktop = null, windowKey = null, version = VERSION, limitsReader = readLimits }) {
   const damaged = []; // (files of CrossTalk's own that couldn't be read when it started: see store.mjs)
   const rooms = loadRooms(home, damaged);
   const roomById = (id) => rooms.find((r) => r.id === id);
@@ -202,6 +202,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
 
   const canWorkTogether = (room) => Boolean(room.folder) && agents.filter((a) => a.codes).every((a) => accessOf(room, a.id) === "both");
   // (rooms from before each of these existed get the defaults as they are now)
+  const copyDir = (room, id) => path.join(home, "rooms", room.id, "code", id);
   function fillIn(r) {
     let changed = false;
     // Older chats have only the system notices. Work backwards in case the first mute was deleted.
@@ -223,7 +224,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     if (!r.choices) (r.choices = structuredClone(defaults)), (changed = true);
     if (!r.quiet) (r.quiet = [...settings.quiet]), (changed = true);
     if (r.sameTime && !canWorkTogether(r)) (r.sameTime = false), (changed = true);
-    r.worktrees ??= {};
+    // (an AI's copy is only ever in CrossTalk's own folder: a backup from someone else can't point it at another one)
+    r.worktrees = Object.fromEntries(Object.entries(r.worktrees ?? {}).filter(([id, w]) => agents.some((a) => a.id === id) && /^crosstalk\/[\w-]+$/.test(w?.branch ?? "")).map(([id, w]) => [id, { dir: copyDir(r, id), branch: w.branch }]));
     if (changed) save(r);
   }
   rooms.forEach(fillIn);
@@ -1019,7 +1021,6 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     }
     return codeRoots.get(room.id);
   }
-  const copyDir = (room, id) => path.join(home, "rooms", room.id, "code", id);
   const writers = () => agents.filter((a) => a.codes);
 
   // What an AI may do in a room where writing code is on: its own folder to edit (null for an AI that can't be kept
@@ -1646,6 +1647,9 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       if (action === "/coding") {
         if (!info.hasHead) return reply(res, 400, "Make a first commit in this project, then turn this on: the AIs' copies start from it.");
         const on = Boolean(body.on);
+        // (each AI's copy is made and saved with git, which starts what the project's own settings name)
+        const runs = on && !room.coding && body.trust !== true ? await programsIn(root) : [];
+        if (runs.length) return json({ runs });
         if (on !== room.coding) {
           room.coding = on;
           save(room);
@@ -1788,6 +1792,17 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     const want = Buffer.from(secret);
     return given.length === want.length && timingSafeEqual(given, want);
   }
+  // Other programs on this PC can ask 127.0.0.1 too, even a command in an AI's own sandbox, and the page has the secret in
+  // it. So with a `windowKey` the page and the chats go only to who has it: the desktop app's window sends it along by
+  // itself (electron/main.mjs), and a browser gets it from the link `npm start` opens, and keeps it as a cookie.
+  // (A shared file, or a page the owner opened, has an address nobody can guess.)
+  const sameKey = (given) => {
+    const [a, b] = [Buffer.from(String(given ?? "")), Buffer.from(windowKey)];
+    return a.length === b.length && timingSafeEqual(a, b);
+  };
+  const cookieName = () => `crosstalk-${port}`;
+  const okWindow = (req) =>
+    !windowKey || sameKey(req.headers["x-crosstalk-window"]) || String(req.headers.cookie ?? "").split(/;\s*/).some((c) => c.startsWith(`${cookieName()}=`) && sameKey(c.slice(cookieName().length + 1)));
   const reply = (res, code, body, type = "text/plain; charset=utf-8") => {
     res.writeHead(code, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
     res.end(typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body));
@@ -1820,6 +1835,14 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     try {
       if (!okHost(req)) return reply(res, 403, "CrossTalk only answers its own window on this PC.");
       const url = new URL(req.url, "http://localhost");
+      if (url.pathname === "/" || url.pathname === "/index.html" || url.pathname.startsWith("/api/")) {
+        if (windowKey && !desktop && req.method === "GET" && url.pathname === "/" && sameKey(url.searchParams.get("key"))) {
+          // (the link from the terminal: the key goes in a cookie no page can read, and out of the address)
+          res.writeHead(303, { Location: "/", "Set-Cookie": `${cookieName()}=${windowKey}; HttpOnly; SameSite=Strict; Path=/`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+          return res.end();
+        }
+        if (!okWindow(req)) return reply(res, 403, desktop ? "CrossTalk is open in its own window on this PC. Look for it in the taskbar." : "Open CrossTalk with the link in the terminal where it's running (the one with ?key= in it).");
+      }
       if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
         const page = fs.readFileSync(path.join(PUBLIC, "index.html"), "utf8").replace("__CROSSTALK_SECRET__", secret);
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", ...PAGE_HEADERS });

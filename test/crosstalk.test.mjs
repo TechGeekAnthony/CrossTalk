@@ -19,7 +19,8 @@ import { NATURAL_VOICES, wav } from "../src/speech.mjs";
 import { extractMemory } from "../src/memory.mjs";
 import { outOfUsage, outText } from "../src/usage.mjs";
 import { callNames, createListener, saysGoodbye } from "../public/listen.js";
-import { git, githubUrl, remoteInfo } from "../src/git.mjs";
+import { fileDiff, git, githubUrl, programsIn, remoteInfo, repoInfo } from "../src/git.mjs";
+import { ensureWorktree } from "../src/coding.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { accessOf, changeNote, cleanAccessFor, guarded, placeFor, real, saveInFolder, whyNotWritable } from "../src/access.mjs";
 import { createPages, pagesIn } from "../src/pages.mjs";
@@ -29,7 +30,7 @@ import { extractFiles, makeFile } from "../src/outputs.mjs";
 import { officeText } from "../src/office.mjs";
 import { parseMarkdown, parseSheets, pieces, plainText, sayable } from "../public/markdown.js";
 import { zip } from "../src/zip.mjs";
-import { AGENTS, claudeAdapter, codexAdapter, findCommand, isSignedIn, grokAdapter, agyAdapter, runAgent, runTool, signInEnded } from "../src/agents.mjs";
+import { AGENTS, claudeAdapter, cleanEnv, codexAdapter, findCommand, isSignedIn, grokAdapter, agyAdapter, runAgent, runTool, signInEnded } from "../src/agents.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-agent.mjs");
 
@@ -5125,4 +5126,120 @@ test("the time the PC sleeps doesn't count towards an AI's time limit", async (t
   test.mock.method(Date, "now", () => now() + slept);
   setTimeout(() => (slept = 40 * 60_000), 1000);
   assert.equal((await runAgent(claude, "hi", { cwd: os.tmpdir(), timeoutMs: 20 * 60_000 })).text, "made it");
+});
+
+// ---------- defenses ----------
+
+test("only CrossTalk's own window gets the page and the chats, not another program on this PC", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-key-"));
+  const make = (more) => createApp({ home, agents: fakeAgents("echo"), limitsReader: async () => ({ unavailable: "test", at: Date.now() }), windowKey: "k".repeat(48), ...more });
+  const key = "k".repeat(48);
+  for (const desktop of [{ state: () => ({}) }, null]) {
+    const app = make({ desktop });
+    const url = `http://127.0.0.1:${await app.listen(0)}`;
+    const ask = async (at, headers = {}) => fetch(url + at, { headers, redirect: "manual" });
+    try {
+      for (const at of ["/", "/index.html", "/api/state", "/api/events", "/api/files"]) {
+        for (const headers of [{}, { "X-Crosstalk-Window": "wrong" }, { "X-Crosstalk-Window": "x".repeat(48) }, { Cookie: "crosstalk-1=" + key }]) {
+          const r = await ask(at, headers);
+          assert.equal(r.status, 403, at);
+          assert.doesNotMatch(await r.text(), /crosstalk-secret|rooms/);
+        }
+      }
+      assert.match(await (await ask("/", { "X-Crosstalk-Window": key })).text(), /crosstalk-secret/);
+      assert.equal((await ask("/api/state", { "X-Crosstalk-Window": key })).status, 200);
+      const link = await ask(`/?key=${key}`);
+      assert.equal(link.status, desktop ? 403 : 303); // (the desktop app has no link: only its window gets in)
+      if (!desktop) {
+        assert.equal((await ask("/?key=wrong")).status, 403);
+        const cookie = link.headers.get("set-cookie");
+        assert.match(cookie, /HttpOnly; SameSite=Strict/);
+        assert.equal(link.headers.get("location"), "/");
+        assert.equal((await ask("/api/state", { Cookie: `a=b; ${cookie.split(";")[0]}` })).status, 200);
+      }
+    } finally {
+      await app.close();
+    }
+  }
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("looking at a downloaded project never starts a program its git settings name", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-filter-"));
+  const root = path.join(base, "project");
+  const at = (n) => path.join(base, n).replaceAll("\\", "/");
+  try {
+    fs.mkdirSync(root);
+    await git(root, ["init", "-q", "-b", "main"]);
+    for (const [k, v] of [["user.name", "T"], ["user.email", "t@example.com"], ["core.autocrlf", "false"]]) await git(root, ["config", k, v]);
+    fs.writeFileSync(path.join(root, "a.txt"), "one\n");
+    fs.writeFileSync(path.join(root, ".gitattributes"), "*.txt filter=x diff=y\n");
+    await git(root, ["add", "."]);
+    await git(root, ["commit", "-qm", "first"]);
+    assert.deepEqual(await programsIn(root), []);
+    await git(root, ["config", "filter.x.clean", `echo ran >> "${at("clean")}"; cat`]);
+    await git(root, ["config", "filter.x.required", "true"]);
+    await git(root, ["config", "filter.lfs.clean", "git-lfs clean -- %f"]);
+    await git(root, ["config", "diff.y.textconv", `echo ran >> "${at("textconv")}"; cat`]);
+    fs.writeFileSync(path.join(root, ".git", "hooks", "post-checkout"), `#!/bin/sh\necho ran >> "${at("hook")}"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(root, "a.txt"), "two\nthree\n");
+    const info = await repoInfo(root);
+    assert.deepEqual(info.files.map((f) => [f.path, f.kind, f.add, f.del]), [["a.txt", "modified", 2, 1]]);
+    assert.match((await fileDiff(root, "a.txt", "modified")).text, /\+two/);
+    assert.deepEqual(fs.readdirSync(base), ["project"]);
+    // (what the owner is shown before the AIs get copies of it: not Git LFS, which is fine)
+    const runs = await programsIn(root);
+    assert.equal(runs.length, 1);
+    assert.match(runs[0], /^echo ran/);
+    await git(root, ["config", "filter.x.required", "false"]);
+    await ensureWorktree(root, path.join(base, "copy"), "claude", "abcdef123456");
+    assert.equal(fs.existsSync(path.join(base, "hook")), false);
+    // (and a commit the owner makes still goes through the project's own filter)
+    await git(root, ["add", "a.txt"]);
+    assert.equal(fs.existsSync(path.join(base, "clean")), true);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("a document made to hang CrossTalk is read in a moment", () => {
+  const quick = (xml) => {
+    const from = Date.now();
+    officeText(zip({ "word/document.xml": xml }), ".docx");
+    assert.ok(Date.now() - from < 3000, `${Date.now() - from} ms`);
+  };
+  quick("<a ".repeat(500_000));
+  quick('<a "'.repeat(500_000));
+  quick(`<w:tbl><w:tr>${"<w:tc></w:tc>".repeat(20_000)}</w:tr>${"<w:tr><w:tc></w:tc></w:tr>".repeat(20_000)}</w:tbl>`);
+});
+
+test("an AI's tool doesn't get the passwords and keys that are for something else", () => {
+  const given = { GITHUB_TOKEN: "x", AWS_SECRET_ACCESS_KEY: "x", AWS_ACCESS_KEY_ID: "x", DB_PASSWORD: "x", STRIPE_API_KEY: "x", XAI_API_KEY: "x", CROSSTALK_TEST_PLAIN: "x" };
+  const had = Object.fromEntries(Object.keys(given).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, given);
+  try {
+    const env = cleanEnv();
+    assert.deepEqual(Object.keys(given).filter((k) => k in env), ["XAI_API_KEY", "CROSSTALK_TEST_PLAIN"]);
+    assert.ok(env.PATH ?? env.Path);
+  } finally {
+    for (const [k, v] of Object.entries(had)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
+});
+
+test("a backup can't point an AI's copy of a project at another folder", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-copy-"));
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-other-"));
+  fs.mkdirSync(path.join(home, "rooms", "r1"), { recursive: true });
+  fs.writeFileSync(path.join(other, "keep.txt"), "mine");
+  fs.writeFileSync(path.join(home, "rooms.json"), JSON.stringify([{ id: "r1", name: "R", folder: null, createdAt: 1 }]));
+  fs.writeFileSync(path.join(home, "rooms", "r1", "chat.json"), JSON.stringify({ messages: [], worktrees: { claude: { dir: other, branch: "crosstalk/claude" } } }));
+  const t = await start("echo", { home, keepHome: true });
+  try {
+    assert.equal((await t.post("/api/find-files", { room: "r1", names: ["keep.txt", path.join(other, "keep.txt")] }).then((r) => r.json())).found.length, 0);
+    await t.post("/api/rooms/delete", { room: "r1" });
+    assert.equal(fs.readFileSync(path.join(other, "keep.txt"), "utf8"), "mine");
+  } finally {
+    await t.stop();
+    for (const d of [home, other]) fs.rmSync(d, { recursive: true, force: true });
+  }
 });

@@ -64,7 +64,7 @@ async function worktreeFor(root, dir, agentId, roomId, savedBranch) {
   const [hasBase, hasOwn] = [await exists(base), await exists(own)];
   const found = (!missing && savedBranch) || (hasOwn ? own : hasBase && (await roomOf(base)) === roomId ? base : null);
   const branch = found ?? (hasBase ? own : base);
-  await git(root, ["worktree", "add", ...(found ? [dir, branch] : ["-b", branch, dir, "HEAD"])], { timeout: 120_000 });
+  await git(root, ["worktree", "add", ...(found ? [dir, branch] : ["-b", branch, dir, "HEAD"])], { timeout: 120_000, hooks: false }); // (the project's own hooks aren't for this)
   await claim(branch);
   return { dir, branch, note };
 }
@@ -79,7 +79,7 @@ export async function saveWork(dir, agentName, summary) {
   await git(dir, ["add", "-A"], { timeout: 120_000 }); // (big files take a while)
   const email = (await git(dir, ["config", "user.email"], { ok: [0, 1] })).trim() || "crosstalk@localhost";
   const line = String(summary ?? "").replace(/```[\s\S]*?```/g, " ").replace(/\s+/g, " ").trim().slice(0, 72) || "work in CrossTalk";
-  await git(dir, ["-c", `user.name=${agentName} (CrossTalk)`, "-c", `user.email=${email}`, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", `${agentName}: ${line}`], { timeout: 120_000 });
+  await git(dir, ["-c", `user.name=${agentName} (CrossTalk)`, "-c", `user.email=${email}`, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", `${agentName}: ${line}`], { timeout: 120_000, hooks: false });
   return (await git(dir, ["rev-parse", "--short", "HEAD"])).trim();
 }
 
@@ -88,7 +88,7 @@ export async function branchWork(root, base, branch) {
   if (!base) return { ...EMPTY, ahead: 0, behind: 0 };
   const [counts, numstat] = await Promise.all([
     git(root, ["rev-list", "--left-right", "--count", `${base}...${branch}`]),
-    git(root, ["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", `${base}...${branch}`]),
+    git(root, ["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", `${base}...${branch}`]),
   ]);
   const [behind, ahead] = counts.trim().split(/\s+/).map(Number);
   const files = [];
@@ -101,7 +101,7 @@ export async function branchWork(root, base, branch) {
 
 // One file's changes on an AI's branch (since it split from the owner's branch).
 export const branchDiff = async (root, base, branch, file) => {
-  const text = await git(root, ["diff", "--no-renames", "--no-ext-diff", `${base}...${branch}`, "--", file]);
+  const text = await git(root, ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", `${base}...${branch}`, "--", file]);
   return text.replace(/^diff --git .*\n(?:(?:index|new file mode|deleted file mode|old mode|new mode) .*\n)*/m, "");
 };
 
@@ -137,7 +137,7 @@ export async function updateBranch(dir, base, agentName) {
   if (await halfDone(dir)) throw new Error(`${agentName}'s copy is in the middle of a merge or rebase. Finish it there first (or undo it).`);
   await saveWork(dir, agentName, "work before an update");
   try {
-    await git(dir, ["-c", "user.name=CrossTalk", "-c", "user.email=crosstalk@localhost", "-c", "commit.gpgsign=false", "merge", "--no-verify", "--no-edit", "-m", `Bring in ${base}`, base], { timeout: 120_000 });
+    await git(dir, ["-c", "user.name=CrossTalk", "-c", "user.email=crosstalk@localhost", "-c", "commit.gpgsign=false", "merge", "--no-verify", "--no-edit", "-m", `Bring in ${base}`, base], { timeout: 120_000, hooks: false });
   } catch (err) {
     if (await takeBack(dir, err)) {
       throw new Error(`Your newest work and ${agentName}'s changed the same lines, so nothing was brought in. Ask ${agentName} to look at what you changed and redo its part on top of it, or merge it as it is and settle the overlap in your editor.`);

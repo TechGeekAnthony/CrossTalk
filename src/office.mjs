@@ -14,7 +14,7 @@ const attr = (tag, name) => decode(new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec
 // thing again, for older apps: it's skipped.)
 function walk(xml, on, text) {
   let again = 0;
-  for (const m of xml.matchAll(/<(\/?)([\w:.-]+)((?:"[^"]*"|[^">])*?)(\/?)>|([^<]+)/g)) {
+  for (const m of xml.matchAll(/<(\/?)([\w:.-]+)((?:"[^"<]*"|[^"<>])*?)(\/?)>|([^<]+)/g)) {
     if (m[2]?.endsWith(":Fallback")) again += m[4] ? 0 : m[1] ? -1 : 1;
     else if (again > 0) continue;
     else if (m[5] != null) text(decode(m[5]));
@@ -25,9 +25,9 @@ function walk(xml, on, text) {
   }
 }
 const tableLines = (rows) => {
-  const width = rows.reduce((n, r) => Math.max(n, r.length), 0);
-  const line = (r) => `| ${[...r, ...Array(width - r.length).fill("")].map((c) => c.replace(/\s*\n\s*/g, "<br>").replace(/\|/g, "\\|")).join(" | ")} |`;
-  return [line(rows[0]), `|${" --- |".repeat(width)}`, ...rows.slice(1).map(line)].join("\n");
+  const width = Math.min(MAX_COLUMNS, rows.reduce((n, r) => Math.max(n, r.length), 0));
+  const line = (r) => `| ${[...r.slice(0, width), ...Array(Math.max(0, width - r.length)).fill("")].map((c) => c.replace(/\s*\n\s*/g, "<br>").replace(/\|/g, "\\|")).join(" | ")} |`;
+  return [line(rows[0]), `|${" --- |".repeat(width)}`, ...rows.slice(1, MAX_ROWS).map(line)].join("\n");
 };
 
 function docxText(files) {

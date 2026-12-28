@@ -13,6 +13,9 @@ const isProgram = (file) => {
   }
 };
 
+// One of Windows' own programs, by its full location.
+export const inWindows = (name) => path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", ...(name === "powershell.exe" ? ["WindowsPowerShell", "v1.0"] : []), name);
+
 // Where the first of these names is, or null: a name earlier in the list wins over a folder earlier on the PATH.
 export function onPath(names) {
   const folders = (process.env.PATH ?? "").split(path.delimiter).map((d) => d.trim().replace(/^"|"$/g, "")).filter((d) => path.isAbsolute(d));

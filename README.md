@@ -208,7 +208,7 @@ The app keeps itself up to date from the Releases page. Turn that off in **Setti
 **From the source code** (any system): you need [Node.js](https://nodejs.org) 22 or newer. Run `npm install`, then:
 
 ```
-npm start        (opens CrossTalk in your browser)
+npm start        (opens CrossTalk in your browser, with a link only you get)
 npm run app      (opens it in its own window)
 npm run dist     (builds the Windows installer into dist/)
 ```

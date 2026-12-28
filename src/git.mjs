@@ -17,13 +17,13 @@ const MAX_COUNT = 2 * 1024 * 1024; // new files bigger than this aren't read to 
 // (so it can't get in the way of the owner's own git, or the editor's). File names are taken as they are, never as
 // patterns.
 const missing = "Git isn't installed on this PC. Get it from git-scm.com, then open this panel again.";
-export function git(cwd, args, { timeout = 20_000, ok = [0], input = null, network = false } = {}) {
+export function git(cwd, args, { timeout = 20_000, ok = [0], input = null, network = false, hooks = true, env = {} } = {}) {
   const exe = onPath([process.platform === "win32" ? "git.exe" : "git"]); // (never one in the project's own folder)
   if (!exe) return Promise.reject(new Error(missing));
   return new Promise((resolve, reject) => {
     const child = execFile(
       exe,
-      ["-c", "core.quotepath=off", "-c", "core.fsmonitor=false", "-c", "color.ui=false", "-c", "core.pager=cat", ...args],
+      ["-c", "core.quotepath=off", "-c", "core.fsmonitor=false", "-c", "color.ui=false", "-c", "core.pager=cat", "-c", "safe.bareRepository=explicit", ...(hooks ? [] : ["-c", "core.hooksPath=/dev/null"]), ...args],
       {
         cwd,
         timeout,
@@ -31,7 +31,7 @@ export function git(cwd, args, { timeout = 20_000, ok = [0], input = null, netwo
         maxBuffer: 32 * 1024 * 1024,
         encoding: "utf8",
         // (network commands may open git's own sign-in window; anything else must never wait on a prompt)
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_LITERAL_PATHSPECS: "1", GIT_EDITOR: "true", GIT_PAGER: "cat", ...(network ? {} : { GIT_TERMINAL_PROMPT: "0" }) },
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_LITERAL_PATHSPECS: "1", GIT_EDITOR: "true", GIT_PAGER: "cat", ...(network ? {} : { GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" }), ...env },
       },
       (err, stdout, stderr) => {
         if (err?.code === "ENOENT") return reject(new Error(missing));
@@ -44,6 +44,27 @@ export function git(cwd, args, { timeout = 20_000, ok = [0], input = null, netwo
     child.stdin?.end(input ?? undefined);
   });
 }
+
+// A project someone downloaded can come with git settings of its own (in .git/config) that start a program when git looks
+// at a file: a filter. Only looking at a project never does that here. (Git LFS's own filters are fine, and so are the ones
+// in the owner's own settings.) The hooks are in .git too: they run only for what the owner clicks, like Commit.
+const LFS = /^git-lfs (clean -- %f|smudge (--skip )?-- %f|filter-process( --skip)?)$/;
+async function filtersIn(root) {
+  const out = (await git(root, ["config", "--list", "--includes", "--show-scope", "-z"])).split("\0");
+  const found = [];
+  for (let i = 0; i + 1 < out.length; i += 2) {
+    const cut = out[i + 1].indexOf("\n");
+    const [name, value] = cut < 0 ? [out[i + 1], ""] : [out[i + 1].slice(0, cut), out[i + 1].slice(cut + 1)];
+    if (/^(local|worktree)$/.test(out[i]) && /^filter\..+\.(clean|smudge|process)$/s.test(name) && value && !LFS.test(value)) found.push({ filter: name.slice(0, name.lastIndexOf(".")), value });
+  }
+  return found;
+}
+async function onlyLooking(root) {
+  const off = [...new Set((await filtersIn(root)).map((f) => f.filter))].flatMap((f) => [[`${f}.clean`, ""], [`${f}.smudge`, ""], [`${f}.process`, ""], [`${f}.required`, "false"]]);
+  return off.length ? { GIT_CONFIG_COUNT: String(off.length), ...Object.fromEntries(off.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])) } : {};
+}
+// The programs a project's own settings start when git saves or checks out its files, to show the owner first.
+export const programsIn = async (root) => [...new Set((await filtersIn(root)).map((f) => f.value.slice(0, 200)))].slice(0, 5);
 
 // Git's error, in a line or two (and in plain words for the common ones).
 function explain(raw) {
@@ -105,14 +126,15 @@ export async function repoInfo(folder) {
     if (/not a git repository/i.test(err.message)) return { repo: false };
     throw err;
   }
+  const env = await onlyLooking(root);
   const [hasHead, branchOut, statusOut, remotesOut] = await Promise.all([
     git(root, ["rev-parse", "--verify", "-q", "HEAD"], { ok: [0, 1] }).then((s) => Boolean(s.trim())),
     git(root, ["symbolic-ref", "--short", "-q", "HEAD"], { ok: [0, 1] }),
-    git(root, ["status", "--porcelain=v1", "-z", "--branch", "--no-renames", "-uall"]),
+    git(root, ["status", "--porcelain=v1", "-z", "--branch", "--no-renames", "-uall", "--ignore-submodules=dirty"], { env }),
     git(root, ["remote"]),
   ]);
   const base = hasHead ? "HEAD" : EMPTY_TREE;
-  const numstat = await git(root, ["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", base]);
+  const numstat = await git(root, ["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", base], { env });
 
   // (the first entry is the branch line: "## main...origin/main [ahead 1, behind 2]")
   const entries = statusOut.split("\0").filter(Boolean);
@@ -182,7 +204,7 @@ export async function fileDiff(root, file, kind) {
     }
   } else {
     const hasHead = Boolean((await git(root, ["rev-parse", "--verify", "-q", "HEAD"], { ok: [0, 1] })).trim());
-    text = await git(root, ["diff", "--no-renames", "--no-ext-diff", hasHead ? "HEAD" : EMPTY_TREE, "--", file]);
+    text = await git(root, ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", hasHead ? "HEAD" : EMPTY_TREE, "--", file], { env: await onlyLooking(root) });
     text = text.replace(/^diff --git .*\n(?:(?:index|new file mode|deleted file mode|old mode|new mode|similarity index) .*\n)*/m, "");
   }
   const cut = text.length > MAX_DIFF;
