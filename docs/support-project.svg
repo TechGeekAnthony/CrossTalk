@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="260" height="56" viewBox="0 0 260 56" role="img" aria-label="Support The Project on Buy Me a Coffee">
+  <title>Support The Project on Buy Me a Coffee</title>
+  <rect x="1" y="1" width="258" height="54" rx="12" fill="#ffdd00" stroke="#000" stroke-width="2"/>
+  <g fill="none" stroke="#000" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" transform="translate(20 13)">
+    <path d="M3 11h19v10a7 7 0 0 1-7 7h-5a7 7 0 0 1-7-7zM22 14h2a4 4 0 0 1 0 8h-2M9 2v4M16 2v4"/>
+  </g>
+  <text x="62" y="27" fill="#000" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" font-size="17" font-weight="700">Support The Project</text>
+  <text x="62" y="44" fill="#3d3500" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" font-size="12">Opens Buy Me a Coffee</text>
+</svg>
