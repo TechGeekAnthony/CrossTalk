@@ -6,8 +6,8 @@ https://github.com/user-attachments/assets/66aaef81-34d1-42d0-ba39-08c30070e326
 
 <p align="center"><a href="https://buymeacoffee.com/techgeekanthony"><img src="docs/support-project.svg" alt="Support The Project on Buy Me a Coffee" width="260" /></a></p>
 
-> CrossTalk is free and open source, and properly testing it means paying for all the AI subscriptions myself — which adds
-> up quickly. Your support helps keep the project going and truly means a lot. Thank you!
+<p align="center">CrossTalk is free and open source, and properly testing it means paying for all the AI subscriptions myself — which adds
+up quickly. Your support helps keep the project going and truly means a lot. Thank you!</p>
 
 # CrossTalk
 
