@@ -87,6 +87,15 @@ const teamText = (lead, me, others) =>
       : `${lead} writes the plan this time. Take your clear part now without duplicating the plan. Flag a real overlap or dependency if one remains.`,
     `What the owner says in the chat comes first: if they say to skip the plan, to start right away, who plans or who does what, do it their way.`,
   ].join("\n");
+// (and what one AI is told when another ran out of usage partway: see "ranOut" below)
+const handover = (name, resets, about, usage) => [
+  `${name} just ran out of usage${resets ? ` (it resets ${resets})` : ""}, so it stopped before it finished${about ? ` what it was asked: "${about}"` : ""}. CrossTalk asked you, and only you, to sort out with the owner who carries on.`,
+  "In a few sentences, say what the chat shows is done and what's left. Then let the owner choose with a ```ask block: you, another AI that's in the room, or waiting for " + name + ". Put the one you'd recommend first, going by what each can do here, what it's already doing and how much usage it has left.",
+  usage ? `Usage so far: ${usage}.` : "",
+  "Only read and reply now: no file changes, and don't start the work or @mention an AI until the owner has chosen. If the chat shows nothing is left to do, reply with exactly: PASS",
+  "",
+  "",
+].filter((line, i, all) => line || i >= all.length - 2).join("\n");
 // (and what it's told when it's shown the others' messages: see "quick looks" below)
 const LOOK = [
   "Teamwork is on. This is a quick look at what teammates posted since your last answer. Check it against the owner's goal, existing assignments and what is already underway.",
@@ -547,7 +556,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         else if (perm === "write") parts.push("write-only in folder");
       }
       if (room.muted.includes(a.id)) parts.push("muted here");
-      else if (spent.has(a.id)) parts.push("out of usage");
+      else if (spent.has(a.id)) parts.push(`out of usage${resetsAt(a.id) ? `, resets ${resetsAt(a.id)}` : ""}`);
+      else if (fullest(a.id) >= settings.alerts.at) parts.push(`nearly out of usage: ${usedText(a.id)}`);
       else if (room.quiet.includes(a.id)) parts.push("mentions-only");
       if (parts.length) notes.push(`${a.name} (${parts.join(", ")})`);
     }
@@ -640,7 +650,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     }
     if (room.team) {
       history = teamHistory(turn.recent, fresh, who, visible);
-      if (!turn.look) {
+      if (!turn.look) { // (a handover is a look too: it has its own instructions)
         const round = rounds.get(room.id);
         extra += TEAM + "\n";
         if (turn.file) extra += `Live team chat for this turn only (read-only): ${turn.file}\nBefore editing a shared file, handing off, or deciding you're blocked, read it for new replies. Don't poll, wait for replies or share this path. If unavailable, use the chat above.\n`;
@@ -889,7 +899,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     const from = started ? Math.max(s.floor ?? 0, s.seen ?? 0) : s.summary ? Math.max(recent, s.seen ?? 0) : recent;
     const fresh = room.messages.slice(from, upTo).filter((m) => m.from !== id && !m.cancelled);
     // A retry may already have answered a queued message. Its recovery notice needs no reply.
-    if (!fresh.length || (!s.fork && !fresh.some((m) => m.from !== "system"))) return;
+    // (one asked to sort out who carries on for another has something to say anyway)
+    if (!look?.task && (!fresh.length || (!s.fork && !fresh.some((m) => m.from !== "system")))) return;
     if (room.folder && !room.coding) inFolder.set(k, job);
     activity.set(k, "thinking");
     broadcast();
@@ -963,7 +974,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       const moved = (started || Boolean(s.fork)) && path.resolve(s.cwd ?? workDir(room, id)) !== path.resolve(cwd);
       const again = started && !moved;
       const codeNow = code.text ? digest(code.text) : "";
-      if (job.off || (look && !again) || paused || room.muted.includes(id) || !rooms.includes(room)) {
+      if (job.off || (look && !look.task && !again) || paused || room.muted.includes(id) || !rooms.includes(room)) {
         activity.delete(k);
         return broadcast();
       }
@@ -1187,8 +1198,11 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       const gone = outOfUsage(err.message);
       if (gone) {
         activity.delete(k);
+        // (what it leaves behind: nothing after a quick look, or when a message for the whole room went to each AI anyway)
+        const task = look ? look.task : !open || room.team ? { id, about: working.get(k)?.about } : null;
         if (!look) owe(k, { hop, extra, open });
-        return ranOut(room, agent, gone);
+        ranOut(room, agent, gone);
+        return task && askWhoCarriesOn(room, task, hop);
       }
       activity.set(k, "error");
       if (signInEnded(err.message)) {
@@ -1215,9 +1229,35 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   // An AI's plan has run out: said once (it may have been answering in several rooms), and it isn't asked again until
   // the owner clicks Try again.
   function ranOut(room, agent, gone) {
+    checkLimits(agent.id, { force: true }); // (so its bars say so too)
     if (spent.has(agent.id)) return broadcast();
     spent.set(agent.id, gone);
     post(room, "system", outText(agent.name, gone));
+  }
+  // It stopped partway through something: one other AI in the room, the one with the most usage left, tells the owner
+  // what's left and asks who carries on. It only reads and replies, and nobody starts until the owner has chosen. If
+  // that one is out too, the next is asked; with nobody left, nothing runs.
+  async function askWhoCarriesOn(room, task, hop) {
+    const last = () => room.messages.findLast((m) => m.from === "owner")?.id;
+    const asked = last();
+    await Promise.race([checkLimits(task.id, { force: true }).catch(() => {}), new Promise((done) => setTimeout(done, 8000).unref?.())]);
+    // (the owner clicked Try again or wrote something else by now: they've already decided)
+    if (paused || !rooms.includes(room) || !spent.has(task.id) || last() !== asked) return;
+    const free = agents.filter((a) => a.adapter && ready(a) && !spent.has(a.id) && !room.muted.includes(a.id) && !room.quiet.includes(a.id));
+    const used = (a) => fullest(a.id) ?? 50; // (Grok's tool doesn't say)
+    const helper = free.sort((a, b) => used(a) - used(b))[0];
+    if (!helper) return;
+    const about = task.about && !task.about.muted?.includes(helper.id) ? task.about.text : "";
+    const usage = free.map((a) => `${a.id === helper.id ? "you" : a.name}: ${usedText(a.id) || "not known"}`).join("; ");
+    wake(room, helper.id, hop, { open: true, extra: handover(byId(task.id).name, resetsAt(task.id), about, usage), look: { off: false, task } });
+  }
+  // How much of its plan an AI has used, as its own tool last said (a limit that has reset since then starts from 0).
+  const windowsOf = (id) => (limits[id]?.windows ?? []).map((w) => (typeof w.resets === "number" && w.resets <= Date.now() ? { ...w, used: 0, resets: null } : w));
+  const fullest = (id) => windowsOf(id).reduce((most, w) => Math.max(most ?? 0, w.used), null);
+  const usedText = (id) => windowsOf(id).map((w) => `${w.used}% of its ${w.name === "Week" ? "weekly" : w.name} limit used`).join(", ");
+  function resetsAt(id) {
+    const at = spent.get(id)?.resets ?? windowsOf(id).findLast((w) => w.used >= 100)?.resets;
+    return typeof at === "number" ? new Date(at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }) : at ?? null;
   }
   // Try again: the AI is asked again from here on, starting with what it was asked in the room on screen (if anything).
   function tryAgain(room, agent) {
@@ -1481,7 +1521,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
 
   // ---------- plan limits (see limits.mjs) ----------
   //
-  // Checked after an AI answers (at most every few minutes each), when CrossTalk starts, and when the window asks.
+  // Checked after an AI answers and when the owner comes back to the window (at most every few minutes each), when an AI
+  // runs out, when CrossTalk starts, and when the window asks.
   // Reading them uses none of the plan.
   const limits = {}; // agent id → { windows: [{ name, used, resets }], at } | { error } | { unavailable }
   const checking = new Set();
@@ -2235,7 +2276,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           return desktop.quit();
         }
         if (url.pathname === "/api/limits") {
-          await Promise.all(agents.filter(ready).map((a) => checkLimits(a.id, { force: true })));
+          await Promise.all(agents.filter(ready).map((a) => checkLimits(a.id, { force: body.quiet !== true })));
           return reply(res, 200, { ok: true }, "application/json");
         }
         if (url.pathname === "/api/search") {

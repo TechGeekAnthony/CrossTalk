@@ -2,7 +2,8 @@
 // reports it. Reading them doesn't use any of the plan: no AI answers anything.
 //
 //   Claude   `claude -p` with "/usage" as the message: Claude Code answers it itself ("Current session: 56% used ...")
-//   Codex    the "rate_limits" Codex writes into its own record of a conversation after each answer
+//   Codex    `codex app-server`, which its own apps use too: asked for the account's limits as they are now. (An older
+//            Codex can't: then the "rate_limits" it wrote into its record of the last conversation)
 //   Gemini   `agy usage --json`: how much of each limit is left
 //   Grok     nothing CrossTalk can read: `grok usage` says to run /usage inside Grok's own app
 //
@@ -10,7 +11,7 @@
 // is a time (ms) when the tool gives one, or its own words for it.
 
 import os from "node:os";
-import { codexTokenCount, runTool } from "./agents.mjs";
+import { codexTokenCount, killTree, letGo, runTool, startTool } from "./agents.mjs";
 
 const pct = (x) => Math.max(0, Math.min(100, Math.round(Number(x))));
 
@@ -28,10 +29,13 @@ export function parseClaudeUsage(text) {
   return windows;
 }
 
-// Codex: primary is the 5-hour window and secondary the weekly one (window_minutes says which).
-export function parseCodexLimits(tokenCount) {
-  const r = tokenCount?.rate_limits;
-  if (!r) return [];
+// Codex: primary is the 5-hour window and secondary the weekly one (window_minutes says which). Its app-server gives the
+// same with other names.
+export function parseCodexLimits(answer) {
+  const plain = (w) => w && { used_percent: w.used_percent ?? w.usedPercent, window_minutes: w.window_minutes ?? w.windowDurationMins, resets_at: w.resets_at ?? w.resetsAt };
+  const from = answer?.rate_limits ?? answer?.rateLimitsByLimitId?.codex ?? answer?.rateLimits;
+  if (!from) return [];
+  const r = { primary: plain(from.primary), secondary: plain(from.secondary) };
   const name = (w) => (w.window_minutes >= 7 * 24 * 60 ? "Week" : w.window_minutes ? `${Math.round(w.window_minutes / 60)}-hour` : "Limit");
   return [r.primary, r.secondary].filter((w) => w && Number.isFinite(Number(w.used_percent))).map((w) => ({ name: name(w), used: pct(w.used_percent), resets: w.resets_at ? w.resets_at * 1000 : null }));
 }
@@ -50,6 +54,46 @@ export function parseAgyUsage(text) {
   return windows.sort((a, b) => (a.name === "5-hour" ? -1 : b.name === "5-hour" ? 1 : 0));
 }
 
+// Asks Codex's app-server one question: how much of the plan is used. No conversation starts, so no model runs. (Only the
+// limits are taken from the answer.)
+export function askCodexLimits(exe, { cwd, args = ["app-server"], timeoutMs = 30_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = startTool(exe, args, { cwd, stdio: ["pipe", "pipe", "ignore"] });
+    letGo(child);
+    let rest = "";
+    const done = (settle, value) => {
+      clearTimeout(timer);
+      killTree(child);
+      settle(value);
+    };
+    const timer = setTimeout(() => done(reject, new Error("Codex took too long to answer.")), timeoutMs);
+    const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
+    child.stdin.on("error", () => {});
+    child.on("error", (err) => done(reject, err));
+    child.on("close", () => done(reject, new Error("Codex closed without an answer.")));
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (d) => {
+      const lines = (rest + d).split("\n");
+      rest = lines.pop();
+      if (rest.length > 1_000_000) return done(reject, new Error("Codex's answer didn't make sense."));
+      for (const line of lines) {
+        let m;
+        try {
+          m = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (m?.error && (m.id === 1 || m.id === 2)) return done(reject, new Error(String(m.error.message ?? "Codex couldn't say.")));
+        if (m?.id === 1) {
+          send({ method: "initialized" });
+          send({ id: 2, method: "account/rateLimits/read" });
+        } else if (m?.id === 2) return done(resolve, parseCodexLimits(m.result));
+      }
+    });
+    send({ id: 1, method: "initialize", params: { clientInfo: { name: "crosstalk", title: "CrossTalk", version: "1" } } });
+  });
+}
+
 export async function readLimits(agent, { cwd = os.homedir(), thread = null } = {}) {
   const at = Date.now();
   try {
@@ -60,7 +104,8 @@ export async function readLimits(agent, { cwd = os.homedir(), thread = null } = 
       return windows.length ? { windows, at } : { error: "Claude Code didn't say how much of the plan is used.", at };
     }
     if (agent.id === "codex") {
-      const windows = parseCodexLimits(codexTokenCount(thread));
+      const now = await askCodexLimits(agent.exe, { cwd }).catch(() => []);
+      const windows = now.length ? now : parseCodexLimits(codexTokenCount(thread));
       return windows.length ? { windows, at } : { error: "Codex hasn't reported its limits yet. They show after Codex answers something.", at };
     }
     if (agent.id === "gemini") {

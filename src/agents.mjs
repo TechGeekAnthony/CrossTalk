@@ -536,7 +536,7 @@ export function killTree(child) {
 
 // A program the tool started (a dev server, say) can keep the tool's output open after the tool itself is done. What the
 // tool wrote is all there by then, so CrossTalk lets go of it soon after, and the answer isn't held up.
-const letGo = (child) =>
+export const letGo = (child) =>
   child.on("exit", () => {
     const timer = setTimeout(() => (child.stdout?.destroy(), child.stderr?.destroy()), 2000);
     child.on("close", () => clearTimeout(timer));

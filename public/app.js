@@ -813,9 +813,10 @@ function drawAgents() {
     if (usable(a) && a.out?.resets) who.append(el("span", "only-at", `Resets ${a.out.resets}`));
     if (usable(a) && !muted && room().quiet?.includes(a.id)) who.append(el("span", "only-at", "Answers only when @mentioned"));
     const high = usable(a) && highest(a.id);
-    if (high && high.used >= state.settings.alerts.at) who.append(el("span", "limit-warn", `⚠ ${high.used}% of its ${high.name} limit used`));
     const choice = room()?.choices?.[a.id];
     who.append(el("span", "choice", usable(a) && choice ? choice : a.maker));
+    if (usable(a)) who.append(...planBars(a));
+    if (high && high.used >= state.settings.alerts.at && high.resets != null && !a.out?.resets) who.append(el("span", "limit-warn", `⚠ Its ${high.name} limit ${resetText(high.resets)}`));
     let compact = null;
     if (usable(a) && room().compactable?.includes(a.id) && here === "ready") {
       compact = el("button", "compact", "Compact");
@@ -3641,11 +3642,30 @@ window.addEventListener("blur", closeRoomMenu);
 
 const LIMIT_NAMES = { "5-hour": "5-hour", Week: "weekly" };
 const limitName = (w) => LIMIT_NAMES[w.name] ?? w.name;
+// (an AI's limits right now: one whose reset time has passed since the last check starts from 0 again)
+const limitsNow = (id) => (state.limits?.[id]?.windows ?? []).map((w) => (typeof w.resets === "number" && w.resets <= Date.now() ? { ...w, used: 0, resets: null } : w));
+const limitBar = (used, at) => {
+  const bar = el("span", `bar${used >= at ? " full" : used >= at * 0.75 ? " half" : ""}`);
+  const fill = el("span");
+  fill.style.width = `${Math.max(1, used)}%`;
+  bar.append(fill);
+  return bar;
+};
+// The same limits as small bars under each AI in the AI panel (Grok's tool doesn't report any).
+function planBars(a) {
+  const at = state.settings.alerts.at;
+  return limitsNow(a.id).map((w) => {
+    const row = el("span", "plan-row");
+    row.append(el("span", null, w.name), limitBar(w.used, at), el("span", "pct", `${w.used}%`));
+    row.title = `${w.used}% of ${a.name}'s ${limitName(w)} limit used${w.resets != null ? `; ${resetText(w.resets)}` : ""}. Checked ${time(state.limits[a.id].at)}.`;
+    return row;
+  });
+}
 // (the fullest of an AI's limits right now)
 function highest(id) {
-  const ws = state.limits?.[id]?.windows ?? [];
+  const ws = limitsNow(id);
   const top = ws.reduce((a, b) => (b.used > (a?.used ?? -1) ? b : a), null);
-  return top && { used: top.used, name: limitName(top) };
+  return top && { used: top.used, name: limitName(top), resets: top.resets };
 }
 const resetText = (r) => {
   if (r == null) return "";
@@ -3737,17 +3757,13 @@ function drawLimits() {
     const card = el("div", "limit-card");
     card.append(avatar(a.name, a.color), el("span", "limit-name", `${a.name}  ·  ${a.maker}`));
     if (info?.windows?.length) {
-      for (const w of info.windows) {
+      for (const w of limitsNow(a.id)) {
         const row = el("div", "limit-row");
-        const bar = el("span", `bar${w.used >= at ? " full" : w.used >= at * 0.75 ? " half" : ""}`);
-        const fill = el("span");
-        fill.style.width = `${Math.max(1, w.used)}%`;
-        bar.append(fill);
-        row.append(el("span", null, w.name === "Week" ? "Week" : w.name), bar, el("span", "pct", `${w.used}%`));
+        row.append(el("span", null, w.name), limitBar(w.used, at), el("span", "pct", `${w.used}%`));
         row.title = `${w.used}% of ${a.name}'s ${limitName(w)} limit used${w.resets != null ? `; ${resetText(w.resets)}` : ""}`;
         card.append(row);
       }
-      const resets = info.windows.map((w) => w.resets != null && `${w.name === "Week" ? "Week" : w.name}: ${resetText(w.resets)}`).filter(Boolean).join(" · ");
+      const resets = limitsNow(a.id).map((w) => w.resets != null && `${w.name === "Week" ? "Week" : w.name}: ${resetText(w.resets)}`).filter(Boolean).join(" · ");
       card.append(el("span", "limit-reset", `${resets}${resets ? " · " : ""}checked ${time(info.at)}`));
     } else {
       card.append(el("span", "limit-none", info?.unavailable ?? info?.error ?? "Not checked yet: it's checked after this AI answers, or click Check now."));
@@ -3755,6 +3771,9 @@ function drawLimits() {
     box.append(card);
   }
 }
+// (looking again when the owner comes back to the window: they may have used an AI outside CrossTalk. The server checks
+// each AI at most every few minutes)
+window.addEventListener("focus", () => state && call("/api/limits", { quiet: true }).catch(() => {}));
 $("limits-check").onclick = async () => {
   $("limits-check").disabled = true;
   $("limits-status").textContent = "Checking…";

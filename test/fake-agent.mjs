@@ -46,6 +46,8 @@ if (mode === "say") {
   process.exit(0);
 }
 const prompt = fs.readFileSync(0, "utf8");
+// (for a test about something that isn't part of the chat it's given: everything it was told)
+if (process.env.CROSSTALK_FAKE_TOLD) fs.appendFileSync(process.env.CROSSTALK_FAKE_TOLD, `=====${name}\n${prompt}`);
 const chat = prompt.split("--- Chat ---\n")[1]?.split("\n--- End ---")[0] ?? "";
 const lastLine = chat.trim().split("\n").filter(Boolean).at(-1) ?? "";
 

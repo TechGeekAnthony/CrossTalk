@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { findMentions } from "../src/mentions.mjs";
 import { cleanUp } from "../src/voice.mjs";
 import { choiceLabel, forgetModels, listModels, parseAgyModels, parseClaudeModels, parseGrokModels, runChoice, validChoice } from "../src/models.mjs";
-import { parseAgyUsage, parseClaudeUsage, parseCodexLimits } from "../src/limits.mjs";
+import { askCodexLimits, parseAgyUsage, parseClaudeUsage, parseCodexLimits } from "../src/limits.mjs";
 import { createApp } from "../src/app.mjs";
 import { NATURAL_VOICES, wav } from "../src/speech.mjs";
 import { applyMemoryChanges, exportMemoryMarkdown, extractMemory, extractMemoryChanges, findNote, importMemoryText, memoryText, undoMemoryChange } from "../src/memory.mjs";
@@ -139,9 +139,9 @@ test("Midnight keeps room actions, AI controls and the composer reachable from t
     const ids = [...page.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
     assert.equal(new Set(ids).size, ids.length, "each control has one target");
     for (const [id, controls] of Object.entries({
-      navigation: ["search", "new-room", "projects", "rooms", "files-button", "pins-button", "settings", "support"],
+      navigation: ["search", "new-room", "projects", "rooms", "files-button", "pins-button", "settings", "support", "follow-x"],
       people: ["agents", "shared-box", "recent-files", "compact-all", "pause"],
-      "room-actions": ["room-rules", "project-button", "export", "feedback", "delete-room"],
+      "room-actions": ["room-rules", "project-button", "export", "delete-room"],
       composer: ["text", "attach", "mention-toggle", "chips", "mic", "call", "send"],
     })) {
       const section = page.match(new RegExp(`<(aside|form|nav) id="${id}"[^>]*>(.*?)</\\1>`, "s"))?.[2];
@@ -149,6 +149,8 @@ test("Midnight keeps room actions, AI controls and the composer reachable from t
       if (id !== "composer") assert.ok(page.includes(`aria-controls="${id}"`), `toggle for ${id}`);
     }
     assert.match(page, /Settings<\/button>\s*<a id="support"[^>]*href="https:\/\/buymeacoffee\.com\/techgeekanthony"/);
+    assert.match(page, /<button id="feedback"[^>]*>(?:(?!<button)[\s\S])*<\/button>\s*<button type="button" id="team-switch"/); // (in plain sight, not in the menu)
+    assert.match(page, /Support The Project<\/span><\/a>\s*<a id="follow-x"[^>]*href="https:\/\/x\.com\/CrossTalkAI" target="_blank" rel="noopener noreferrer"[^>]*><svg class="x-logo"/);
   } finally {
     await t.stop();
   }
@@ -1731,6 +1733,44 @@ test("plan limits are read from each tool's own report", () => {
   ]);
 });
 
+test("Codex is asked for its limits as they are now, without starting a conversation", async () => {
+  // (a stand-in for `codex app-server`: it answers in its order, and only what was asked)
+  const codex = (answer) => ["-e", `const asked=[];require("readline").createInterface({input:process.stdin}).on("line",(l)=>{const m=JSON.parse(l);asked.push(m.method);
+    if(m.id===1){console.log("not json");console.log(JSON.stringify({id:1,result:{}}));console.log(JSON.stringify({method:"account/updated",params:{}}))}
+    if(m.id===2)${answer}})`];
+  const ask = (answer, more) => askCodexLimits(process.execPath, { args: codex(answer), ...more });
+  const good = `console.log(JSON.stringify(asked.join()==="initialize,initialized,account/rateLimits/read"?{id:2,result:{accountId:"x",rateLimits:{primary:{usedPercent:100,windowDurationMins:300,resetsAt:100},secondary:{usedPercent:31,windowDurationMins:10080,resetsAt:200}}}}:{id:2,error:{message:asked.join()}}))`;
+  assert.deepEqual(await ask(good), [
+    { name: "5-hour", used: 100, resets: 100000 },
+    { name: "Week", used: 31, resets: 200000 },
+  ]);
+  await assert.rejects(ask(`console.log(JSON.stringify({id:2,error:{message:"not signed in"}}))`), /not signed in/);
+  await assert.rejects(ask("process.exit(1)"), /without an answer/);
+  await assert.rejects(ask("0", { timeoutMs: 1500 }), /too long/);
+  assert.deepEqual(parseCodexLimits({ rate_limits: { primary: null, secondary: null } }), []); // (what it writes in its record once it's out)
+});
+
+test("plan limits are checked again when the owner comes back, and right away when an AI runs out", async () => {
+  let asked = [];
+  const t = await start({ claude: "echo", codex: "spent" }, { limitsReader: async (a) => (asked.push(a.id), { windows: [{ name: "5-hour", used: 100, resets: null }], at: Date.now() - (a.id === "codex" ? 30_000 : 0) }) });
+  try {
+    await t.post("/api/limits", {});
+    assert.deepEqual(asked.sort(), ["claude", "codex"]);
+    asked = [];
+    await t.post("/api/limits", { quiet: true }); // (just checked)
+    assert.deepEqual(asked, []);
+    await t.send("@Codex hi");
+    await t.until((s) => s.agents.find((a) => a.id === "codex").out && s.messages.some((m) => m.from === "claude") && !s.activity.claude);
+    assert.equal(asked[0], "codex");
+    const app = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+    const cut = app.slice(app.indexOf("const limitsNow ="), app.indexOf("const limitBar ="));
+    const now = runInNewContext(`${cut};limitsNow("codex")`, { state: { limits: { codex: { windows: [{ name: "5-hour", used: 100, resets: 5 }, { name: "Week", used: 31, resets: 9e15 }] } } }, Date });
+    assert.deepEqual(now.map((w) => w.used), [0, 31]); // (its 5 hours are over: it starts from 0 again)
+  } finally {
+    await t.stop();
+  }
+});
+
 test("each tool gets its model and effort in its own words", () => {
   const has = (args, ...want) => assert.ok(args.join(" ").includes(want.join(" ")), `${want.join(" ")} in ${args.join(" ")}`);
   has(claudeAdapter.args({ session: "s", isNew: true, model: "opus", effort: "max" }), "--model", "opus", "--effort", "max");
@@ -2295,11 +2335,12 @@ test("out of usage: said once, not asked again in any room, until Try again", as
     assert.equal(s.messages.filter((m) => /Claude's usage balance ran out/.test(m.text)).length, 1);
     assert.ok(!s.messages.some((m) => /402|couldn't answer/.test(m.text)));
     assert.equal(s.activity.claude, undefined);
+    s = await app.until((s) => s.messages.some((m) => m.from === "codex") && !s.activity.codex); // (asks who carries on)
 
     // (a message for everyone: Codex answers, Claude is left alone without a word)
     const before = s.messages.length;
     await app.send("hello all");
-    s = await app.until((s) => s.messages.some((m) => m.from === "codex"));
+    s = await app.until((s) => s.messages.slice(before).some((m) => m.from === "codex"));
     assert.deepEqual(s.messages.slice(before).map((m) => m.from), ["owner", "codex"]);
 
     // (called by name, here and in another room: told, not asked)
@@ -2313,6 +2354,76 @@ test("out of usage: said once, not asked again in any room, until Try again", as
     assert.equal((await app.post("/api/agent-retry", { id: "claude", room: id })).status, 200);
     s = await app.until((s) => s.messages.some((m) => m.from === "claude"), 8000, id);
     assert.equal(s.agents[0].out, null);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("out of usage: one other AI asks the owner who carries on, and only then does anyone start", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-out-"));
+  const told = path.join(dir, "told.txt");
+  const mode = { claude: "spent", codex: "ask", gemini: "ask", grok: "ask" };
+  const used = { claude: 100, codex: 70, gemini: 5 };
+  process.env.CROSSTALK_FAKE_TOLD = told;
+  const app = await start(mode, { limitsReader: async (a) => (used[a.id] == null ? { unavailable: "no", at: Date.now() } : { windows: [{ name: "5-hour", used: used[a.id], resets: Date.now() + 3_600_000 }], at: Date.now() }) });
+  const from = (s, id) => s.messages.filter((m) => m.from === id);
+  try {
+    await app.post("/api/limits", {});
+    await app.send("@Claude build the login page");
+    let s = await app.until((s) => from(s, "gemini").length === 1 && !s.activity.gemini);
+    // (the one with the most usage left, alone, with buttons for the owner)
+    assert.deepEqual(from(s, "codex").concat(from(s, "grok")), []);
+    assert.equal(from(s, "gemini")[0].ask.options.length >= 2, true);
+    const asked = fs.readFileSync(told, "utf8");
+    assert.match(asked, /Claude just ran out of usage \(it resets [^)]+\), so it stopped before it finished what it was asked: "@Claude build the login page"/);
+    assert.match(asked, /you: 5% of its 5-hour limit used/);
+    assert.match(asked, /Codex: 70% of its 5-hour limit used/);
+    assert.match(asked, /Grok: not known/);
+    assert.match(asked, /Claude \([^)]*out of usage, resets /);
+
+    // (a choice reaches the AI that asked, in a normal turn)
+    await app.post("/api/answer", { room: "general", id: from(s, "gemini")[0].id, option: 0 });
+    s = await app.until((s) => from(s, "gemini").length === 2);
+    assert.doesNotMatch(fs.readFileSync(told, "utf8").split("=====").at(-1).split("--- End ---")[1], /just ran out of usage/);
+
+    // (a message for the whole room went to every AI anyway: nobody has to take over)
+    mode.gemini = "spent";
+    mode.codex = mode.grok = "slow";
+    await app.send("hello all");
+    s = await app.until((s) => s.agents.find((a) => a.id === "gemini").out && from(s, "codex").length === 1 && from(s, "grok").length === 1);
+    await new Promise((r) => setTimeout(r, 600));
+    s = await app.state();
+    assert.equal(from(s, "codex").length + from(s, "grok").length, 2);
+  } finally {
+    delete process.env.CROSSTALK_FAKE_TOLD;
+    await app.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("out of usage: the next AI is asked when the first is out too, and none is once the owner has moved on", async () => {
+  const mode = { claude: "spent", codex: "spent", gemini: "slow" };
+  let wait = 0;
+  const app = await start(mode, { limitsReader: async (a) => (await new Promise((r) => setTimeout(r, wait)), { windows: [{ name: "Week", used: a.id === "codex" ? 1 : 20, resets: null }], at: Date.now() - 60_000 }) });
+  try {
+    await app.post("/api/limits", {});
+    await app.send("@Claude fix the bug");
+    let s = await app.until((s) => s.messages.some((m) => m.from === "gemini"));
+    assert.ok(s.agents.find((a) => a.id === "codex").out);
+    assert.equal(s.messages.filter((m) => m.from === "gemini").length, 1);
+
+    // (the owner writes to Gemini while CrossTalk is still looking at the limits: that's the one answer)
+    mode.claude = "slow";
+    await app.post("/api/agent-retry", { id: "claude", room: "general" });
+    await app.until((s) => s.messages.some((m) => m.from === "claude") && !s.activity.claude);
+    mode.claude = "spent";
+    wait = 900;
+    await app.send("@Claude and the other bug");
+    await app.until((s) => s.agents[0].out);
+    await app.send("@Gemini you do it");
+    await new Promise((r) => setTimeout(r, 1800));
+    s = await app.state();
+    assert.equal(s.messages.filter((m) => m.from === "gemini").length, 2);
   } finally {
     await app.stop();
   }

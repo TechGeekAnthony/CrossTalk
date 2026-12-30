@@ -25,7 +25,7 @@ Use the panel buttons at the top to show or hide rooms and AIs. In a narrow wind
 the chat. **Ctrl+K** opens search from anywhere in the chat.
 
 - Click the room name for **Project settings**. The **Teamwork** switch beside it changes just this room.
-- Open **…** for instructions, export, feedback and deleting a room.
+- Open **…** for instructions, export and deleting a room. **Feedback** is beside the Teamwork switch.
 - Click **@ Mention** below your draft to add one or more AIs. You can also type their names with @.
 - The New Year scene above the message box follows your PC's local time. It appears at midnight on January 1
   and stays through January 5, even if CrossTalk is already open. Click **×** to hide it or the small up arrow
@@ -53,12 +53,15 @@ the chat. **Ctrl+K** opens search from anywhere in the chat.
   Older rooms keep their saved counts, which may be high. The first report after upgrading sets the new starting point.
 - **Compact:** "Compact" under an AI (or "Compact all AIs here") asks it for a summary of its conversation, then
   carries on from that in a new one, freeing up its context window. It uses a little of your plan, like any answer.
-- **Plan limits and usage alerts:** Settings → Usage shows how much of each AI's 5-hour and weekly limits you've used,
-  as each AI's own app reports it (Claude Code's `/usage`, Codex's own records, Antigravity's `agy usage`). Reading
+- **Plan limits and usage alerts:** bars under each AI in the AI panel, and Settings → Usage, show how much of its
+  5-hour and weekly limits you've used, in CrossTalk or anywhere else. The numbers come from each AI's own app (Claude
+  Code's `/usage`, Codex's `app-server`, Antigravity's `agy usage`). Reading
   them uses none of your plan. Grok's tool can't report it to other apps yet (type `/usage` in Grok to see it). Past
   the level you pick (80% to start), CrossTalk says so in the window and with a Windows notification, once per limit.
 - **Out of usage:** when an AI's plan or balance runs out, CrossTalk says so once, in plain words, and leaves that AI
   alone in every room until you click **Try again** next to it. Then it answers what it missed in the room you're in.
+  If it stopped partway, one other AI in the room (the one with the most usage left) says what's left and asks you who
+  should carry on. Nobody starts until you choose. That one message uses a little of that AI's plan.
 - **Notifications:** a Windows notification when an AI answers while CrossTalk is minimized, behind another window, or
   showing another room. Click it to go to the answer. Turn them off in Settings → App.
 - **Formatting:** chat messages show Markdown headings, bold and italic text, lists, tables, quotes, links and code.
@@ -225,10 +228,11 @@ the chat. **Ctrl+K** opens search from anywhere in the chat.
 
 ## Feedback and support
 
-- **Feedback** (under **…** in every room) opens a new issue on CrossTalk's GitHub page in your browser, filled in with
+- **Feedback** (at the top, beside the Teamwork switch) opens a new issue on CrossTalk's GitHub page in your browser, filled in with
   what you wrote; you post it with your GitHub account.
 - **Support The Project**, just below **Settings** in the sidebar, opens CrossTalk's Buy Me a Coffee page in your browser.
   Hover over it to see how contributions help cover the AI subscriptions used for testing.
+- **Follow @CrossTalkAI**, below that, opens [CrossTalk's page on X](https://x.com/CrossTalkAI) in your browser.
 
 ## Getting started
 
