@@ -124,11 +124,18 @@ function parseHeading(line) {
   return parseTag(label);
 }
 
+// (some AIs put quotes around a whole note: they aren't part of it, and would hide its [tag])
+function unquote(text) {
+  const m = /^(?:"([^"]+)"|“([^“”]+)”|`([^`]+)`)$/.exec(text);
+  return m ? (m[1] ?? m[2] ?? m[3]).trim() : text;
+}
+
 function parseMemoryLine(rawLine, current) {
   const trimmed = rawLine.trim();
   if (!trimmed || /^[-*_]{3,}$/.test(trimmed)) return null;
   // Strip list markers (-, *, •, +, 1., 2))
   let body = trimmed.replace(/^(?:[-*•+]|\d{1,3}[.)])\s+/, "").trim();
+  body = unquote(body);
   if (!body) return null;
 
   let op = "add";
@@ -159,15 +166,27 @@ function parseMemoryLine(rawLine, current) {
       body = body.slice(tag[0].length).trim();
     }
   }
+  if (op !== "update") body = unquote(body);
   if (!body) return null;
 
   if (op === "update") {
     const arrow = /\s*(?:=>|->|→)\s*/.exec(body);
     if (!arrow) return null;
-    const match = tidy(body.slice(0, arrow.index));
-    const text = tidy(body.slice(arrow.index + arrow[0].length));
+    const match = tidy(unquote(body.slice(0, arrow.index).trim()));
+    let next = unquote(body.slice(arrow.index + arrow[0].length).trim());
+    // (a [tag] in front of the new words says where the note belongs: it isn't part of it)
+    const newTag = /^\[([^\]]{1,24})\]\s*/.exec(next);
+    const mapped = newTag && parseTag(newTag[1]);
+    if (mapped) {
+      next = unquote(next.slice(newTag[0].length).trim());
+      if (mapped.scope === "all") {
+        category = mapped.category;
+        if (scope !== "room") tagged = true;
+      }
+    }
+    const text = tidy(next);
     if (!match || !text || match.toLowerCase() === text.toLowerCase()) return null;
-    return { op: "update", scope, category: tagged ? (scope === "all" ? category : "general") : null, match, text };
+    return { op: "update", scope, category: tagged ? (scope === "room" ? "general" : category) : null, match, text };
   }
   if (op === "remove") {
     const match = tidy(body);
@@ -387,10 +406,27 @@ export function cleanPending(list) {
     .slice(-MAX_PENDING);
 }
 
+// (a chat can come from a backup: what Undo puts back is checked like any other note)
 export function cleanUndo(list) {
   if (!Array.isArray(list)) return [];
+  const clean = (n) => cleanNotes([n])[0];
   return list
-    .filter((u) => u && typeof u.id === "string" && Array.isArray(u.steps) && u.steps.length)
+    .filter((u) => u && typeof u.id === "string" && Array.isArray(u.steps))
+    .map((u) => ({
+      id: u.id,
+      at: Number(u.at) || Date.now(),
+      by: typeof u.by === "string" ? u.by : "owner",
+      steps: u.steps.slice(0, PER_ANSWER).flatMap((s) => {
+        const scope = s?.scope === "all" ? "all" : "room";
+        if (s?.op === "update") {
+          const [before, after] = [clean(s.before), clean(s.after)];
+          return before && after ? [{ op: "update", scope, before, after }] : [];
+        }
+        const note = ["add", "remove"].includes(s?.op) && clean(s.note);
+        return note ? [{ op: s.op, scope, note }] : [];
+      }),
+    }))
+    .filter((u) => u.steps.length)
     .slice(-MAX_UNDO);
 }
 

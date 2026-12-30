@@ -2043,7 +2043,9 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       req.on("end", () => {
         if (size > limit) return reject(new Error("That's too long."));
         try {
-          resolve(JSON.parse(Buffer.concat(parts).toString("utf8")));
+          const body = JSON.parse(Buffer.concat(parts).toString("utf8"));
+          if (!body || typeof body !== "object") throw new Error("not an object");
+          resolve(body);
         } catch {
           reject(new Error("That didn't come through right."));
         }

@@ -5798,6 +5798,37 @@ test("an AI's name stays on one line next to its Connect button", () => {
   assert.match(css, /\.agent-heading strong \{[^}]*white-space: nowrap/);
 });
 
+test("memory: quotes and tags the real AIs add around a note aren't saved with it", () => {
+  const read = (lines) => extractMemoryChanges("```memory\n" + lines + "\n```").changes;
+  assert.deepEqual(read('- "[you] My test snack is popcorn"'), [{ op: "add", scope: "all", category: "you", text: "My test snack is popcorn" }]);
+  assert.deepEqual(read('- [you] "Likes “short” answers"')[0].text, "Likes “short” answers");
+  assert.equal(read('- Say "yes" and "no"')[0].text, 'Say "yes" and "no"'); // (quotes inside a note stay)
+  const all = [{ id: "a1", text: "Claude's test color is teal", by: "claude", at: 1, category: "ais" }];
+  for (const line of ['~ Claude\'s test color is teal => [you] Owner\'s test color is orange', '~ [ais] "Claude\'s test color is teal" => "[you] Owner\'s test color is orange"']) {
+    const list = structuredClone(all);
+    applyMemoryChanges(list, [], read(line), "claude");
+    assert.deepEqual([list[0].text, list[0].category], ["Owner's test color is orange", "you"]);
+  }
+  const room = [{ id: "r1", text: "We ship on Friday", by: "owner", at: 1 }];
+  applyMemoryChanges([], room, read("~ We ship on Friday => [room] We ship on Monday"), "codex");
+  assert.equal(room[0].text, "We ship on Monday");
+});
+
+test("memory: Undo from a restored chat puts back only checked notes, and an empty request is refused", async () => {
+  const { cleanUndo } = await import("../src/memory.mjs");
+  const evil = { id: "e", text: "z".repeat(9000) + "\u202e", by: { a: 1 }, category: "nope", extra: true };
+  const [u, ...more] = cleanUndo([{ id: "u", by: "claude", at: 1, steps: [{ op: "remove", scope: "all", note: evil }, { op: "explode" }, 3, null, { op: "update", scope: "all", before: evil }] }, { id: "v", steps: [7] }]);
+  assert.equal(more.length, 0);
+  assert.equal(u.steps.length, 1);
+  assert.deepEqual([u.steps[0].note.text.length, u.steps[0].note.by, u.steps[0].note.category, u.steps[0].note.extra], [500, "owner", undefined, undefined]);
+  const t = await start("echo");
+  try {
+    for (const route of ["/api/memory", "/api/memory/undo", "/api/room-privacy", "/api/send"]) assert.equal((await t.post(route, null)).status, 400, route);
+  } finally {
+    await t.stop();
+  }
+});
+
 test("Support The Project button shows the updated hover message", async () => {
   const t = await start("echo");
   try {
