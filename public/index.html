@@ -10,64 +10,66 @@
     <link rel="icon" href="/icon.png" />
   </head>
   <body>
-    <aside class="side">
+    <aside id="navigation" class="side" aria-label="Rooms">
       <div class="brand">
         <img class="logo" src="/icon.png" alt="" />
         <span>Cross<span class="talk">Talk</span></span>
+        <button id="nav-close" type="button" class="tool" title="Hide rooms" aria-label="Hide rooms" aria-controls="navigation"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3.5h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2 M15 4v16"/></svg></button>
       </div>
-      <input id="search" class="search" type="search" placeholder="Search all rooms (Ctrl+K)" autocomplete="off" aria-label="Search all rooms" />
-      <div class="label">Rooms</div>
-      <ul id="rooms" class="rooms"></ul>
-      <button id="new-room" class="new-room" type="button">+ New room</button>
-      <div class="label">In this room</div>
-      <ul id="agents" class="agents"></ul>
-      <div class="agent local-soon">
-        <span class="avatar" aria-hidden="true">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-            <rect x="3" y="4" width="18" height="13" rx="2" />
-            <path d="M12 17v3m-4 0h8" />
-          </svg>
-        </span>
-        <div class="who"><span>Local AI</span><span class="state">Coming soon</span></div>
+      <label class="find-room">
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 17l4 4 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0"/></svg>
+        <input id="search" class="search" type="search" placeholder="Search rooms" autocomplete="off" aria-label="Search all rooms" />
+        <kbd>Ctrl K</kbd>
+      </label>
+      <button id="new-room" class="new-room" type="button"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14 M12 5v14"/></svg>New room</button>
+      <div class="room-lists">
+        <div class="label" id="projects-label">Projects</div>
+        <ul id="projects" class="rooms" aria-labelledby="projects-label"></ul>
+        <div class="label" id="chats-label">Chats</div>
+        <ul id="rooms" class="rooms" aria-labelledby="chats-label"></ul>
       </div>
-      <div id="shared-box" hidden>
-        <div class="label">Shared folders</div>
-        <ul id="shared" class="shared"></ul>
+      <div class="shortcuts">
+        <button id="files-button" type="button"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2Z M4 10h16"/></svg>All files</button>
+        <button id="pins-button" type="button"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8M9 3v7l-4 4v1h14v-1l-4-4V3M12 15v7"/></svg><span id="pins-label">Pinned</span></button>
+        <button id="settings" type="button"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.6 2h4.8l.6 2.6 2.3 1.3 2.6-.8 2.2 4.1-2 1.8v2l2 1.8-2.2 4-2.6-.8-2.3 1.3-.6 2.7H9.6L9 19.3 6.7 18l-2.6.8-2.2-4 2-1.8v-2l-2-1.8 2.2-4.1 2.6.8L9 4.6Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"/></svg>Settings</button>
+        <a id="support" class="bmc-button" href="https://buymeacoffee.com/techgeekanthony" target="_blank" rel="noopener noreferrer" title="CrossTalk is free and open source, and properly testing it means paying for all the AI subscriptions myself, which adds up quickly. Your support helps keep the project going and truly means a lot. Thank you! (Opens Buy Me a Coffee in your browser)"><span class="bmc-emoji" aria-hidden="true">🤖</span><span>Support The Project</span></a>
       </div>
-      <button id="compact-all" class="pause" type="button" hidden title="Ask each AI here for a summary of its conversation, then carry on from that: frees up room in their context windows">Compact all AIs here</button>
-      <button id="pause" class="pause" type="button">Pause all AIs</button>
-      <button id="settings" class="settings-button" type="button">Settings</button>
-      <p class="note">AIs here can read what you share (and a project room's folder), but can't run commands or change files.</p>
+      <p class="note"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5Zm-4 9 3 3 5-5"/></svg>Saved on this PC</p>
     </aside>
     <div id="side-resize" class="side-resize" title="Drag to resize the sidebar (double-click to reset)"></div>
     <main class="main">
       <div id="banner" class="banner" hidden></div>
       <header class="room-head">
+        <button id="nav-open" type="button" class="tool" title="Show rooms" aria-label="Show rooms" aria-controls="navigation"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3.5h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2 M15 4v16"/></svg></button>
+        <span class="room-mark"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7l9-5 9 5v10l-9 5-9-5Zm0 0 9 5 9-5M12 12v10M8 5l9 5"/></svg></span>
         <div class="room-title">
-          <span id="room-name"></span>
+          <button id="room-details" type="button" title="Project settings"><span id="room-name"></span><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
           <span id="room-info" class="room-info"></span>
         </div>
-        <div class="attach">
-          <div id="update-pill" class="update-pill" role="status" hidden>
-            <span id="update-text"></span>
-            <button id="update-restart" type="button">Update now</button>
-            <button id="update-later" class="update-later" type="button" title="Hide this. CrossTalk updates itself the next time you quit it." aria-label="Hide">×</button>
-          </div>
-          <button id="feedback" class="delete-room" type="button" title="Share an idea or tell us what went wrong, on GitHub">Feedback</button>
-          <button id="room-rules" class="delete-room" type="button" title="Instructions every AI follows in this room">Instructions</button>
-          <button id="project-button" class="delete-room" type="button" title="This room's code (what changed, branches, GitHub), how the AIs work together, and its memory">Project settings</button>
-          <button id="pins-button" class="delete-room" type="button" title="Messages you pinned in this room" hidden>Pinned</button>
-          <button id="files-button" class="delete-room" type="button">Files</button>
-          <button id="export" class="delete-room" type="button" aria-haspopup="menu">Export chat</button>
-          <div id="export-menu" class="menu right" role="menu" hidden>
+        <div id="update-pill" class="update-pill" role="status" hidden>
+          <span id="update-text"></span>
+          <button id="update-restart" type="button">Update now</button>
+          <button id="update-later" class="update-later" type="button" title="Hide this. CrossTalk updates itself the next time you quit it." aria-label="Hide">×</button>
+        </div>
+        <button type="button" id="team-switch" role="switch" aria-label="Teamwork" aria-checked="false" title="Let AIs divide the work and check each other’s replies. This uses more of your plans.">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.3 19v-1a4.5 4.5 0 0 1 4.5-4.5h3A4.5 4.5 0 0 1 16.3 18v1M13.6 7.2a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M16.5 4a3.4 3.4 0 0 1 0 6.5M18 13.8q3 1 3 5.2"/></svg><span>Teamwork</span><span class="switch-track"></span>
+        </button>
+        <button id="room-search" type="button" class="tool" title="Search all rooms (Ctrl+K)" aria-label="Search all rooms (Ctrl+K)"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 17l4 4 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0"/></svg></button>
+        <button id="team-toggle" type="button" class="tool" title="Show or hide AIs" aria-label="Show or hide AIs" aria-controls="people" aria-expanded="true"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3.5h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2 M9 4v16"/></svg></button>
+        <button id="room-more" type="button" class="tool" title="More room actions" aria-label="More room actions" aria-controls="room-actions" aria-expanded="false"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h.1m7.9 0h.1m7.9 0h.1"/></svg></button>
+        <nav id="room-actions" class="menu" aria-label="Room actions" hidden>
+          <button id="feedback" type="button" title="Share an idea or tell us what went wrong, on GitHub">Feedback</button>
+          <button id="room-rules" type="button" title="Instructions every AI follows in this room">Instructions</button>
+          <button id="project-button" type="button" title="This room's code (what changed, branches, GitHub), how the AIs work together, and its memory">Project settings</button>
+          <button id="export" type="button" aria-haspopup="menu">Export chat</button>
+          <div id="export-menu" class="menu" role="menu" hidden>
             <button type="button" role="menuitem" data-format="md">For another AI (.md)<span>Upload it to Claude, ChatGPT, Gemini or Grok to carry on</span></button>
             <button type="button" role="menuitem" data-format="html">Web page (.html)<span>To read or share, pictures included</span></button>
             <button type="button" role="menuitem" data-format="json">Backup (.json)<span>Everything in this room, as data</span></button>
           </div>
-        </div>
-        <button id="delete-room" class="delete-room" type="button" hidden>Delete room</button>
-        <!-- (Buy Me a Coffee's button, drawn here rather than loaded from their site: opens in the browser) -->
-        <a id="support" class="bmc-button" href="https://buymeacoffee.com/techgeekanthony" target="_blank" rel="noopener noreferrer" title="Opens Buy Me a Coffee in your browser"><span class="bmc-emoji" aria-hidden="true">🤖</span><span>Support<span class="bmc-more">&nbsp;The Project</span></span></a>
+          <button id="delete-room" type="button" hidden>Delete room</button>
+          <!-- (Buy Me a Coffee's button, drawn here rather than loaded from their site: opens in the browser) -->
+        </nav>
       </header>
       <nav id="chat-history" class="chat-history" aria-label="Chat history" hidden>
         <span id="history-range"></span>
@@ -129,7 +131,7 @@
         <div class="project-body">
           <div id="project-code"></div>
           <section class="p-section">
-            <div class="p-title"><span>Working together</span></div>
+            <div class="p-title"><span>Working together</span><button id="project-board" class="p-small" type="button">Work board</button></div>
             <div id="team-options" class="team-options"></div>
           </section>
           <section class="p-section">
@@ -137,8 +139,8 @@
             <p id="p-rules-text" class="p-hint"></p>
           </section>
           <section class="p-section">
-            <div class="p-title"><span>Memory</span><span id="memory-count" class="p-hint"></span></div>
-            <p class="p-hint">Notes every AI gets in each conversation, so you don't have to repeat them. Ask an AI to "remember" something and it saves a note here too.</p>
+            <div class="p-title"><span>Memory</span><span id="memory-count" class="p-hint"></span><button id="manage-memory" class="p-small" type="button">Manage</button></div>
+            <p class="p-hint">Notes the AIs can use. Open Manage to review suggestions, organize notes or undo automatic saves.</p>
             <div id="memory-list" class="memory-list"></div>
             <form id="memory-form" class="memory-form">
               <input id="memory-text" maxlength="500" placeholder="Add a note, like: we use tabs, not spaces" autocomplete="off" />
@@ -152,7 +154,6 @@
         </div>
       </aside>
       <form id="composer" class="composer">
-        <div id="chips" class="chips"></div>
         <div id="call-bar" class="call-bar" role="status" hidden>
           <span class="call-level" aria-hidden="true"><span id="call-level"></span></span>
           <span id="call-text"></span>
@@ -165,21 +166,42 @@
         </div>
         <div id="tray" class="tray" hidden></div>
         <div id="prompt-menu" class="prompt-menu" role="listbox" aria-label="Quick prompts" hidden></div>
+        <div id="new-year-decor" class="new-year-decor" hidden>
+          <div class="ny-wing ny-left" aria-hidden="true"></div>
+          <div class="ny-badge">
+            <svg class="ny-star ny-twinkle-a" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12"><path d="M8 1l1.7 4.8L14.5 7.5l-4.8 1.7L8 14l-1.7-4.8L1.5 7.5l4.8-1.7Z" /></svg>
+            <span id="new-year-label">Happy New Year</span>
+            <svg class="ny-star ny-twinkle-c" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12"><path d="M8 1l1.7 4.8L14.5 7.5l-4.8 1.7L8 14l-1.7-4.8L1.5 7.5l4.8-1.7Z" /></svg>
+          </div>
+          <div class="ny-wing ny-right" aria-hidden="true"></div>
+          <button id="new-year-close" class="ny-close" type="button" title="Hide this decoration" aria-label="Hide New Year decoration">
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 12 L12 4 M4 4 L12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+        <button id="new-year-restore" class="ny-restore" type="button" title="Show New Year decoration" aria-label="Show New Year decoration" aria-controls="new-year-decor" hidden>
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 10.5 L8 5.5 M8 5.5 L13 10.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
         <div class="row">
+          <textarea id="text" rows="1" aria-label="Message" placeholder="Message everyone, or @mention one AI" title="Type / for your quick prompts" autocomplete="off"></textarea>
           <div class="attach">
-            <button id="attach" class="icon" type="button" title="Add pictures, files or a folder" aria-haspopup="menu">+</button>
+            <button id="attach" aria-expanded="false" aria-controls="attach-menu" class="icon" type="button" title="Add pictures, files or a folder" aria-haspopup="menu">+</button>
             <div id="attach-menu" class="menu" role="menu" hidden>
               <button id="pick-files" type="button" role="menuitem">Pictures or files…</button>
               <button id="pick-folder" type="button" role="menuitem">Share a folder…</button>
             </div>
             <input id="files" type="file" multiple hidden />
           </div>
-          <textarea id="text" rows="1" placeholder="Message everyone, or @mention one AI" title="Type / for your quick prompts" autocomplete="off"></textarea>
+          <div class="mention-box">
+            <button id="mention-toggle" type="button" aria-controls="chips" aria-expanded="false" title="Mention an AI">
+              <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a2.5 2.5 0 0 0 5 0v-1a9 9 0 1 0-5 8"/></svg><span>Mention</span><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <div id="chips" class="menu" hidden></div>
+          </div>
           <div class="mic-group">
           <button id="mic" class="icon mic" type="button" title="Dictate (Whisper, on this PC)" aria-label="Dictate">
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 1 0-7 0v6A3.5 3.5 0 0 0 12 15Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.91V20H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.59a6 6 0 0 0 5-5.91Z"/></svg>
           </button>
-          <button id="mic-more" class="mic-more" type="button" title="Choose the microphone" aria-label="Choose the microphone" aria-haspopup="menu">
+          <button id="mic-more" aria-expanded="false" aria-controls="mic-menu" class="mic-more" type="button" title="Choose the microphone" aria-label="Choose the microphone" aria-haspopup="menu">
             <svg viewBox="0 0 10 6" width="10" height="6" aria-hidden="true"><path fill="currentColor" d="M0 0h10L5 6Z"/></svg>
           </button>
           <div id="mic-menu" class="menu mic-menu" role="menu" hidden></div>
@@ -187,12 +209,70 @@
           <button id="call" class="icon mic" type="button" title="Hands-free: talk, hear the answer, talk again" aria-label="Hands-free voice">
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 3a8 8 0 0 0-8 8v6a3 3 0 0 0 3 3h1a1 1 0 0 0 1-1v-6a1 1 0 0 0-1-1H6v-1a6 6 0 1 1 12 0v1h-2a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h1a3 3 0 0 0 3-3v-6a8 8 0 0 0-8-8Z"/></svg>
           </button>
-          <button id="send" type="submit">Send</button>
+          <button id="send" type="submit" aria-label="Send" title="Send"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4M5 11l7-7 7 7"/></svg></button>
         </div>
         <div id="voice-note" class="voice-note" hidden></div>
         <div id="error" class="error" hidden></div>
       </form>
     </main>
+    <aside id="people" class="people" aria-label="AIs and recent files">
+      <div class="people-title">
+        In this room <span id="agent-count"></span>
+        <button id="team-settings" type="button" class="tool" title="Teamwork and project settings" aria-label="Teamwork and project settings"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h9m5 0h4M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M17 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0"/></svg></button>
+        <button id="team-close" type="button" class="tool" title="Hide AIs" aria-label="Hide AIs"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
+      </div>
+      <div class="team-tools">
+        <button type="button" id="open-memory"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="15" height="18" rx="3"/><path d="M9 3v18m3-13h5m-5 4h4"/></svg>Memory<span id="memory-badge" hidden></span></button>
+        <button type="button" id="open-board"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 9v6m4-6v3m4-3v8"/></svg>Work board</button>
+      </div>
+      <div class="people-list">
+        <ul id="agents" class="agents"></ul>
+        <div class="agent local-soon">
+          <span class="avatar" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <rect x="3" y="4" width="18" height="13" rx="2" />
+              <path d="M12 17v3m-4 0h8" />
+            </svg>
+          </span>
+          <div class="who"><span>Local AI</span><span class="state">Coming soon</span></div>
+        </div>
+        <div id="shared-box" hidden>
+          <div class="label">Shared folders</div>
+          <ul id="shared" class="shared"></ul>
+        </div>
+        <section id="recent-files" hidden>
+          <div class="recent-title">Recent files<button type="button" id="view-files">View all</button></div>
+          <div id="recent-list"></div>
+        </section>
+      </div>
+      <button id="compact-all" class="pause" type="button" hidden title="Ask each AI here for a summary of its conversation, then carry on from that: frees up room in their context windows">Compact all AIs here</button>
+      <button id="pause" class="pause" type="button">Pause all AIs</button>
+    </aside>
+    <dialog id="team-dialog" class="room-dialog" aria-labelledby="team-room">
+      <div class="tm-head">
+        <h2 id="team-room"></h2>
+        <button type="button" id="team-prefs">Settings</button>
+        <button type="button" id="team-done" aria-label="Close">×</button>
+      </div>
+      <div class="tm-tabs">
+        <button type="button" id="team-notes">Memory</button>
+        <button type="button" id="team-review">Review</button>
+        <button type="button" id="team-board">Work board</button>
+      </div>
+      <div id="team-content"></div>
+      <p id="team-feedback" role="status" hidden></p>
+    </dialog>
+    <dialog id="note-dialog" class="room-dialog" aria-labelledby="note-title">
+      <form id="note-editor">
+        <h2 id="note-title"></h2>
+        <div id="note-fields"></div>
+        <p id="note-error" role="alert" hidden></p>
+        <div class="dialog-buttons">
+          <button id="note-cancel" type="button">Cancel</button>
+          <button id="note-save" type="submit">Save</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="room-dialog" class="room-dialog">
       <form id="room-form" method="dialog">
         <h2>New room</h2>
@@ -220,7 +300,7 @@
           <p class="hint">Claude continues from a copy of it and remembers everything in it; your original conversation isn't changed. It starts by catching the other AIs up. Loading a long conversation can take a minute or two, and it uses your Claude plan like any long chat.</p>
         </div>
         <p id="room-warning" class="hint warn" hidden></p>
-        <p class="hint">You can change what the AIs can do and how they work together later, with the <strong>Project settings</strong> button at the top of the chat.</p>
+        <p class="hint">You can change what the AIs can do and how they work together later. Click the room name to open <strong>Project settings</strong>.</p>
         <div id="room-error" class="error" hidden></div>
         <div class="dialog-buttons">
           <button id="room-cancel" type="button" class="plain">Cancel</button>
@@ -238,6 +318,7 @@
           <nav class="settings-tabs" role="tablist" aria-label="Settings">
             <button type="button" role="tab" data-tab="models" aria-selected="true">AI models</button>
             <button type="button" role="tab" data-tab="rules" aria-selected="false">Instructions</button>
+            <button type="button" role="tab" data-tab="memory" aria-selected="false">Memory &amp; activity</button>
             <button type="button" role="tab" data-tab="prompts" aria-selected="false">Quick prompts</button>
             <button type="button" role="tab" data-tab="usage" aria-selected="false">Usage</button>
             <button type="button" role="tab" data-tab="voice" aria-selected="false">Voice</button>
@@ -248,10 +329,10 @@
           <div class="settings-panes">
             <section class="settings-pane" data-pane="models" role="tabpanel">
               <h3>Models for new rooms</h3>
-              <p class="hint">Each new room starts with these. Rooms you already have keep theirs: to change one room, click an AI on the left while you're in it. Changes save as soon as you pick them.</p>
+              <p class="hint">Each new room starts with these. Rooms you already have keep theirs: to change one room, click an AI in the AI panel while you're in it. Changes save as soon as you pick them.</p>
               <div id="default-models" class="model-cards"></div>
               <h3>Who answers messages without an @</h3>
-              <p class="hint">A message without an @mention goes to every AI that's ticked here. The others only answer when they're @mentioned, which saves usage. This is for new rooms; to change one room, click an AI on the left while you're in it.</p>
+              <p class="hint">A message without an @mention goes to every AI that's ticked here. The others only answer when they're @mentioned, which saves usage. This is for new rooms; to change one room, click an AI in the AI panel while you're in it.</p>
               <div id="default-open" class="checks"></div>
               <h3>Time limit</h3>
               <label class="field">Stop an AI if it isn't done after
@@ -269,13 +350,28 @@
             </section>
             <section class="settings-pane" data-pane="rules" role="tabpanel" hidden>
               <h3>Custom instructions</h3>
-              <p class="hint">The AIs follow these in every room. A room can add its own with the Instructions button at the top of the chat. Changes apply from each AI's next message.</p>
+              <p class="hint">The AIs follow these in every room. A room can add its own under <strong>… → Instructions</strong>. Changes apply from each AI's next message.</p>
               <label class="field">For every AI
                 <textarea id="rules-all" class="rules" rows="3" maxlength="4000" placeholder="For example: Keep answers short, and say so when you're not sure."></textarea>
               </label>
               <div id="rules-each" class="rules-each"></div>
               <p class="hint">Example: give each AI a role, like "Claude is the reviewer, Codex writes the plan." These are added to what each AI is told; each AI still follows its own company's rules.</p>
               <span id="rules-saved" class="hint"></span>
+            </section>
+            <section class="settings-pane" data-pane="memory" role="tabpanel" hidden>
+              <h3>AI memory</h3>
+              <label class="field">When an AI suggests a change
+                <select id="memory-mode">
+                  <option value="ask">Ask me every time</option>
+                  <option value="auto">Save automatically</option>
+                </select>
+              </label>
+              <p class="hint">Applies to all rooms. Review pending suggestions or undo recent automatic saves in the room where they happened.</p>
+              <div><button id="settings-memory" type="button">Manage memory</button></div>
+              <h3>Team activity</h3>
+              <label class="p-toggle"><input type="checkbox" id="share-activity">Share AI activity across rooms</label>
+              <p class="hint">AIs can see recent requests, summaries, file names and branches in other rooms. Private rooms neither send nor receive this activity. Notes saved for every room are still shared.</p>
+              <div><button id="settings-board" type="button">Open work board</button></div>
             </section>
             <section class="settings-pane" data-pane="prompts" role="tabpanel" hidden>
               <h3>Quick prompts</h3>

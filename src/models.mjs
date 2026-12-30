@@ -1,4 +1,4 @@
-// Choosing each AI's model and effort (how hard it thinks). The owner picks them by clicking an AI on the left; they're
+// Choosing each AI's model and effort (how hard it thinks). The owner picks them by clicking an AI in the AI panel; they're
 // kept in ~/.crosstalk/agents.json and passed to that AI's tool on every run.
 //
 // Each AI only offers its own company's models: Antigravity (Gemini) and Grok Build can also run other companies'
@@ -224,7 +224,7 @@ export function goneFrom(agent, choice) {
   const text = model
     ? `${agent.name} doesn't offer ${choice.label?.split(" · ")[0] ?? choice.model} anymore, so it answers with ${m?.name ?? "its default model"} here${usual ? `, with the usual ${usual}` : ""}.`
     : `${m?.name ?? `${agent.name}'s default model`} doesn't have ${lost}, so ${agent.name} answers with its usual ${usual} here.`;
-  return { text: `${text} Click ${agent.name} on the left to pick something else.`, model };
+  return { text: `${text} Click ${agent.name} in the AI panel to pick something else.`, model };
 }
 
 // A pick's label for the sidebar ("Opus 5.6 · High"), or null for the defaults: what the AI answers with now. "opus" is a

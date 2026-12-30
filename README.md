@@ -18,10 +18,26 @@ Four AIs can join: Claude (Claude Code), ChatGPT (Codex), Gemini (through Google
 CLI, which replaced the Gemini CLI) and Grok (xAI's Grok Build, which Cursor's agent is now part of).
 The **Local AI** entry below Grok is marked **Coming soon**. Local models aren't available yet.
 
+## Getting around
+
+The Midnight layout puts project rooms under **Projects** and other rooms under **Chats**.
+Use the panel buttons at the top to show or hide rooms and AIs. In a narrow window, the panels slide over
+the chat. **Ctrl+K** opens search from anywhere in the chat.
+
+- Click the room name for **Project settings**. The **Teamwork** switch beside it changes just this room.
+- Open **…** for instructions, export, feedback and deleting a room.
+- Click **@ Mention** below your draft to add one or more AIs. You can also type their names with @.
+- The New Year scene above the message box follows your PC's local time. It appears at midnight on January 1
+  and stays through January 5, even if CrossTalk is already open. Click **×** to hide it or the small up arrow
+  above the message box to bring it back. CrossTalk remembers your choice for the season. The scene stays
+  still if you use reduced motion.
+- The AI panel shows who’s available, their context and up to three recent attachments from this chat.
+  **All files** and **Pinned** sit above **Settings** in the rooms panel.
+
 ## How it works
 
 - CrossTalk runs on your PC only. Nothing else on your network or the internet can reach it.
-- **Model and effort:** click an AI on the left to pick its model and how hard it thinks in the room you're in (more
+- **Model and effort:** click an AI in the AI panel to pick its model and how hard it thinks in the room you're in (more
   effort: slower and more careful, and more of your plan; Max and above say so). Settings has the models each new room
   starts with. The names show the version (Opus 5.6). They come from each AI's own tool, so newer versions show up by
   themselves once that tool is up to date: for Claude its newest Opus, Fable, Sonnet and Haiku, for the others every model
@@ -29,7 +45,7 @@ The **Local AI** entry below Grok is marked **Coming soon**. Local models aren't
   paid with usage credits (Claude's Fable) are marked, with where to buy the credits. Each AI offers only its own
   company's models: Gemini and Grok's tools can run other companies' models too, but in CrossTalk Gemini is always Gemini
   and Grok is always Grok.
-- **Tokens and context:** under each AI on the left, a bar shows how full its conversation in this room is (its context
+- **Tokens and context:** under each AI in the panel, a bar shows how full its conversation in this room is (its context
   window, where its tool says how big that is), and clicking the AI shows the tokens it has used in the room. Codex can
   be set to its larger context window (more usage). Each AI's own tool reports these numbers with its answers.
   For Codex and Gemini, CrossTalk counts only the increase in each conversation's running total. Input includes
@@ -51,7 +67,7 @@ The **Local AI** entry below Grok is marked **Coming soon**. Local models aren't
 - **Reply:** put the mouse on a message and click **Reply** to answer that message, or select part of it first to reply
   to just that part. The AI is told exactly what you mean.
 - **Ask for a review:** on any AI's answer, one click asks another AI (or all of them) to check it.
-- **Pin:** pin the messages you want to find again. **Pinned** at the top of the room lists them and jumps to each one.
+- **Pin:** pin the messages you want to find again. **Pinned** in the rooms panel lists them and jumps to each one.
 - **Quick prompts:** type `/` in the message box for text you send often, like `/review` or `/plan`. Change them and
   add your own in Settings → Quick prompts.
 - **Drafts:** a half-written message stays in its room when you open another one or restart CrossTalk.
@@ -66,7 +82,7 @@ The **Local AI** entry below Grok is marked **Coming soon**. Local models aren't
   turned into text on your PC.
 - **Who answers:** write without an @ and every AI in the room reads it; each answers if it has something to add and
   stays quiet if not (a small line under your message says which ones had nothing to add). @mention an AI (`@Claude`, `@Codex`) to talk to just that one. An AI can be set to answer only
-  when @mentioned (click it on the left; Settings has the default for new rooms), which saves usage.
+  when @mentioned (click it in the AI panel, or change the default for new rooms in Settings), which saves usage.
 - **Mute:** a muted AI stops hearing the chat in that room, even @mentions, but stays connected and keeps working in
   your other rooms. When unmuted, it carries on from then. Quotes and previews of other AIs' work leave out messages
   posted during the mute. You can still quote earlier messages, including the AI's own answers.
@@ -106,7 +122,7 @@ The **Local AI** entry below Grok is marked **Coming soon**. Local models aren't
   Claude its `CLAUDE.md`. A project room can also **carry on one of your Claude Code conversations** about that folder:
   Claude continues from a copy (your original isn't changed), remembers everything in it, and starts by catching the
   other AIs up.
-- **Project settings:** this button at the top of a room shows the project's code the way an editor does: what changed since the
+- **Project settings:** click the room name to see the project's code the way an editor does: what changed since the
   last commit (with +/− counts, and each file's changes line by line), a commit button (files that look like they
   hold passwords or keys are left out unless you tick them), switching and making branches, and a link to the
   project's GitHub repository with **Push** and **Pull**. Pushing and pulling use git's own GitHub sign-in: CrossTalk
@@ -120,9 +136,20 @@ The **Local AI** entry below Grok is marked **Coming soon**. Local models aren't
   and Grok read and review the work but don't write code yet, as their tools can't be kept to one folder.
   If you clone the project again and CrossTalk sets older copies aside, deleting the room keeps those copies.
   General shows where to find them.
-- **Memory:** notes every AI in a room gets with its messages, like "we use tabs, not spaces". Add them in Project
-  settings (for this room or every room), or an AI saves one when something is worth remembering; you see each one and
-  can remove it.
+- **Memory:** under **In this room**, click **Memory** to add, edit, remove or move notes between this room
+  and every room. Group shared notes under About you, Your preferences, About the AIs or General.
+  Import pasted text or a Markdown or plain text file. Export notes as Markdown or JSON.
+- **Review:** by default, AI suggestions wait for you. Click **Review memory suggestion** in chat or open
+  **Memory → Review**. Edit the wording, choose where new notes belong and save the changes you checked.
+  The rest are dismissed. Choose **Settings → Memory & activity** to change whether AI suggestions need
+  approval. You can undo recent automatic saves in the original room's Review tab.
+- **Work board:** under **In this room**, see each AI's status, recent summary, files and branch when available.
+  Clear a summary or all summaries for this room without deleting chat messages or files. You can also change
+  Teamwork and room privacy here.
+- **Activity across rooms:** by default, AIs can receive room names, current requests, summaries, file names
+  and branches from other non-private rooms. Turn off **Share AI activity across rooms** in
+  **Settings → Memory & activity** or choose **Private room** in New room, Project settings or Work board.
+  Private rooms neither send nor receive that activity. Notes saved for every room still apply.
 - **Secret files:** Claude can't read `.env` files, keys or `.ssh` here, even inside a shared or project folder.
   Codex, Gemini and Grok can't be limited that way, so the window says so (none of them can change anything unless you let them write in a room's folder). CrossTalk also switches off Codex's browser control,
   computer control, plugins and helper servers for its runs (your Codex app keeps its own settings).
@@ -153,7 +180,7 @@ The **Local AI** entry below Grok is marked **Coming soon**. Local models aren't
   attach, plus sound and video; the words in your Word, Excel and PowerPoint files are passed on so every AI can read them.
 - **Web pages in a project:** when the AIs build a web page, a game or a 3D scene in a room's folder, click its name in the
   chat (or **Open** next to it) and it opens inside CrossTalk, with the scripts, pictures and models it uses from that
-  folder. **Reload** shows the newest changes, and **Files** lists the pages in the folder. A page runs closed off: it can't
+  folder. **Reload** shows the newest changes, and **All files** lists the pages in the folder. A page runs closed off: it can't
   load anything from the internet (the desktop app keeps it offline altogether), see your chats, or change anything.
 - **What the AIs can do in a folder:** pick it when you make a room, or later in **Project settings**: **Read only** (the usual),
   **Write only** (add files without reading what's there) or **Read and write**, the same for every AI or one for each. Claude and Codex edit files in that
@@ -172,7 +199,7 @@ The **Local AI** entry below Grok is marked **Coming soon**. Local models aren't
 - **Find a file from the chat:** a file or folder named in the chat is a link when it's in the room's own folders. Click
   it and File Explorer opens with it picked out; CrossTalk never opens or runs the file itself. The 📂 on a shared file
   does the same for CrossTalk's copy of it.
-- **Files:** the **Files** button lists every picture, model, file and folder shared in the chat, filtered by kind, by
+- **Files:** the **All files** button lists every picture, model, file and folder shared in the chat, filtered by kind, by
   who shared it, by name, and by this room or all rooms.
 - **Export chat:** save a room as a transcript for another AI (`.md`: upload it to Claude, ChatGPT, Gemini or Grok and
   ask it to carry on), a web page (`.html`, pictures included) or a backup (`.json`). None of those apps can import
@@ -198,9 +225,10 @@ The **Local AI** entry below Grok is marked **Coming soon**. Local models aren't
 
 ## Feedback and support
 
-- **Feedback** (top right of every room) opens a new issue on CrossTalk's GitHub page in your browser, filled in with
+- **Feedback** (under **…** in every room) opens a new issue on CrossTalk's GitHub page in your browser, filled in with
   what you wrote; you post it with your GitHub account.
-- **Support The Project** opens CrossTalk's Buy Me a Coffee page in your browser.
+- **Support The Project**, just below **Settings** in the sidebar, opens CrossTalk's Buy Me a Coffee page in your browser.
+  Hover over it to see how contributions help cover the AI subscriptions used for testing.
 
 ## Getting started
 

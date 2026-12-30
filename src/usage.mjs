@@ -28,5 +28,5 @@ export function outOfUsage(message) {
 // What the room is told, once.
 export function outText(name, { kind, resets }) {
   const why = kind === "credits" ? `${name}'s usage balance ran out. Top it up in ${name}'s own app.` : `${name} reached its plan's usage limit${resets ? ` (it resets ${resets})` : ""}.`;
-  return `${why} CrossTalk won't ask ${name} again until you click Try again next to it on the left.`;
+  return `${why} CrossTalk won't ask ${name} again until you click Try again next to it in the AI panel.`;
 }

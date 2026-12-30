@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { cleanAccessFor } from "./access.mjs";
-import { cleanNotes } from "./memory.mjs";
+import { cleanNotes, cleanPending, cleanUndo, cleanWorkLog } from "./memory.mjs";
 import { readJson, writeJson } from "./store.mjs";
 
 const META = ["id", "name", "folder", "createdAt", "claudeFrom"];
@@ -57,8 +57,12 @@ export function loadRooms(home, damaged = []) {
       muted: Array.isArray(data.muted) ? data.muted.filter((x) => typeof x === "string") : [],
       quiet: Array.isArray(data.quiet) ? data.quiet.filter((x) => typeof x === "string") : null,
       instructions: typeof data.instructions === "string" ? data.instructions : "",
-      // (this room's memory: notes every AI here gets, see memory.mjs)
+      // (this room's memory: notes every AI here gets, pending AI proposals, undo history, and work log; see memory.mjs)
       memory: cleanNotes(data.memory),
+      memoryPending: cleanPending(data.memoryPending),
+      memoryUndo: cleanUndo(data.memoryUndo),
+      workLog: cleanWorkLog(data.workLog),
+      private: data.private === true,
       // (writing code: on or off, and each AI's own copy of the project, see coding.mjs)
       coding: data.coding === true,
       // (what the AIs may do in the room's folder, and the files they added there with "write", see access.mjs)
@@ -79,7 +83,7 @@ export function loadRooms(home, damaged = []) {
   });
 }
 
-export const saveRoom = (home, room) => writeJson(path.join(home, "rooms", room.id, "chat.json"), { about: metaOf(room), messages: room.messages, sessions: room.sessions, shared: room.shared, choices: room.choices ?? {}, usage: room.usage ?? {}, muted: room.muted ?? [], quiet: room.quiet ?? [], instructions: room.instructions ?? "", memory: room.memory ?? [], coding: Boolean(room.coding), access: room.access ?? "read", accessFor: room.accessFor ?? {}, made: room.made ?? [], madeAs: room.madeAs ?? {}, pins: room.pins ?? [], team: Boolean(room.team), sameTime: Boolean(room.sameTime), worktrees: room.worktrees ?? {} });
+export const saveRoom = (home, room) => writeJson(path.join(home, "rooms", room.id, "chat.json"), { about: metaOf(room), messages: room.messages, sessions: room.sessions, shared: room.shared, choices: room.choices ?? {}, usage: room.usage ?? {}, muted: room.muted ?? [], quiet: room.quiet ?? [], instructions: room.instructions ?? "", memory: room.memory ?? [], memoryPending: room.memoryPending ?? [], memoryUndo: room.memoryUndo ?? [], workLog: room.workLog ?? {}, private: Boolean(room.private), coding: Boolean(room.coding), access: room.access ?? "read", accessFor: room.accessFor ?? {}, made: room.made ?? [], madeAs: room.madeAs ?? {}, pins: room.pins ?? [], team: Boolean(room.team), sameTime: Boolean(room.sameTime), worktrees: room.worktrees ?? {} });
 export const saveRoomList = (home, rooms) => writeJson(path.join(home, "rooms.json"), rooms.map(metaOf));
 // (keepCode: everything but the AIs' copies of the project, when work in one couldn't be saved)
 export function removeRoom(home, id, { keepCode = false } = {}) {

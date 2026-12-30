@@ -12,6 +12,9 @@ export const DEFAULTS = {
   keepDays: 0, // delete messages older than this many days (0: keep everything)
   timeLimit: 20, // stop an AI that isn't done after this many minutes (0: never)
   notify: true, // a Windows notification when an AI answers while the owner isn't looking
+  // how AI memory changes are handled: "unset" (ask on the first one), "ask" (ask every time), "auto" (save with Undo)
+  memoryMode: "unset",
+  shareActivity: true, // share what AIs are working on across non-private rooms
   // quick prompts: type / in the message box to put one in
   prompts: [
     { name: "review", text: "Review this carefully. Say what's right, what's wrong or missing, and what you'd change." },
@@ -21,6 +24,7 @@ export const DEFAULTS = {
   ],
 };
 export const TIME_LIMITS = [10, 20, 30, 40, 50, 60, 0];
+export const MEMORY_MODES = ["unset", "ask", "auto"];
 export const MAX_PROMPTS = 50;
 // (a name is one word, as it's typed after the /)
 const cleanPrompts = (list) =>
@@ -39,6 +43,8 @@ export function loadSettings(home, damaged) {
     keepDays: Number.isInteger(saved.keepDays) && saved.keepDays >= 0 ? saved.keepDays : 0,
     timeLimit: TIME_LIMITS.includes(saved.timeLimit) ? saved.timeLimit : DEFAULTS.timeLimit,
     notify: saved.notify !== false,
+    memoryMode: MEMORY_MODES.includes(saved.memoryMode) ? saved.memoryMode : DEFAULTS.memoryMode,
+    shareActivity: saved.shareActivity !== false,
     prompts: Array.isArray(saved.prompts) ? cleanPrompts(saved.prompts) : structuredClone(DEFAULTS.prompts),
   };
 }
@@ -66,6 +72,8 @@ export function applySettings(settings, change, agentIds) {
   }
   if (TIME_LIMITS.includes(change.timeLimit)) out.timeLimit = change.timeLimit;
   if (typeof change.notify === "boolean") out.notify = change.notify;
+  if (MEMORY_MODES.includes(change.memoryMode)) out.memoryMode = change.memoryMode;
+  if (typeof change.shareActivity === "boolean") out.shareActivity = change.shareActivity;
   if (Array.isArray(change.prompts)) out.prompts = cleanPrompts(change.prompts);
   if (change.keepDays !== undefined) {
     const d = Number(change.keepDays);

@@ -16,7 +16,7 @@ import { choiceLabel, forgetModels, listModels, parseAgyModels, parseClaudeModel
 import { parseAgyUsage, parseClaudeUsage, parseCodexLimits } from "../src/limits.mjs";
 import { createApp } from "../src/app.mjs";
 import { NATURAL_VOICES, wav } from "../src/speech.mjs";
-import { extractMemory } from "../src/memory.mjs";
+import { applyMemoryChanges, exportMemoryMarkdown, extractMemory, extractMemoryChanges, findNote, importMemoryText, memoryText, undoMemoryChange } from "../src/memory.mjs";
 import { outOfUsage, outText } from "../src/usage.mjs";
 import { callNames, createListener, saysGoodbye } from "../public/listen.js";
 import { fileDiff, git, githubUrl, programsIn, remoteInfo, repoInfo } from "../src/git.mjs";
@@ -130,6 +130,139 @@ test("Local AI is a coming-soon note below Grok, separate from the available AIs
   } finally {
     await t.stop();
   }
+});
+
+test("Midnight keeps room actions, AI controls and the composer reachable from their own panels", async () => {
+  const t = await start("echo");
+  try {
+    const page = await (await fetch(`http://127.0.0.1:${t.port}/`)).text();
+    const ids = [...page.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+    assert.equal(new Set(ids).size, ids.length, "each control has one target");
+    for (const [id, controls] of Object.entries({
+      navigation: ["search", "new-room", "projects", "rooms", "files-button", "pins-button", "settings", "support"],
+      people: ["agents", "shared-box", "recent-files", "compact-all", "pause"],
+      "room-actions": ["room-rules", "project-button", "export", "feedback", "delete-room"],
+      composer: ["text", "attach", "mention-toggle", "chips", "mic", "call", "send"],
+    })) {
+      const section = page.match(new RegExp(`<(aside|form|nav) id="${id}"[^>]*>(.*?)</\\1>`, "s"))?.[2];
+      for (const name of controls) assert.ok(section?.includes(`id="${name}"`), `${name} in ${id}`);
+      if (id !== "composer") assert.ok(page.includes(`aria-controls="${id}"`), `toggle for ${id}`);
+    }
+    assert.match(page, /Settings<\/button>\s*<a id="support"[^>]*href="https:\/\/buymeacoffee\.com\/techgeekanthony"/);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("Memory and work board controls are reachable in the sidebar, project panel and Settings", async () => {
+  const t = await start("echo");
+  try {
+    const page = await (await fetch(`http://127.0.0.1:${t.port}/`)).text();
+    for (const [id, controls] of [
+      ["people", ["open-memory", "open-board", "memory-badge"]],
+      ["project-panel", ["manage-memory", "project-board"]],
+      ["settings-dialog", ["memory-mode", "share-activity"]],
+      ["team-dialog", ["team-notes", "team-review", "team-board", "team-content"]],
+    ]) {
+      const part = page.match(new RegExp(`<(aside|dialog) id="${id}"[^>]*>(.*?)</\\1>`, "s"))?.[2];
+      for (const key of controls) assert.ok(part?.includes(`id="${key}"`), `${key} in ${id}`);
+    }
+    assert.match(page, /data-tab="memory"/);
+    assert.match(page, /data-pane="memory"/);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("Review saves only selected suggestions, preserves their original indices and checks for newer edits", () => {
+  const source = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const ui = {};
+  runInNewContext(source.slice(source.indexOf("function reviewDecision("), source.indexOf("function reviewSuggestion(")), ui);
+  const proposal = { id: "p", ops: [
+    { op: "add" },
+    { op: "update", scope: "room", targetId: "x", previousText: "old" },
+    { op: "remove", scope: "all", targetId: "y", previousText: "forget" },
+    { op: "add" },
+  ] };
+  const r = { id: "r", memory: [{ id: "x", text: "old" }] };
+  const notes = [{ id: "y", text: "forget" }];
+  const choices = [null, { text: "updated" }, {}, { text: "added", scope: "all", category: "you" }];
+  const build = () => ui.reviewDecision(r, notes, proposal, choices, "ask");
+  assert.deepEqual(JSON.parse(JSON.stringify(build())), {
+    room: "r", id: "p", mode: "ask", decision: "approve", selected: [1, 2, 3],
+    overrides: { 1: choices[1], 3: choices[3] },
+  });
+  r.memory[0].text = "edited later";
+  assert.throws(build, /changed/);
+  choices[1] = null;
+  notes.length = 0;
+  assert.throws(build, /changed/);
+  choices.fill(null);
+  assert.throws(build, /Select/);
+});
+
+test("Work board only includes recent activity from other sharing rooms when both sides allow it", () => {
+  const source = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const ui = {};
+  runInNewContext(source.slice(source.indexOf("function sharedWork("), source.indexOf("function boardToggle(")), ui);
+  const recent = { at: Date.now(), summary: "drafted" };
+  const r = { id: "here", workLog: { claude: recent } };
+  const other = { id: "there", name: "Other", muted: ["grok"], workLog: { codex: recent, grok: recent, gemini: { at: 1 } } };
+  const rooms = [r, other, { ...other, id: "hidden", private: true }];
+  assert.equal(ui.sharedWork(r, rooms, true).length, 1);
+  assert.equal(ui.sharedWork(r, rooms, true)[0].agent, "codex");
+  assert.equal(ui.sharedWork(r, rooms, false).length, 0);
+  assert.equal(ui.sharedWork({ ...r, private: true }, rooms, true).length, 0);
+});
+
+test("Recent files follows the room, skips folders and opens the newest copy of each attachment", () => {
+  const source = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const files = [], opened = [], section = {};
+  const list = { replaceChildren: () => (files.length = 0), append: (item) => files.push(item) };
+  const ui = {
+    $: (id) => (id === "recent-list" ? list : section),
+    el: () => ({ append() {} }), smallTeam: { matches: false },
+    viewers: { showing: () => true }, openDoc: (a) => opened.push(a.name),
+    openModel: (a) => opened.push(a.name), showInChat: (m) => opened.push([m.room, m.message]),
+  };
+  runInNewContext(source.slice(source.indexOf("function drawRecent("), source.indexOf("function drawRooms(")), ui);
+  const picture = { id: "p", kind: "picture", name: "sky.png" };
+  ui.drawRecent({ id: "harbor", messages: [
+    { id: "first", attachments: [picture, { id: "a", kind: "file", name: "old.txt" }] },
+    { id: "second", attachments: [{ id: "b", kind: "model", name: "train.obj" }] },
+    { id: "last", attachments: [{ kind: "folder" }, picture, { id: "c", kind: "file", name: "map.html" }] },
+  ] });
+  assert.deepEqual(files.map((f) => f.title), ["sky.png", "map.html", "train.obj"]);
+  files.forEach((f) => f.onclick());
+  assert.deepEqual(opened, [["harbor", "last"], "map.html", "train.obj"]);
+  ui.drawRecent({ id: "other", messages: [] });
+  assert.equal(files.length, 0);
+  assert.equal(section.hidden, true);
+});
+
+test("the header Teamwork switch only changes the current room and recovers if saving fails", async () => {
+  const source = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const button = {}, errors = [], requests = [];
+  let current = { id: "a", team: true };
+  const ui = {
+    $: () => button, room: () => current, showError: (e) => errors.push(e),
+    call: async (url, body) => {
+      requests.push([url, { ...body }]);
+      if (body.room === "b") throw Error("Could not save");
+    },
+  };
+  runInNewContext(source.slice(source.indexOf('$("team-switch").onclick'), source.indexOf("function disclosure(")), ui);
+  const first = button.onclick();
+  assert.ok(button.disabled);
+  current = { id: "b", team: false };
+  await first;
+  await button.onclick();
+  assert.deepEqual(requests, [
+    ["/api/room-team", { room: "a", team: false }],
+    ["/api/room-team", { room: "b", team: true }],
+  ]);
+  assert.deepEqual(errors, ["Could not save"]);
+  assert.equal(button.disabled, false);
 });
 
 test("closing finishes even while a browser keeps an idle connection open", async () => {
@@ -1106,9 +1239,9 @@ test("a model or effort that isn't offered anymore: the owner is told, and what'
       now = await answers(2, ask);
       assert.deepEqual(now.said, ["model=opus effort=-", "model=- effort=high", "model=gemini-5-star-low effort=-"]);
       assert.deepEqual(now.told.sort(), [
-        "Codex doesn't offer GPT-6 anymore, so it answers with its default model here. Click Codex on the left to pick something else.",
-        "Gemini doesn't offer Gemini 4 Neon anymore, so it answers with Gemini 5 Star here, with the usual effort. Click Gemini on the left to pick something else.",
-        "Opus 5.6 doesn't have the Max effort, so Claude answers with its usual effort here. Click Claude on the left to pick something else.",
+        "Codex doesn't offer GPT-6 anymore, so it answers with its default model here. Click Codex in the AI panel to pick something else.",
+        "Gemini doesn't offer Gemini 4 Neon anymore, so it answers with Gemini 5 Star here, with the usual effort. Click Gemini in the AI panel to pick something else.",
+        "Opus 5.6 doesn't have the Max effort, so Claude answers with its usual effort here. Click Claude in the AI panel to pick something else.",
       ]);
       // (told once, not with every answer; and the pick is back by itself when it's offered again)
       assert.equal((await answers(3, ask)).told.length, 3);
@@ -1612,6 +1745,7 @@ test("memory: notes from the owner and from an AI reach every AI, once, and agai
   const t = await start("memory");
   try {
     assert.deepEqual(extractMemory("Sure.\n```memory\n- one\n2. two\n\n```\nDone."), { text: "Sure.\n\nDone.", notes: ["one", "two"] });
+    await t.post("/api/settings", { memoryMode: "auto" });
     await t.post("/api/memory", { scope: "all", action: "add", text: "The owner's name is Sam." });
     await t.post("/api/memory", { room: "general", action: "add", text: "We use tabs." });
     await t.send("@Claude hi");
@@ -5242,4 +5376,631 @@ test("a backup can't point an AI's copy of a project at another folder", async (
     await t.stop();
     for (const d of [home, other]) fs.rmSync(d, { recursive: true, force: true });
   }
+});
+
+// ---------- unified memory, team roster and shared work board ----------
+
+test("unified memory parser: scopes, categories, updates, forgets, sanitization and budget", () => {
+  const block = [
+    "Got it.",
+    "```memory",
+    "- [you] Owner's name is\u202e Alex.",
+    "- [preferences] Prefers tabs over spaces",
+    "- [ais] Claude handles security reviews",
+    "- [room] Uses SQLite for now",
+    "~ [room] Uses SQLite => Switched to Postgres",
+    "! [preferences] Dark mode only",
+    "```",
+    "Done.",
+  ].join("\n");
+  const parsed = extractMemoryChanges(block);
+  assert.equal(parsed.text, "Got it.\n\nDone.");
+  // Capped at 5 operations per AI answer.
+  assert.equal(parsed.changes.length, 5);
+  assert.deepEqual(parsed.changes, [
+    { op: "add", scope: "all", category: "you", text: "Owner's name is Alex." },
+    { op: "add", scope: "all", category: "preferences", text: "Prefers tabs over spaces" },
+    { op: "add", scope: "all", category: "ais", text: "Claude handles security reviews" },
+    { op: "add", scope: "room", category: "general", text: "Uses SQLite for now" },
+    { op: "update", scope: "room", category: "general", match: "Uses SQLite", text: "Switched to Postgres" },
+  ]);
+
+  // Section headings inside a memory block work too, plus forget syntax.
+  const headed = extractMemoryChanges("```memory\nAbout you:\n- Lives in Austin\n## About the AIs\n- Codex owns UI QA\nThis room:\n- forget: Old note\n```");
+  assert.deepEqual(headed.changes, [
+    { op: "add", scope: "all", category: "you", text: "Lives in Austin" },
+    { op: "add", scope: "all", category: "ais", text: "Codex owns UI QA" },
+    { op: "remove", scope: "room", match: "Old note" },
+  ]);
+
+  // Unambiguous matching and undo never clobber manual edits or guess across multiple notes.
+  const all = [];
+  const room = [];
+  const first = applyMemoryChanges(all, room, [
+    { op: "add", scope: "all", category: "you", text: "Works on Windows 11" },
+    { op: "add", scope: "room", category: "general", text: "Database is SQLite local" },
+    { op: "add", scope: "room", category: "general", text: "Database is SQLite backup" },
+  ], "claude");
+  assert.equal(first.added.length, 3);
+  assert.equal(findNote(all, room, "Database is SQLite", "room"), null, "ambiguous substring refuses to guess");
+  assert.equal(findNote(all, room, "SQLite local", "room").note.text, "Database is SQLite local");
+
+  const second = applyMemoryChanges(all, room, [
+    { op: "update", scope: "room", match: "SQLite local", text: "Database is Postgres" },
+    { op: "remove", scope: "all", match: "Works on Windows 11" },
+  ], "codex");
+  assert.equal(second.updated.length, 1);
+  assert.equal(second.removed.length, 1);
+  assert.equal(all.length, 0);
+  assert.equal(room[0].text, "Database is Postgres");
+
+  // Manual edit after an auto-update stays safe when undoing that auto-update.
+  room[0].text = "Database is Postgres 17";
+  const undone = undoMemoryChange(all, room, second.undo);
+  assert.equal(undone.reverted, 1, "re-added removed note, left manually edited note intact");
+  assert.equal(all[0].text, "Works on Windows 11");
+  assert.equal(room[0].text, "Database is Postgres 17");
+
+  // Categorized prompt formatting + token budget prioritization.
+  const many = Array.from({ length: 40 }, (_, i) => ({ id: `g${i}`.padEnd(12, "0"), text: `General fact number ${i} about ${i === 5 ? "kubernetes clusters" : "something else"} ${"x".repeat(40)}`, at: i, by: "owner" }));
+  const formatted = memoryText(
+    [{ id: "111111111111", text: "Name is Sam", at: 1, by: "owner", category: "you" }, { id: "222222222222", text: "Claude reviews security", at: 2, by: "owner", category: "ais" }, ...many],
+    [{ id: "333333333333", text: "Keep it simple", at: 3, by: "owner" }],
+    { query: "kubernetes clusters", maxChars: 900 },
+  );
+  assert.match(formatted, /About you:\n- Name is Sam/);
+  assert.match(formatted, /About the AIs:\n- Claude reviews security/);
+  assert.match(formatted, /For this room:\n- Keep it simple/);
+  assert.match(formatted, /kubernetes clusters/);
+  assert.match(formatted, /older general notes? not shown here/);
+
+  // Markdown export round-trips cleanly back through importMemoryText.
+  const md = exportMemoryMarkdown({
+    all: [
+      { id: "a", text: "Name is Sam", category: "you" },
+      { id: "b", text: "Prefer concise answers", category: "preferences" },
+      { id: "c", text: "Gemini checks architecture", category: "ais" },
+      { id: "d", text: "CrossTalk is open source" },
+    ],
+    room: [{ id: "e", text: "Stay off public files" }],
+    roomName: "Backend",
+    version: "1.0.5",
+  });
+  const imported = importMemoryText(md);
+  assert.deepEqual(imported, [
+    { scope: "all", category: "you", text: "Name is Sam" },
+    { scope: "all", category: "preferences", text: "Prefer concise answers" },
+    { scope: "all", category: "ais", text: "Gemini checks architecture" },
+    { scope: "all", category: "general", text: "CrossTalk is open source" },
+    { scope: "room", category: "general", text: "Stay off public files" },
+  ]);
+});
+
+test("unified memory: first AI save asks whether to ask every time or save automatically, then keeps that choice", async () => {
+  // Part 1: user picks "ask every time" on the first save.
+  let t = await start("memory");
+  try {
+    let s = await t.state();
+    assert.equal(s.settings.memoryMode, "unset");
+    assert.equal(s.needsMemoryChoice, true);
+
+    await t.send("@Claude remember we ship on Fridays");
+    s = await t.until((x) => x.rooms[0].memoryPending.length === 1);
+    assert.equal(s.rooms[0].memory.length, 0, "not saved before the owner chooses");
+    const msg = s.messages.find((m) => m.from === "claude");
+    assert.equal(msg.text, "Noted.");
+    assert.equal(msg.memoryProposal.firstTime, true);
+    assert.equal(msg.memoryProposal.status, "pending");
+    const p1 = s.rooms[0].memoryPending[0];
+    assert.equal(p1.messageId, msg.id);
+
+    // Invalid mode or empty selection is refused without consuming the proposal.
+    assert.equal((await t.post("/api/memory/decide", { room: "general", id: p1.id, decision: "approve", mode: "bogus" })).status, 400);
+    assert.equal((await t.post("/api/memory/decide", { room: "general", id: p1.id, decision: "approve", selected: [] })).status, 400);
+
+    // Owner approves and chooses "ask" (ask every time), overriding scope to global "you".
+    const d1 = await t.post("/api/memory/decide", {
+      room: "general",
+      id: p1.id,
+      decision: "approve",
+      mode: "ask",
+      overrides: { 0: { scope: "all", category: "you", text: "We ship on Fridays" } },
+    });
+    assert.equal(d1.status, 200);
+    s = await t.state();
+    assert.equal(s.settings.memoryMode, "ask");
+    assert.equal(s.needsMemoryChoice, false);
+    assert.equal(s.rooms[0].memoryPending.length, 0);
+    assert.deepEqual(s.memory.map((n) => [n.text, n.category, n.by]), [["We ship on Fridays", "you", "claude"]]);
+    assert.equal(s.messages.find((m) => m.id === msg.id).memoryProposal.status, "approved");
+
+    // Second AI save still waits for approval (with firstTime: false), and can be dismissed.
+    await t.send("@Codex remember never use semicolons");
+    s = await t.until((x) => x.rooms[0].memoryPending.length === 1);
+    const p2 = s.rooms[0].memoryPending[0];
+    assert.equal(s.messages.find((m) => m.id === p2.messageId).memoryProposal.firstTime, false);
+    assert.equal((await t.post("/api/memory/decide", { room: "general", id: p2.id, decision: "dismiss" })).status, 200);
+    s = await t.state();
+    assert.equal(s.rooms[0].memoryPending.length, 0);
+    assert.equal(s.rooms[0].memory.length, 0);
+    assert.equal(s.messages.find((m) => m.id === p2.messageId).memoryProposal.status, "dismissed");
+  } finally {
+    await t.stop();
+  }
+
+  // Part 2: user picks "auto" on the first save; later saves happen automatically and can be undone.
+  t = await start("memory");
+  try {
+    await t.send("@Claude remember tabs not spaces");
+    let s = await t.until((x) => x.rooms[0].memoryPending.length === 1);
+    const p1 = s.rooms[0].memoryPending[0];
+    assert.equal((await t.post("/api/memory/decide", { room: "general", id: p1.id, decision: "approve", mode: "auto" })).status, 200);
+    s = await t.state();
+    assert.equal(s.settings.memoryMode, "auto");
+    assert.equal(s.rooms[0].memory[0].text, "tabs not spaces");
+
+    // Next save applies automatically with an undo handle.
+    await t.send("@Codex remember deploy at noon");
+    s = await t.until((x) => x.rooms[0].memory.some((n) => n.text === "deploy at noon"));
+    assert.equal(s.rooms[0].memoryPending.length, 0);
+    assert.equal(s.rooms[0].memoryUndo.length, 1);
+    const undoId = s.rooms[0].memoryUndo[0].id;
+
+    assert.equal((await t.post("/api/memory/undo", { room: "general", id: undoId })).status, 200);
+    s = await t.state();
+    assert.deepEqual(s.rooms[0].memory.map((n) => n.text), ["tabs not spaces"]);
+    assert.equal(s.rooms[0].memoryUndo.length, 0);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("unified memory: global categories, update/forget across all four AIs, promote/demote, import/export and auth", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-unified-"));
+  const prompts = [];
+  const agents = AGENTS.map((a) => ({
+    ...a,
+    exe: process.execPath,
+    modelArgs: null,
+    adapter: {
+      ...claudeAdapter,
+      input: (p) => (prompts.push({ id: a.id, p }), p),
+      args: () => ["-e", `
+        const fs = require("fs");
+        const p = fs.readFileSync(0, "utf8");
+        const chat = p.split("--- Chat ---\\n")[1]?.split("\\n--- End ---")[0] ?? "";
+        const last = chat.trim().split("\\n").at(-1) ?? "";
+        let res = "ok";
+        if (last.includes("SAVE_UNIFIED")) {
+          res = "Saved.\\n\`\`\`memory\\n- [you] Owner builds desktop apps\\n- [ais] Claude reviews security; Gemini reviews architecture\\n- [room] Using SQLite\\n\`\`\`";
+        } else if (last.includes("UPDATE_UNIFIED")) {
+          res = "Updated.\\n\`\`\`memory\\n~ [room] Using SQLite => Switched to Postgres\\n! [you] Owner builds desktop apps\\n\`\`\`";
+        }
+        console.log(JSON.stringify({ type: "result", result: res, session_id: "s-${a.id}" }));
+      `],
+    },
+  }));
+  const t = await start(null, { agents, home: dir });
+  try {
+    await t.post("/api/settings", { memoryMode: "auto" });
+    await t.send("@Claude SAVE_UNIFIED");
+    let s = await t.until((x) => x.memory.length === 2 && x.rooms[0].memory.length === 1);
+    assert.deepEqual(s.memory.map((n) => [n.category, n.text]), [
+      ["you", "Owner builds desktop apps"],
+      ["ais", "Claude reviews security; Gemini reviews architecture"],
+    ]);
+
+    // Gemini and Grok in a DIFFERENT room immediately see the global "About you" and "About the AIs" notes.
+    const { id: other } = await (await t.post("/api/rooms/create", { name: "Second room", team: false })).json();
+    await t.post("/api/send", { room: other, text: "@Gemini @Grok check memory" });
+    await t.until((x) => x.messages.filter((m) => m.from === "gemini" || m.from === "grok").length === 2, 8000, other);
+    for (const who of ["gemini", "grok"]) {
+      const seen = prompts.findLast((x) => x.id === who).p;
+      assert.match(seen, /About you:\n- Owner builds desktop apps/);
+      assert.match(seen, /About the AIs:\n- Claude reviews security; Gemini reviews architecture/);
+      assert.doesNotMatch(seen, /Using SQLite/, "room-scoped note stays in its own room");
+    }
+
+    // Codex updates the room note and forgets the outdated global note.
+    await t.send("@Codex UPDATE_UNIFIED");
+    s = await t.until((x) => x.rooms[0].memory[0]?.text === "Switched to Postgres" && x.memory.length === 1);
+    assert.equal(s.memory[0].text, "Claude reviews security; Gemini reviews architecture");
+
+    // Promote room note to global "preferences", edit its category, then demote back.
+    const roomNoteId = s.rooms[0].memory[0].id;
+    assert.equal((await t.post("/api/memory", { room: "general", action: "promote", id: roomNoteId, category: "preferences" })).status, 200);
+    s = await t.state();
+    assert.equal(s.rooms[0].memory.length, 0);
+    const promoted = s.memory.find((n) => n.text === "Switched to Postgres");
+    assert.equal(promoted.category, "preferences");
+    assert.equal((await t.post("/api/memory", { scope: "all", action: "edit", id: promoted.id, text: "Always use Postgres", category: "you" })).status, 200);
+    s = await t.state();
+    assert.deepEqual([s.memory.find((n) => n.id === promoted.id).text, s.memory.find((n) => n.id === promoted.id).category], ["Always use Postgres", "you"]);
+    assert.equal((await t.post("/api/memory", { room: other, action: "demote", id: promoted.id })).status, 200);
+    s = await t.state(other);
+    assert.equal(s.rooms.find((r) => r.id === other).memory[0].text, "Always use Postgres");
+
+    // Import & export endpoints.
+    const imp = await (await t.post("/api/memory/import", {
+      scope: "all",
+      text: "## About you\n- Lives in Texas\n## About the AIs\n- Grok gives quick sanity checks\n- Claude reviews security; Gemini reviews architecture\n",
+    })).json();
+    assert.deepEqual([imp.added, imp.skipped], [2, 1]);
+    const expMd = await t.post("/api/memory/export", { scope: "both", room: other, format: "md" });
+    assert.equal(expMd.status, 200);
+    const mdText = await expMd.text();
+    assert.match(mdText, /## About you[\s\S]*Lives in Texas/);
+    assert.match(mdText, /## About the AIs[\s\S]*Grok gives quick sanity checks/);
+    assert.match(mdText, /## This room \(Second room\)[\s\S]*Always use Postgres/);
+    const expJson = await (await t.post("/api/memory/export", { scope: "all", format: "json" })).json();
+    assert.equal(expJson.app, "CrossTalk");
+    assert.ok(expJson.memory.some((n) => n.text === "Lives in Texas"));
+
+    // All new memory/privacy routes require the window secret.
+    for (const route of ["/api/memory/decide", "/api/memory/undo", "/api/memory/import", "/api/memory/export", "/api/room-privacy"]) {
+      const r = await fetch(`http://127.0.0.1:${t.port}${route}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      assert.equal(r.status, 403, route);
+    }
+  } finally {
+    await t.stop();
+  }
+});
+
+test("team roster and shared work board: AIs know teammates' setup and work across rooms, respecting privacy and mute", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-board-"));
+  const prompts = [];
+  const agents = fakeAgents("echo").map((a) => {
+    if (!a.exe) return a;
+    return { ...a, adapter: { ...a.adapter, input: (p) => (prompts.push({ id: a.id, p }), p) } };
+  });
+  let t = await start(null, { home, keepHome: true, agents });
+  try {
+    // Configure distinct room setup: Codex is mentions-only, Claude has a model choice.
+    await t.post("/api/room-agent", { room: "general", id: "codex", quiet: true });
+    await t.post("/api/agent-choice", { room: "general", id: "claude", model: "opus", effort: "high" });
+
+    // Claude finishes a task in General.
+    await t.send("@Claude finished auditing the login flow");
+    let s = await t.until((x) => x.messages.some((m) => m.from === "claude"));
+    assert.match(s.rooms[0].workLog.claude.summary, /finished auditing the login flow/);
+
+    // Codex in General sees Claude's setup (model + effort) in Team setup here.
+    await t.send("@Codex status check");
+    await t.until((x) => x.messages.some((m) => m.from === "codex"));
+    const codexPrompt = prompts.findLast((x) => x.id === "codex").p;
+    assert.match(codexPrompt, /Team setup here:.*Claude \(Opus · High\)/);
+
+    // Claude in General sees Codex is mentions-only.
+    await t.send("@Claude check team");
+    await t.until((x) => x.messages.filter((m) => m.from === "claude").length === 2);
+    const claudePrompt = prompts.findLast((x) => x.id === "claude").p;
+    assert.match(claudePrompt, /Team setup here:.*Codex \(mentions-only\)/);
+
+    // Cross-room awareness: in Room B, Codex sees what Claude did in General (and its own work there).
+    const { id: roomB } = await (await t.post("/api/rooms/create", { name: "Release Prep", team: false })).json();
+    await t.post("/api/send", { room: roomB, text: "@Codex what is happening in other rooms?" });
+    await t.until((x) => x.messages.some((m) => m.from === "codex"), 8000, roomB);
+    const roomBPrompt = prompts.findLast((x) => x.id === "codex").p;
+    assert.match(roomBPrompt, /Activity in your other rooms/);
+    assert.match(roomBPrompt, /Room "General".*Claude.*check team/);
+    assert.match(roomBPrompt, /Room "General".*you.*status check/);
+
+    // Marking General private stops its work from showing up in Room B, and stops Room B from showing in General.
+    assert.equal((await t.post("/api/room-privacy", { room: "general", private: true })).status, 200);
+    await t.post("/api/send", { room: roomB, text: "@Codex check again after privacy" });
+    await t.until((x) => x.messages.filter((m) => m.from === "codex").length === 2, 8000, roomB);
+    assert.doesNotMatch(prompts.findLast((x) => x.id === "codex").p, /check team/);
+
+    await t.send("@Claude check in private general");
+    await t.until((x) => x.messages.filter((m) => m.from === "claude").length === 3);
+    assert.doesNotMatch(prompts.findLast((x) => x.id === "claude").p, /Release Prep/);
+
+    // Turning General non-private again restores sharing, while global shareActivity: false turns it off everywhere.
+    await t.post("/api/room-privacy", { room: "general", private: false });
+    await t.post("/api/settings", { shareActivity: false });
+    await t.post("/api/send", { room: roomB, text: "@Codex check with sharing off" });
+    await t.until((x) => x.messages.filter((m) => m.from === "codex").length === 3, 8000, roomB);
+    assert.doesNotMatch(prompts.findLast((x) => x.id === "codex").p, /Activity in your other rooms/);
+
+    // Mute safety: work completed by Claude while Codex was muted NEVER leaks via workLog after Codex unmutes or in another room.
+    await t.post("/api/settings", { shareActivity: true });
+    await t.post("/api/room-agent", { room: "general", id: "codex", muted: true });
+    await t.send("@Claude top-secret-muted-work");
+    await t.until((x) => x.messages.filter((m) => m.from === "claude").length === 4);
+    await t.post("/api/room-agent", { room: "general", id: "codex", muted: false });
+    await t.send("@Codex back now");
+    await t.until((x) => x.messages.filter((m) => m.from === "codex").length === 2);
+    assert.doesNotMatch(prompts.findLast((x) => x.id === "codex").p, /top-secret-muted-work/);
+    await t.post("/api/send", { room: roomB, text: "@Codex check cross-room mute" });
+    await t.until((x) => x.messages.filter((m) => m.from === "codex").length === 4, 8000, roomB);
+    assert.doesNotMatch(prompts.findLast((x) => x.id === "codex").p, /top-secret-muted-work/);
+
+    // Work log survives restart, and backup/restore preserves unified memory settings, privacy and work log.
+    await t.stop();
+    t = await start(null, { home, keepHome: true, agents });
+    const after = await t.state();
+    assert.match(after.rooms[0].workLog.claude.summary, /top-secret-muted-work/);
+    assert.equal(after.settings.shareActivity, true);
+
+    const backupRoot = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-unified-bak-"));
+    let pick = backupRoot;
+    await t.stop();
+    t = await start(null, { home, keepHome: true, agents, pickFolder: async () => pick });
+    try {
+      await t.post("/api/settings", { memoryMode: "ask", shareActivity: false });
+      await t.post("/api/room-privacy", { room: "general", private: true });
+      await t.post("/api/memory", { scope: "all", action: "add", category: "ais", text: "Claude reviews security" });
+      pick = (await (await t.post("/api/backup", {})).json()).saved;
+      await t.post("/api/settings", { memoryMode: "auto", shareActivity: true });
+      await t.post("/api/room-privacy", { room: "general", private: false });
+      assert.equal((await t.post("/api/restore", {})).status, 200);
+      const restored = await t.state();
+      assert.deepEqual([restored.settings.memoryMode, restored.settings.shareActivity, restored.rooms[0].private], ["ask", false, true]);
+      assert.deepEqual(restored.memory.map((n) => [n.category, n.text]), [["ais", "Claude reviews security"]]);
+      assert.match(restored.rooms[0].workLog.claude.summary, /top-secret-muted-work/);
+    } finally {
+      fs.rmSync(backupRoot, { recursive: true, force: true });
+    }
+  } finally {
+    await t.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("work done while a room was private stays there, even once the room is shared again", async () => {
+  const { loadRooms } = await import("../src/rooms.mjs");
+  const prompts = [];
+  const agents = fakeAgents("echo").map((a) => (a.exe ? { ...a, adapter: { ...a.adapter, input: (p) => (prompts.push({ id: a.id, p }), p) } } : a));
+  const t = await start(null, { agents });
+  const ask = async (room, id, text) => {
+    const n = (await t.state(room)).messages.filter((m) => m.from === id).length;
+    await t.post("/api/send", { room, text });
+    await t.until((x) => x.messages.filter((m) => m.from === id).length > n, 8000, room);
+    return prompts.findLast((x) => x.id === id).p;
+  };
+  try {
+    const { id: secret } = await (await t.post("/api/rooms/create", { name: "Secret", team: false, private: true })).json();
+    await ask(secret, "claude", "@Claude the surprise party");
+    await t.post("/api/room-privacy", { room: secret, private: false });
+    assert.doesNotMatch(await ask("general", "codex", "@Codex anything new?"), /surprise party/);
+    assert.equal(loadRooms(t.home).find((r) => r.id === secret).workLog.claude.private, true); // (kept over a restart)
+    await ask(secret, "claude", "@Claude the public launch");
+    assert.match(await ask("general", "codex", "@Codex and now?"), /public launch/);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("an AI that can't read a room's folder isn't told its file names from another room", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-names-"));
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-papers-"));
+  const agents = teamAgents(dir, { claude: { else: "```save:hidden-name.txt\nhello\n```\nfinished" }, codex: { else: "ok" }, gemini: { else: "ok" } });
+  const t = await start(null, { agents, pickFolder: async () => folder });
+  try {
+    await t.post("/api/pick-folder", {});
+    const { id: room } = await (await t.post("/api/rooms/create", { name: "Papers", folder, access: "read", accessFor: { claude: "both", codex: "write" }, team: false })).json();
+    await t.post("/api/send", { room, text: "@Claude write it" });
+    const s = await t.until((x) => x.messages.some((m) => m.from === "claude"), 8000, room);
+    assert.deepEqual(s.rooms.find((r) => r.id === room).workLog.claude.files, ["hidden-name.txt"]);
+    await t.send("@Codex @Gemini what about the papers?");
+    await t.until((x) => ["codex", "gemini"].every((id) => x.messages.some((m) => m.from === id)));
+    assert.match(toldTo(dir, "codex").at(-1).p, /Room "Papers"/);
+    assert.doesNotMatch(toldTo(dir, "codex").at(-1).p, /hidden-name/);
+    assert.match(toldTo(dir, "gemini").at(-1).p, /files: hidden-name/);
+  } finally {
+    await t.stop();
+    for (const d of [dir, folder]) fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("an AI's name stays on one line next to its Connect button", () => {
+  const css = fs.readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
+  assert.match(css, /\.agent-heading strong \{[^}]*white-space: nowrap/);
+});
+
+test("Support The Project button shows the updated hover message", async () => {
+  const t = await start("echo");
+  try {
+    const page = await (await fetch(`http://127.0.0.1:${t.port}/`)).text();
+    const link = page.match(/<a\s+id="support"[^>]*>/)?.[0] ?? "";
+    assert.match(link, /title="[^"]*AI subscriptions[^"]*Thank you![^"]*Opens Buy Me a Coffee in your browser[^"]*"/);
+    assert.match(link, /myself, which adds up quickly\./);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("New Year's decoration uses local January 1 through 5, adapts to width and remembers dismissal for the season", async () => {
+  const t = await start("echo");
+  try {
+    const page = await (await fetch(`http://127.0.0.1:${t.port}/`)).text();
+    assert.match(page, /<div id="new-year-decor"[^>]*hidden>[\s\S]*?<button id="new-year-close"[\s\S]*?<\/div>\s*<button id="new-year-restore"[^>]*type="button"[^>]*hidden>[\s\S]*?<\/button>\s*<div class="row">/);
+  } finally {
+    await t.stop();
+  }
+  const source = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const box = { hidden: true };
+  const label = { textContent: "" };
+  const store = new Map();
+  let pendingHide = null;
+  const ui = {
+    $: (id) => (id === "new-year-decor" ? box : id === "new-year-label" ? label : {}),
+    Date: class extends Date {
+      constructor() { super(2027, 0, 1, 0, 1); }
+    },
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+    },
+    setTimeout: (fn) => { pendingHide = fn; },
+  };
+  const slice = source.slice(source.indexOf("const NY_PROPS ="), source.indexOf("function watchNewYear("));
+  runInNewContext(slice, ui);
+  for (const [date, wantHidden, wantText] of [
+    [new Date(2026, 11, 25, 23, 59), true, null],
+    [new Date(2026, 11, 26, 0, 0), true, null],
+    [new Date(2026, 11, 29, 19, 30), true, null],
+    [new Date(2026, 11, 31, 23, 59, 59, 999), true, null],
+    [new Date(2027, 0, 1, 0, 0), false, "Happy New Year"],
+    [new Date(2027, 0, 4, 23, 59, 59), false, "Happy New Year"],
+    [new Date(2027, 0, 5, 0, 0, 0), false, "Happy New Year"],
+    [new Date(2027, 0, 5, 23, 59, 59, 999), false, "Happy New Year"],
+    [new Date(2027, 0, 6, 0, 0), true, null],
+    [new Date(2027, 0, 6, 12, 0), true, null],
+    [new Date(2027, 5, 15, 12, 0), true, null],
+    [new Date(2027, 11, 29, 12, 0), true, null],
+  ]) {
+    label.textContent = "";
+    ui.drawNewYear(date);
+    assert.equal(box.hidden, wantHidden, date.toISOString());
+    if (!wantHidden) assert.equal(label.textContent, wantText, date.toISOString());
+  }
+  // Clicking the × plays the sink-behind-composer animation, saves the season id immediately, then hides.
+  const classes = new Set();
+  box.classList = {
+    add: (c) => classes.add(c),
+    remove: (c) => classes.delete(c),
+    contains: (c) => classes.has(c),
+  };
+  ui.drawNewYear(new Date(2027, 0, 1, 0, 0));
+  assert.equal(box.hidden, false);
+  ui.dismissNewYear(new Date(2027, 0, 1, 0, 1), { animate: true });
+  assert.equal(classes.has("ny-hiding"), true, "adds ny-hiding for sink animation");
+  assert.equal(box.hidden, false, "stays visible while houses, trees, and badge sink behind composer");
+  assert.equal(store.get("crosstalk-season-dismissed"), "new-year-2027");
+  assert.equal(typeof pendingHide, "function");
+  pendingHide();
+  assert.equal(box.hidden, true, "hides after animation completes");
+  assert.equal(classes.has("ny-hiding"), false);
+  ui.drawNewYear(new Date(2027, 0, 5, 23, 59));
+  assert.equal(box.hidden, true, "dismissed 2027 decoration stays hidden through Jan 5");
+  ui.drawNewYear(new Date(2028, 0, 1, 0, 0));
+  assert.equal(box.hidden, false, "next seasonal decoration shows automatically");
+  assert.equal(label.textContent, "Happy New Year");
+
+  const narrow = ui.buildNewYearWing(120, "left");
+  const desktop = ui.buildNewYearWing(240, "left");
+  const wide = ui.buildNewYearWing(720, "left");
+  const rightWide = ui.buildNewYearWing(720, "right");
+  const count = (svg, cls) => (svg.match(new RegExp(`class="${cls}`, "g")) || []).length;
+  assert.match(narrow, /viewBox="0 0 120 48"/);
+  assert.match(wide, /viewBox="0 0 720 48"/);
+  assert.ok(!/style="/.test(wide), "uses CSP-safe CSS classes rather than inline styles");
+  const timings = new Set([...wide.matchAll(/ny-rocket[^"]*?(ny-t-\d+)/g)].map((m) => m[1]));
+  assert.ok(timings.size >= 6, "fireworks on a wide screen launch at distinct staggered times");
+  const dirs = [...wide.matchAll(/class="ny-rocket[^"]*"[^>]*d="M([\d.]+) 46 Q[\d.]+ [\d.]+ ([\d.]+) /g)]
+    .map(([, sx, ex]) => Math.sign(Number(ex) - Number(sx)));
+  assert.ok(dirs.some((d) => d !== 0), "fireworks shoot at angled directions");
+  assert.ok(count(narrow, "ny-house") >= 2, "narrow wing still draws houses");
+  assert.ok(count(desktop, "ny-house") > count(narrow, "ny-house"), "desktop wing adds more houses than narrow");
+  assert.ok(count(wide, "ny-house") > count(desktop, "ny-house") * 2, "wide wing fills large screens with many houses");
+  assert.ok(count(wide, "ny-burst-wrap") > count(desktop, "ny-burst-wrap") * 2, "wide wing adds fireworks across the sky");
+  assert.notEqual(wide, rightWide, "left and right streets vary rather than mirroring identically");
+});
+
+test("The New Year control travels straight up and down at a constant speed", () => {
+  const css = fs.readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
+  const dropDur = Number(css.match(/animation: ny-drop ([\d.]+)s linear both;/)?.[1]);
+  const foldDur = Number(css.match(/animation: ny-fold ([\d.]+)s linear both;/)?.[1]);
+  const collapseDelay = Number(css.match(/animation: ny-collapse [\d.]+s [^;]+ ([\d.]+)s both;/)?.[1]);
+  assert.ok(dropDur > 0 && dropDur <= 0.6, "ny-drop travels briskly rather than crawling");
+  assert.equal(foldDur, dropDur, "ny-fold matches ny-drop duration");
+  assert.ok(collapseDelay >= dropDur, "ny-drop finishes before container height collapse starts");
+  assert.match(css, /\.ny-close svg\s*\{\s*shape-rendering:\s*geometricPrecision;/);
+  const drop = css.match(/@keyframes ny-drop\s*\{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(drop);
+  assert.match(drop, /from\s*\{\s*transform: translateY\(/);
+  assert.doesNotMatch(drop, /rotate|translateX|skew|\d+%/);
+  assert.match(drop, /to\s*\{\s*transform: translateY\(0\)/);
+});
+
+test("The falling New Year × ends on the same arrow used to reopen the scene", () => {
+  const page = fs.readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
+  const icon = id => page.match(new RegExp(`id="new-year-${id}"[^>]*>\\s*<svg[^>]*><path d="([^"]+)"`))?.[1];
+  const fold = css.match(/@keyframes ny-fold\s*\{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(fold && icon("close") && icon("restore"));
+  assert.ok(fold.includes(`path("${icon("close")}")`));
+  assert.ok(fold.includes(`path("${icon("restore")}")`));
+});
+
+test("New Year arrow restores the dismissed scene, respects reduced motion and expires with the season", () => {
+  const source = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const classes = new Set();
+  const box = { hidden: true, addEventListener() {}, classList: {
+    add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c),
+  } };
+  const close = {}, arrow = { hidden: true };
+  const nodes = { "new-year-decor": box, "new-year-close": close, "new-year-restore": arrow, "new-year-label": {} };
+  const store = new Map([["crosstalk-season-dismissed", "new-year-2027"]]);
+  let now = new Date(2027, 0, 5, 23, 59), reduced = false, finish;
+  const ui = {
+    $: id => nodes[id],
+    Date: class extends Date {
+      constructor(...args) { super(...(args.length ? args : [now.getTime()])); }
+    },
+    localStorage: { getItem: k => store.get(k), setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
+    matchMedia: () => ({ matches: reduced }),
+    setTimeout(fn) { finish = fn; }, clearTimeout() {},
+  };
+  runInNewContext(source.slice(source.indexOf("const NY_PROPS ="), source.indexOf("\nwatchNewYear();")), ui);
+  ui.watchNewYear();
+  assert.equal(arrow.hidden, false, "a saved dismissal shows the arrow after reload");
+  arrow.onclick();
+  assert.equal(store.has("crosstalk-season-dismissed"), false);
+  assert.equal(box.hidden, false);
+  assert.equal(arrow.hidden, true);
+  assert.ok(classes.has("ny-showing"));
+  finish();
+  assert.equal(classes.size, 0);
+  close.onclick();
+  assert.equal(arrow.hidden, true, "wait until the scene finishes sinking");
+  finish();
+  assert.equal(arrow.hidden, false);
+  reduced = true;
+  arrow.onclick();
+  assert.equal(box.hidden, false);
+  assert.equal(classes.size, 0);
+  // Even if preferences can't be saved, the buttons still work in this window.
+  ui.localStorage.setItem = () => { throw Error("Storage full"); };
+  close.onclick();
+  assert.equal(arrow.hidden, false);
+  arrow.onclick();
+  assert.equal(box.hidden, false);
+  close.onclick();
+  assert.equal(box.hidden, true);
+  assert.equal(arrow.hidden, false);
+  now = new Date(2027, 0, 6);
+  ui.syncNewYear();
+  assert.equal(arrow.hidden, true);
+  assert.equal(box.hidden, true);
+});
+
+test("New Year's decoration appears and disappears at local midnight with the window left open", () => {
+  const source = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  let now = new Date(2026, 11, 31, 23, 59, 59, 500);
+  let next, wait;
+  const ui = {
+    Date: class extends Date {
+      constructor(...args) { super(...(args.length ? args : [now.getTime()])); }
+    },
+    setTimeout: (fn, delay) => { next = fn; wait = delay; },
+    clearTimeout() {},
+  };
+  const box = { hidden: true, addEventListener() {} };
+  ui.$ = (id) => id === "new-year-decor" ? box : {};
+  runInNewContext(source.slice(source.indexOf("const NY_PROPS ="), source.indexOf("\nwatchNewYear();")), ui);
+  ui.watchNewYear();
+  assert.equal(box.hidden, true);
+  assert.equal(wait, 500);
+  now = new Date(2027, 0, 1);
+  next();
+  assert.equal(box.hidden, false);
+  now = new Date(2027, 0, 5, 23, 59, 59, 750);
+  next();
+  assert.equal(box.hidden, false);
+  assert.equal(wait, 250);
+  now = new Date(2027, 0, 6);
+  next();
+  assert.equal(box.hidden, true);
 });

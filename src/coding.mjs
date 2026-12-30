@@ -35,9 +35,10 @@ async function worktreeFor(root, dir, agentId, roomId, savedBranch) {
     // (another git command can be using the settings right now: the next answer tries again)
     if ((await roomOf(b)) !== roomId) await git(root, ["config", "--local", setting(b), roomId]).catch(() => {});
   };
-  // (the project was cloned again, or its .git was made new: this copy belongs to one that's gone. Its files are kept.)
+  // (the project was cloned again, or its .git was made new: this copy belongs to one that's gone. Its files are kept. Newer Git
+  // words the error differently.)
   let note = null;
-  if (fs.existsSync(path.join(dir, ".git")) && (await git(dir, ["rev-parse", "--git-dir"]).then(() => false, (err) => /not a git repository/i.test(err.message)))) {
+  if (fs.existsSync(path.join(dir, ".git")) && (await git(dir, ["rev-parse", "--git-dir"]).then(() => false, (err) => /not a git repository|gitfile does not point to a valid repository/i.test(err.message)))) {
     let kept = `${dir}-before`;
     for (let n = 2; fs.existsSync(kept); n++) kept = `${dir}-before-${n}`;
     fs.renameSync(dir, kept);

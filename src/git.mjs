@@ -123,7 +123,7 @@ export async function repoInfo(folder) {
   try {
     root = path.resolve((await git(folder, ["rev-parse", "--show-toplevel"])).trim());
   } catch (err) {
-    if (/not a git repository/i.test(err.message)) return { repo: false };
+    if (/not a git repository|gitfile does not point to a valid repository/i.test(err.message)) return { repo: false };
     throw err;
   }
   const env = await onlyLooking(root);

@@ -150,7 +150,7 @@ function withFiles(words, listed = false) {
 
 function avatar(name, color, status) {
   const a = el("div", "avatar", name[0]);
-  a.style.background = color;
+  a.style.setProperty("--ink", color);
   if (status) a.append(el("span", `dot ${status}`));
   return a;
 }
@@ -386,7 +386,8 @@ function drawMessages() {
   const around = JSON.stringify([r.id, r.folder, r.shared, r.muted, Boolean(viewers), state.agents.map((a) => [a.id, a.name, a.color, usable(a), a.out])]);
   if (around !== drawn.around) drawn.clear(), (drawn.around = around);
   const rows = messages.map((m) => {
-    const as = JSON.stringify([m, r.pins.some((p) => p.id === m.id), speaking === m.id, answering === m.id]);
+    const review = m.memoryProposal && r.memoryPending?.some((p) => p.id === m.memoryProposal.id);
+    const as = JSON.stringify([m, r.pins.some((p) => p.id === m.id), speaking === m.id, answering === m.id, review]);
     const was = drawn.get(m.id);
     return [m.id, was?.as === as ? was : { as, row: messageRow(m) }];
   });
@@ -437,7 +438,7 @@ function messageRow(m) {
   const body = el("div", "body");
   const meta = el("div", "meta");
   const name = el("span", "name", a.name);
-  if (m.from !== "owner") name.style.color = a.color;
+  if (m.from !== "owner") name.style.setProperty("--ink", a.color);
   meta.append(name, el("span", "time", time(m.at)));
   if (m.voice) meta.append(el("span", "time", "by voice"));
   if (room().pins.some((p) => p.id === m.id)) {
@@ -458,6 +459,13 @@ function messageRow(m) {
   if (m.text) body.append(richText(m.text));
   if (m.attachments?.length) body.append(attachmentsView(m.attachments));
   if (m.ask && m.ask.answer !== "closed") body.append(askView(m));
+  if (m.memoryProposal) {
+    const suggestion = room().memoryPending?.find((p) => p.id === m.memoryProposal.id);
+    if (suggestion) body.append(teamButton("Review memory suggestion", () => {
+      openTeam("review");
+      reviewSuggestion(room(), suggestion);
+    }, "p-small tm-review"));
+  }
   // (the AIs that read it and stayed quiet, so nobody wonders whether they're stuck)
   const quiet = (m.passed ?? []).map((id) => agentById(id)?.name).filter(Boolean);
   if (quiet.length) body.append(el("div", "passed", `${[quiet.slice(0, -1).join(", "), quiet.at(-1)].filter(Boolean).join(" and ")} read this and had nothing to add`));
@@ -487,12 +495,152 @@ const usable = (a) => !NEEDS_CONNECT.has(a.status) && !BUSY.has(a.status) && a.s
 // An AI's state in the room on screen: thinking or had a problem here, else its own state (ready, needs sign-in…).
 const statusHere = (a) => (a.status === "ready" ? room().activity[a.id] ?? (a.out ? "out" : "ready") : a.status);
 
-function drawRooms() {
-  const list = $("rooms");
+// The two sidebars become drawers when there isn't enough room beside the chat.
+const smallRooms = matchMedia("(max-width: 760px)");
+const smallTeam = matchMedia("(max-width: 1100px)");
+function showRooms(on) {
+  $("navigation").hidden = !on;
+  $("side-resize").hidden = !on;
+  $("nav-open").hidden = on;
+}
+function showPeople(on) {
+  $("people").hidden = !on;
+  $("team-toggle").setAttribute("aria-expanded", String(on));
+}
+function resetRooms() {
+  showRooms(!smallRooms.matches && localStorage.getItem("crosstalk-hide-rooms") !== "yes");
+}
+function resetPeople() {
+  showPeople(!document.querySelector(".main[data-panel]") && !smallTeam.matches && localStorage.getItem("crosstalk-hide-team") !== "yes");
+}
+smallRooms.onchange = resetRooms;
+smallTeam.onchange = resetPeople;
+resetRooms();
+resetPeople();
+function toggleRooms(on) {
+  showRooms(on);
+  if (!smallRooms.matches) localStorage.setItem("crosstalk-hide-rooms", on ? "no" : "yes");
+}
+$("nav-close").onclick = () => {
+  toggleRooms(false);
+  $("nav-open").focus();
+};
+$("nav-open").onclick = () => {
+  toggleRooms(true);
+  $("nav-close").focus();
+};
+$("team-toggle").onclick = () => {
+  const on = $("people").hidden;
+  if (on) {
+    showPanel(null);
+    makeRoom();
+  }
+  showPeople(on);
+  if (on && smallTeam.matches) $("team-close").focus();
+  if (!smallTeam.matches) localStorage.setItem("crosstalk-hide-team", on ? "no" : "yes");
+};
+$("team-close").onclick = () => {
+  showPeople(false);
+  $("team-toggle").focus();
+};
+$("room-details").onclick = $("team-settings").onclick = () => $("project-button").click();
+$("view-files").onclick = () => $("files-button").click();
+$("team-switch").onclick = async () => {
+  const r = room();
+  $("team-switch").disabled = true;
+  try {
+    await call("/api/room-team", { room: r.id, team: !r.team });
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    $("team-switch").disabled = false;
+  }
+};
+
+function disclosure(button, panel, prepare) {
+  const set = (on) => {
+    $(panel).hidden = !on;
+    if (!on && panel === "room-actions") $("export-menu").hidden = true;
+    $(button).setAttribute("aria-expanded", String(on));
+  };
+  $(button).onclick = () => {
+    if ($(panel).hidden) prepare?.();
+    set($(panel).hidden);
+  };
+  document.addEventListener("click", (e) => {
+    if ($(panel).hidden || $(button).contains(e.target)) return;
+    if (panel === "room-actions" && $("export").contains(e.target)) return;
+    set(false);
+  }, true);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$(panel).hidden) {
+      set(false);
+      $(button).focus();
+    }
+  });
+}
+disclosure("room-more", "room-actions");
+disclosure("mention-toggle", "chips");
+disclosure("attach", "attach-menu");
+disclosure("mic-more", "mic-menu", drawMics);
+
+document.addEventListener("click", (e) => {
+  if (smallRooms.matches && !e.target.closest("#navigation, #nav-open, #room-search")) showRooms(false);
+  if (smallTeam.matches && !e.target.closest("#people, #team-toggle")) showPeople(false);
+}, true);
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || document.querySelector("dialog[open]")) return;
+  if (smallRooms.matches) showRooms(false);
+  if (smallTeam.matches) showPeople(false);
+});
+
+function keyboardClick(item) {
+  item.tabIndex = 0;
+  item.onkeydown = (e) => {
+    if (e.target === item && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      item.click();
+    }
+  };
+}
+
+// Only attachments in the current chat. Older files stay available through All files.
+function drawRecent(r) {
+  const list = $("recent-list");
+  const seen = new Set();
   list.replaceChildren();
+  for (let i = r.messages.length - 1; i >= 0 && seen.size < 3; i--) {
+    for (const a of r.messages[i].attachments ?? []) {
+      if (a.kind === "folder" || seen.has(a.id)) continue;
+      seen.add(a.id);
+      const item = el("button");
+      item.type = "button";
+      item.title = a.name;
+      const ext = a.name.split(".").at(-1).slice(0, 4).toUpperCase();
+      item.append(el("span", "file-type", ext), el("span", "room-label", a.name));
+      item.onclick = () => {
+        if (smallTeam.matches) showPeople(false);
+        if (a.kind === "model") openModel(a);
+        else if (a.kind === "file" && viewers?.showing(a)) openDoc(a);
+        else showInChat({ room: r.id, message: r.messages[i].id });
+      };
+      list.append(item);
+      if (seen.size === 3) break;
+    }
+  }
+  $("recent-files").hidden = !seen.size;
+}
+
+function drawRooms() {
+  $("rooms").replaceChildren();
+  $("projects").replaceChildren();
   for (const r of state.rooms) {
     const li = el("li", `room${r.id === room().id ? " on" : ""}`);
-    li.append(el("span", "room-icon", r.folder ? "📁" : "#"), el("span", "room-label", r.name));
+    const icon = r.folder ? document.querySelector("#files-button svg").cloneNode(true) : el("span", "room-icon", "#");
+    li.append(icon, el("span", "room-label", r.name));
+    keyboardClick(li);
+    li.setAttribute("role", "button");
+    if (r.id === room().id) li.setAttribute("aria-current", "true");
     const busy = Object.values(r.activity).includes("thinking");
     const fresh = r.id !== room().id && r.messages.length && seen[r.id] !== r.messages.at(-1).id;
     if (busy) li.append(el("span", "dot thinking"));
@@ -508,15 +656,19 @@ function drawRooms() {
       e.preventDefault();
       showRoomMenu(r, e.clientX, e.clientY);
     };
-    list.append(li);
+    $(r.folder ? "projects" : "rooms").append(li);
   }
+  $("projects-label").hidden = !$("projects").childElementCount;
   const r = room();
+  $("team-switch").setAttribute("aria-checked", String(Boolean(r.team)));
+  drawRecent(r);
   $("room-name").textContent = r.name;
   $("room-info").replaceChildren(...(r.folder ? [fileName(el("span", null, r.folder), r.folder)] : []), [r.folder && r.claudeFrom && " · ", r.claudeFrom && `Claude carried on "${r.claudeFrom}"`].filter(Boolean).join(""));
   $("delete-room").hidden = r.id === "general";
 }
 
 function openRoom(id) {
+  if (smallRooms.matches) showRooms(false);
   jump++;
   past = null;
   current = id;
@@ -643,6 +795,7 @@ function drawWork() {
 
 const ACCESS_LINE = { both: "Can read and write in this room's folder", write: "Can add files to this room's folder" };
 function drawAgents() {
+  $("agent-count").textContent = state.agents.length;
   const list = $("agents");
   list.replaceChildren();
   for (const a of state.agents) {
@@ -650,13 +803,19 @@ function drawAgents() {
     const li = el("li", `agent${usable(a) ? "" : " dim"}${muted && usable(a) ? " muted" : ""}`);
     const who = el("div", "who");
     const here = statusHere(a);
-    who.append(el("span", null, a.name), el("span", "state", `${a.maker} · ${STATUS[here] ?? here}`));
+    const heading = el("span", "agent-heading");
+    const status = el("span", "state", muted && here === "ready" ? "Muted" : STATUS[here] ?? here);
+    status.classList.toggle("available", here === "ready" && !muted);
+    heading.append(el("strong", null, a.name), status);
+    who.append(heading);
+    li.style.setProperty("--ink", a.color);
+    heading.title = a.maker;
     if (usable(a) && a.out?.resets) who.append(el("span", "only-at", `Resets ${a.out.resets}`));
     if (usable(a) && !muted && room().quiet?.includes(a.id)) who.append(el("span", "only-at", "Answers only when @mentioned"));
     const high = usable(a) && highest(a.id);
     if (high && high.used >= state.settings.alerts.at) who.append(el("span", "limit-warn", `⚠ ${high.used}% of its ${high.name} limit used`));
     const choice = room()?.choices?.[a.id];
-    if (usable(a) && choice) who.append(el("span", "choice", choice));
+    who.append(el("span", "choice", usable(a) && choice ? choice : a.maker));
     let compact = null;
     if (usable(a) && room().compactable?.includes(a.id) && here === "ready") {
       compact = el("button", "compact", "Compact");
@@ -695,6 +854,7 @@ function drawAgents() {
         li.append(b);
       }
       li.title = `Click to choose ${a.name}'s model and effort`;
+      keyboardClick(li);
       li.onclick = () => openAgent(a);
     }
     list.append(li);
@@ -725,6 +885,7 @@ function drawAgents() {
     c.onclick = () => mention(a.name);
     chips.append(c);
   }
+  $("mention-toggle").disabled = !chips.childElementCount;
   drawWork();
   const sharedList = $("shared");
   sharedList.replaceChildren();
@@ -803,6 +964,7 @@ function draw() {
   if (draftRoom !== room().id) showDraft();
   drawRooms();
   drawAgents();
+  drawTeamHub();
   drawMessages();
   drawVoice();
   drawUpdates();
@@ -1044,7 +1206,7 @@ $("history-newer").onclick = () => showInChat({ room: past.room, message: past.m
 async function showInChat({ room: id, message }, side) {
   if (!state.rooms.some((r) => r.id === id)) return showError("That room is no longer here.");
   if (id !== room().id) openRoom(id);
-  if (matchMedia("(max-width: 999px)").matches) showPanel(null);
+  if (document.querySelector(".main").clientWidth < 880) showPanel(null);
   const mine = ++jump;
   if (side || !(past?.messages ?? room().messages).some((m) => m.id === message)) {
     if (!side && room().messages.some((m) => m.id === message)) past = null;
@@ -1195,6 +1357,7 @@ function drawTeamOptions(box, r, pick) {
     if (on === id) input.focus({ preventScroll: true });
   };
   option("team", "checkbox", r.team, "Teamwork", "The AIs divide shared jobs, start their parts and can read new replies as they work. You can ask for a plan first. Each AI can also take up to two extra looks per message from you. This uses more of your plans.", (e) => pick({ team: e.target.checked }));
+  option("private", "checkbox", Boolean(r.private), "Private room", "Keep activity separate from other rooms. Notes for every room still apply.", (e) => pick({ private: e.target.checked }));
   if (!r.folder || r.coding) return;
   if (!bothWriters(r))
     return void box.append(el("div", "team-title", "When Claude and Codex can both read and write in the folder, you can also pick whether they take turns there or work at the same time."));
@@ -1206,7 +1369,7 @@ function drawTeam() {
   const r = room();
   const note = document.querySelector("#project-code .access-note");
   if (note) note.textContent = accessNote(r); // (Codex runs commands only while they take turns)
-  drawTeamOptions($("team-options"), r, (now) => call("/api/room-team", { room: r.id, ...now }).catch((err) => (alert(err.message), drawTeam())));
+  drawTeamOptions($("team-options"), r, (now) => call("private" in now ? "/api/room-privacy" : "/api/room-team", { room: r.id, ...now }).catch((err) => (alert(err.message), drawTeam())));
 }
 
 // (a branch name or a link being typed: drawing the panel again would wipe it)
@@ -1429,6 +1592,408 @@ function drawCoding(box, info) {
   box.append(sec);
 }
 
+// Memory and recent work. Keep the editor separate from live chat updates so a reply can't erase a draft.
+const categoryNames = { you: "About you", preferences: "Your preferences", ais: "About the AIs", general: "General" };
+const scopeNames = { room: "This room", all: "Every room" };
+const teamDialog = $("team-dialog");
+const noteDialog = $("note-dialog");
+let teamPage = "notes";
+let teamFor, teamKey;
+
+function teamButton(label, click, cls = "") {
+  const b = el("button", cls, label);
+  b.type = "button";
+  b.onclick = async () => {
+    if (b.disabled) return;
+    b.disabled = true;
+    try {
+      await click();
+    } catch (err) {
+      teamFeedback(err.message);
+    } finally {
+      b.disabled = false;
+    }
+  };
+  return b;
+}
+
+function teamFeedback(message) {
+  if (!teamDialog.open) return alert(message);
+  $("team-feedback").textContent = message;
+  $("team-feedback").hidden = false;
+}
+function openTeam(page) {
+  if ($("settings-dialog").open) $("settings-dialog").close();
+  teamFor = room().id;
+  teamPage = page;
+  teamKey = null;
+  $("team-feedback").hidden = true;
+  drawTeamHub(true);
+  if (!teamDialog.open) teamDialog.showModal();
+  $("team-content").scrollTop = 0;
+  $("team-" + page).focus();
+}
+$("team-done").onclick = () => teamDialog.close();
+$("team-prefs").onclick = () => {
+  teamDialog.close();
+  openSettings("memory");
+};
+for (const page of ["notes", "review", "board"]) $("team-" + page).onclick = () => openTeam(page);
+$("open-memory").onclick = $("manage-memory").onclick = $("settings-memory").onclick = () => openTeam(room().memoryPending.length ? "review" : "notes");
+$("open-board").onclick = $("project-board").onclick = $("settings-board").onclick = () => openTeam("board");
+
+function drawTeamHub(opening = false) {
+  const r = room();
+  const pending = r.memoryPending.length;
+  $("memory-badge").hidden = !pending;
+  $("memory-badge").textContent = pending;
+  $("open-memory").title = pending ? `${pending} memory suggestions to review` : "Manage notes and suggestions";
+  $("manage-memory").textContent = pending ? `Review (${pending})` : "Manage";
+  if (!opening && !teamDialog.open) return;
+  if (teamFor !== r.id) {
+    noteDialog.close();
+    teamDialog.close();
+    return;
+  }
+  $("team-room").textContent = r.name;
+  $("team-review").textContent = pending ? `Review (${pending})` : "Review";
+  for (const page of ["notes", "review", "board"]) $("team-" + page).setAttribute("aria-pressed", String(teamPage === page));
+  const shared = teamPage === "board" ? sharedWork(r, state.rooms, state.settings.shareActivity) : [];
+  const key = JSON.stringify(teamPage === "notes" ? [r.memory, state.memory]
+    : teamPage === "review" ? [r.memoryPending, r.memoryUndo, state.settings.memoryMode]
+    : [shared, r.workLog, r.private, r.team, r.activity, r.muted, r.quiet, r.choices, r.accessFor, r.access, r.coding, r.folder,
+        state.settings.shareActivity, state.agents.map((a) => [a.status, a.out]), Object.values(r.progress).map((p) => p.steps.at(-1))]);
+  if (teamKey === key) return;
+  teamKey = key;
+  const box = $("team-content");
+  box.replaceChildren();
+  if (teamPage === "notes") showNotes(box, r);
+  else if (teamPage === "review") showReviews(box, r);
+  else showBoard(box, r, shared);
+}
+
+function teamLine(...parts) {
+  const row = el("div", "tm-line");
+  row.append(...parts);
+  return row;
+}
+function teamCard(...parts) {
+  const card = el("div", "tm-card");
+  card.append(...parts);
+  return card;
+}
+const teamHint = (s) => el("p", "hint", s);
+const teamTime = (at) => new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const noteAuthor = (id) => id === "owner" ? "You" : agentById(id)?.name ?? id;
+
+function showNotes(box, r) {
+  box.append(teamLine(
+    teamButton("+ Add note", () => editNote(r), "tm-primary"),
+    teamButton("Import", () => transferNotes(r, true)),
+    teamButton("Export", () => transferNotes(r, false)),
+  ));
+  const groups = [["This room", r.memory, "room"]];
+  for (const cat of state.memoryCategories) {
+    groups.push([`Every room · ${categoryNames[cat]}`, state.memory.filter((n) => (n.category ?? "general") === cat), "all"]);
+  }
+  if (!state.memory.length && !r.memory.length) box.append(teamHint("Add a note here or ask an AI to remember something."));
+  for (const [title, notes, scope] of groups) {
+    if (!notes.length) continue;
+    box.append(el("h3", null, `${title} · ${notes.length}`));
+    for (const n of notes) {
+      const actions = teamLine(
+        teamButton("Edit", () => editNote(r, n, scope)),
+        teamButton(scope === "room" ? "Move to every room" : "Move to this room", () => moveNote(r, n, scope)),
+        teamButton("Remove", () => {
+          if (confirm(`Remove this note from ${scope === "room" ? r.name : "every room"}?\n\n${n.text}`))
+            return call("/api/memory", { room: r.id, scope, id: n.id, action: "remove" });
+        }),
+      );
+      box.append(teamCard(el("div", "tm-copy", n.text), teamHint(`${noteAuthor(n.updatedBy ?? n.by)} · ${teamTime(n.updatedAt ?? n.at)}`), actions));
+    }
+  }
+}
+
+function field(label, control) {
+  const wrap = el("label", "field", label);
+  wrap.append(control);
+  return wrap;
+}
+function noteSelect(values, selected, label) {
+  const pick = el("select");
+  pick.setAttribute("aria-label", label);
+  for (const [v, name] of Object.entries(values)) pick.append(option(v, name));
+  pick.value = selected;
+  return pick;
+}
+function noteText(value = "") {
+  const input = el("textarea", "tm-input");
+  Object.assign(input, { rows: 3, maxLength: 500, value });
+  return input;
+}
+function noteDestination(box, scope, category, allowMove) {
+  const where = noteSelect(scopeNames, scope, "Who gets this note");
+  const cat = noteSelect(categoryNames, category ?? "general", "Category");
+  where.disabled = !allowMove;
+  where.onchange = () => (cat.hidden = where.value !== "all");
+  where.onchange();
+  box.append(teamLine(where, cat));
+  return () => ({ scope: where.value, category: where.value === "all" ? cat.value : "general" });
+}
+function noteForm(r, title, saveLabel, fill) {
+  const fields = $("note-fields");
+  fields.replaceChildren();
+  $("note-title").textContent = title;
+  $("note-error").hidden = true;
+  const save = $("note-save");
+  save.textContent = saveLabel;
+  save.disabled = false;
+  const submit = fill(fields);
+  $("note-editor").onsubmit = async (e) => {
+    e.preventDefault();
+    if (save.disabled) return;
+    save.disabled = $("note-cancel").disabled = true;
+    try {
+      if (r.id !== room().id) throw Error("The room changed. Open this again.");
+      const result = await submit();
+      noteDialog.close();
+      if (result) teamFeedback(result);
+    } catch (err) {
+      $("note-error").textContent = err.message;
+      $("note-error").hidden = false;
+    } finally {
+      save.disabled = $("note-cancel").disabled = false;
+    }
+  };
+  noteDialog.showModal();
+}
+noteDialog.oncancel = (e) => { if ($("note-save").disabled) e.preventDefault(); };
+$("note-cancel").onclick = () => noteDialog.close();
+
+function editNote(r, note, scope = "room") {
+  noteForm(r, note ? "Edit note" : "Add note", "Save note", (box) => {
+    const input = noteText(note?.text);
+    input.required = true;
+    box.append(field("What should the AIs remember?", input));
+    const destination = noteDestination(box, scope, note?.category, !note);
+    return async () => {
+      const text = input.value.trim();
+      if (!text) throw Error("Write a note first.");
+      const target = destination();
+      const notes = target.scope === "room" ? room().memory : state.memory;
+      if (notes.some((n) => n.id !== note?.id && n.text.toLowerCase() === text.toLowerCase())) throw Error("That note is already saved.");
+      if (note && notes.find((n) => n.id === note.id)?.text !== note.text) throw Error("This note changed. Reopen it to see the latest version.");
+      await call("/api/memory", { room: r.id, ...target, id: note?.id, text, action: note ? "edit" : "add" });
+    };
+  });
+}
+function moveNote(r, note, scope) {
+  const global = scope === "room";
+  noteForm(r, global ? "Move to every room" : `Move to ${r.name}`, "Move note", (box) => {
+    box.append(el("div", "tm-copy", note.text), teamHint(global ? "All rooms will have this note, including private rooms." : "Other rooms will no longer have this note."));
+    const category = noteSelect(categoryNames, "general", "Category");
+    if (global) box.append(field("Category", category));
+    return async () => {
+      await call("/api/memory", { room: r.id, action: global ? "promote" : "demote", id: note.id, category: category.value });
+    };
+  });
+}
+
+function transferNotes(r, importing) {
+  const action = importing ? "Import" : "Export";
+  noteForm(r, `${action} memory`, action, (box) => {
+    if (!importing) {
+      const where = noteSelect({ ...scopeNames, both: "This room and shared notes" }, "both", "Notes to include");
+      const format = noteSelect({ md: "Markdown", json: "JSON" }, "md", "File format");
+      box.append(field("Include", where), field("Format", format));
+      return async () => {
+        const res = await fetch("/api/memory/export", {
+          method: "POST", headers: { "Content-Type": "application/json", "X-Crosstalk-Secret": secret },
+          body: JSON.stringify({ room: r.id, scope: where.value, format: format.value }),
+        });
+        if (!res.ok) throw Error(await res.text());
+        const a = el("a");
+        a.href = URL.createObjectURL(await res.blob());
+        a.download = `CrossTalk Memory ${new Date().toISOString().slice(0, 10)}.${format.value}`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      };
+    }
+    const input = noteText();
+    Object.assign(input, { rows: 7, maxLength: 200000, required: true, placeholder: "One note per line" });
+    const file = Object.assign(el("input"), { type: "file", accept: ".txt,.md,.markdown" });
+    file.onchange = async () => {
+      const picked = file.files[0];
+      if (!picked) return;
+      try {
+        if (picked.size > 800000) throw Error("Choose a smaller file.");
+        const raw = await picked.text();
+        if (raw.length > input.maxLength) throw Error("Import up to 200,000 characters at a time.");
+        input.value = raw;
+        $("note-error").hidden = true;
+      } catch (err) {
+        input.value = "";
+        $("note-error").textContent = err.message;
+        $("note-error").hidden = false;
+      }
+    };
+    box.append(field("Choose Markdown or plain text", file), field("Or paste and review notes", input));
+    const destination = noteDestination(box, "room", "general", true);
+    box.append(teamHint("This room keeps all notes here. Every room shares them unless a heading or tag marks them as room notes. Duplicates are skipped."));
+    return async () => {
+      const result = await call("/api/memory/import", { room: r.id, ...destination(), text: input.value });
+      return `Imported ${result.added} · Skipped ${result.skipped}${result.full.all || result.full.room ? " · Memory full" : ""}`;
+    };
+  });
+}
+
+function showReviews(box, r) {
+  const pending = r.memoryPending;
+  box.append(el("h3", null, "Waiting for you"));
+  if (!pending.length) box.append(teamHint("No suggestions waiting in this room."));
+  for (const p of pending) {
+    const heading = teamLine(el("strong", null, noteAuthor(p.from)), teamHint(teamTime(p.at)));
+    const card = teamCard(heading);
+    for (const op of p.ops) card.append(el("div", "tm-copy", `${op.op === "remove" ? "Remove" : op.op === "add" ? "Add" : "Edit"} · ${op.text ?? op.previousText}`));
+    card.append(teamLine(
+      teamButton("Review", () => reviewSuggestion(r, p), "tm-primary"),
+      teamButton("Dismiss", () => call("/api/memory/decide", { room: r.id, id: p.id, decision: "dismiss" })),
+    ));
+    box.append(card);
+  }
+  box.append(el("h3", null, "Recent automatic saves"));
+  if (!r.memoryUndo.length) box.append(teamHint("No automatic saves to undo."));
+  for (const u of [...r.memoryUndo].reverse()) {
+    const info = `${noteAuthor(u.by)} · ${u.count} ${u.count === 1 ? "change" : "changes"}`;
+    const undo = teamButton("Undo", async () => {
+      if (!confirm(`Undo this automatic save?\n${info} · ${teamTime(u.at)}`)) return;
+      const result = await call("/api/memory/undo", { room: r.id, id: u.id });
+      teamFeedback(`Undid ${result.reverted} of ${u.count} changes.`);
+    });
+    box.append(teamCard(teamLine(el("strong", null, info), teamHint(teamTime(u.at)), undo)));
+  }
+}
+
+// The server expects the original positions even when the owner skips some suggestions.
+function reviewDecision(r, all, proposal, choices, mode) {
+  const selected = [], overrides = {};
+  choices.forEach((choice, i) => {
+    if (!choice) return;
+    const op = proposal.ops[i];
+    if (op.op !== "add") {
+      const notes = op.scope === "all" ? all : r.memory;
+      if (notes.find((n) => n.id === op.targetId)?.text !== op.previousText)
+        throw Error("A note changed. Uncheck it and review the other suggestions.");
+    }
+    if (op.op !== "remove") {
+      if (!choice.text.trim()) throw Error("Fill in or uncheck the empty note.");
+      overrides[i] = choice;
+    }
+    selected.push(i);
+  });
+  if (!selected.length) throw Error("Select a suggestion to save, or cancel and dismiss it.");
+  return { room: r.id, id: proposal.id, decision: "approve", selected, overrides, mode };
+}
+
+function reviewSuggestion(r, p) {
+  noteForm(r, `Review suggestions from ${noteAuthor(p.from)}`, "Save selected", (box) => {
+    const read = p.ops.map((op) => {
+      const action = { add: "Add note", update: "Update note", remove: "Remove note" }[op.op];
+      const include = Object.assign(el("input"), { type: "checkbox", checked: true });
+      const label = el("label", "p-toggle");
+      label.append(include, action);
+      const card = teamCard(label);
+      box.append(card);
+      if (op.previousText) card.append(el("div", "tm-copy", `${scopeNames[op.scope]} · ${op.previousText}`));
+      if (op.op === "remove") return () => include.checked ? {} : null;
+      const input = noteText(op.text);
+      input.setAttribute("aria-label", action);
+      card.append(input);
+      const destination = noteDestination(card, op.scope, op.category, op.op === "add");
+      return () => include.checked ? { ...destination(), text: input.value.trim() } : null;
+    });
+    const mode = noteSelect({ ask: "Ask me every time", auto: "Save automatically" }, "ask", "Future changes");
+    if (state.needsMemoryChoice) box.append(field("Future AI changes in all rooms", mode));
+    box.append(teamHint("Unchecked suggestions will be dismissed."));
+    return async () => {
+      const data = reviewDecision(room(), state.memory, p, read.map((fn) => fn()), mode.isConnected ? mode.value : undefined);
+      const result = await call("/api/memory/decide", data);
+      const saved = result.added.length + result.updated.length + result.removed.length;
+      return `Applied ${saved} of ${data.selected.length} changes.${result.full.all || result.full.room ? " Memory is full." : ""}`;
+    };
+  });
+}
+
+function sharedWork(r, rooms, enabled) {
+  if (!enabled || r.private) return [];
+  const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const recent = [];
+  for (const other of rooms) {
+    if (other.id === r.id || other.private) continue;
+    for (const [agent, entry] of Object.entries(other.workLog)) {
+      if (!entry.private && entry.at >= cutoff && !other.muted.includes(agent)) recent.push({ roomName: other.name, agent, entry });
+    }
+  }
+  return recent.sort((a, b) => b.entry.at - a.entry.at).slice(0, 6);
+}
+
+function boardToggle(r, key, title) {
+  const input = Object.assign(el("input"), { type: "checkbox", checked: r[key] });
+  input.dataset.team = key;
+  const label = el("label", "p-toggle");
+  label.append(input, title);
+  input.onchange = async () => {
+    input.disabled = true;
+    try {
+      await call(key === "private" ? "/api/room-privacy" : "/api/room-team", { room: r.id, [key]: input.checked });
+    } catch (err) {
+      input.checked = r[key];
+      teamFeedback(err.message);
+    } finally {
+      input.disabled = false;
+    }
+  };
+  return label;
+}
+
+function showBoard(box, r, shared) {
+  const sharing = state.settings.shareActivity && !r.private;
+  box.append(teamLine(boardToggle(r, "team", "Teamwork"), boardToggle(r, "private", "Private room")),
+    teamHint(sharing ? "Activity is shared with other non-private rooms. Change sharing in Settings." :
+      "Activity stays in this room. Notes for every room still apply."));
+  const clear = (a) => async () => {
+    if (!confirm(`Clear ${a ? a.name + "’s last summary" : "all work summaries"} in ${r.name}? Chat messages and files stay in place.`)) return;
+    await call("/api/memory", { room: r.id, action: "clear-work", agent: a?.id });
+  };
+  for (const a of state.agents) {
+    const entry = r.workLog[a.id];
+    const step = r.progress[a.id]?.steps.at(-1);
+    const status = statusHere(a);
+    const heading = teamLine(avatar(a.name, a.color), el("strong", null, a.name), teamHint(STATUS[status] ?? status));
+    if (entry) heading.append(teamButton("Clear", clear(a)));
+    const card = teamCard(heading);
+    const details = [r.choices[a.id] || a.maker];
+    if (r.muted.includes(a.id)) details.push("Muted");
+    if (r.quiet.includes(a.id)) details.push("@mentions only");
+    if (r.coding) details.push(a.codes ? "Writes in own copy" : "Read only");
+    else if (r.folder) details.push(ACCESS_LINE[accessOf(r, a.id)] ?? "Read only");
+    card.append(teamHint(details.join(" · ")));
+    if (step) card.append(el("div", "tm-live", stepText(step)));
+    if (entry) {
+      if (entry.summary) card.append(el("div", "tm-copy", entry.summary));
+      if (entry.branch || entry.files?.length) card.append(teamHint([entry.branch, ...(entry.files ?? [])].filter(Boolean).join(" · ")));
+      card.append(teamHint(`Last reply · ${teamTime(entry.at)}`));
+    } else if (!step) card.append(teamHint("No recent work here."));
+    box.append(card);
+  }
+  if (Object.keys(r.workLog).length) box.append(teamLine(teamButton("Clear all summaries", clear())));
+  if (shared.length) box.append(el("h3", null, "Recent work in other rooms"));
+  for (const { roomName, agent, entry } of shared) {
+    box.append(teamCard(teamLine(el("strong", null, roomName), teamHint(noteAuthor(agent) + " · " + teamTime(entry.at))),
+      el("div", "tm-copy", entry.summary || entry.files?.join(", ") || entry.branch)));
+  }
+}
+
 function drawMemory() {
   const r = room();
   $("p-rules-text").textContent = r.instructions?.trim() ? r.instructions.trim() : "None for this room. (Instructions for every AI, and for each one, are in Settings.)";
@@ -1556,6 +2121,7 @@ $("commit-form").onsubmit = async (e) => {
 };
 
 function showPanel(which) {
+  if (smallRooms.matches) showRooms(false);
   for (const [panel, button] of [["files-panel", "files-button"], ["project-panel", "project-button"], ["pins-panel", "pins-button"], ["search-panel", null]]) {
     const on = panel === which && $(panel).hidden;
     if (panel === which || !$(panel).hidden) $(panel).hidden = !on;
@@ -1575,11 +2141,15 @@ function makeRoom() {
   const open = PANELS.map($).find((p) => !p.hidden);
   const main = document.querySelector(".main");
   if (open) {
+    if (!$("people").hidden) showPeople(false);
     main.dataset.panel = open.id;
     main.style.setProperty("--panel-w", `${open.offsetWidth}px`);
     main.style.setProperty("--head-h", `${document.querySelector(".room-head").offsetHeight}px`);
     main.style.setProperty("--composer-h", `${$("composer").offsetHeight}px`);
-  } else delete main.dataset.panel;
+  } else if (main.dataset.panel) {
+    delete main.dataset.panel;
+    resetPeople();
+  }
 }
 const watchPanels = new MutationObserver(makeRoom);
 for (const id of PANELS) watchPanels.observe($(id), { attributes: true, attributeFilter: ["hidden"] });
@@ -1599,7 +2169,7 @@ let laterFor = null; // (the version whose update notice the user hid, until Cro
 function drawUpdates() {
   const u = state.updates;
   $("version").textContent = `version ${state.version}`;
-  // (a small notice next to Feedback; CrossTalk never restarts by itself: the new version goes in when the user
+  // (a small notice in the room header; CrossTalk never restarts by itself: the new version goes in when the user
   // clicks Update now, or else quietly the next time they quit CrossTalk)
   const pill = $("update-pill");
   pill.hidden = u?.status !== "ready" || laterFor === u.newVersion;
@@ -1632,7 +2202,7 @@ const updates = (body) => call("/api/updates", body).catch((err) => alert(err.me
 
 // ---------- each AI's model and effort ----------
 //
-// Clicking an AI on the left picks its model and effort in the room you're in; Settings has the defaults that each
+// Clicking an AI in the AI panel picks its model and effort in the room you're in; Settings has the defaults that each
 // new room starts with. Both use the same pair of lists (a "picker").
 
 const option = (value, text) => Object.assign(el("option", null, text), { value });
@@ -1779,7 +2349,7 @@ async function drawDefaultModels() {
   const box = $("default-models");
   box.replaceChildren();
   const ready = state.agents.filter(usable);
-  if (!ready.length) return box.append(el("p", "hint", "Connect an AI first (on the left)."));
+  if (!ready.length) return box.append(el("p", "hint", "Connect an AI first (in the AI panel)."));
   await Promise.all(ready.map(async (a) => {
     const card = el("div", "model-card");
     const saved = el("span", "saved");
@@ -2021,8 +2591,7 @@ log.addEventListener("wheel", closeReview, { passive: true });
 const pin = (id, on) => call("/api/pin", { room: room().id, id, on }).catch((err) => showError(err.message));
 function drawPins() {
   const pins = room().pins;
-  $("pins-button").hidden = !pins.length && $("pins-panel").hidden;
-  $("pins-button").textContent = pins.length ? `Pinned (${pins.length})` : "Pinned";
+  $("pins-label").textContent = pins.length ? `Pinned (${pins.length})` : "Pinned";
   if ($("pins-panel").hidden) return;
   $("pins-count").textContent = `${pins.length} ${pins.length === 1 ? "message" : "messages"}`;
   const list = $("pins-list");
@@ -2263,15 +2832,6 @@ async function shareFolder() {
   }
 }
 
-const menu = $("attach-menu");
-$("attach").onclick = (e) => {
-  e.stopPropagation();
-  menu.hidden = !menu.hidden;
-};
-document.addEventListener("click", () => (menu.hidden = true));
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") menu.hidden = true;
-});
 $("pick-files").onclick = () => $("files").click();
 $("pick-folder").onclick = shareFolder;
 $("files").onchange = (e) => {
@@ -2514,16 +3074,6 @@ async function drawMics() {
 }
 $("mic-source").onchange = (e) => pickMic(e.target.value);
 $("mic-show").onclick = () => showMics();
-$("mic-more").onclick = async (e) => {
-  e.stopPropagation();
-  const menu = $("mic-menu");
-  if (!menu.hidden) return (menu.hidden = true);
-  await drawMics();
-  menu.hidden = false;
-};
-document.addEventListener("click", (e) => {
-  if (!e.target.closest?.(".mic-group")) $("mic-menu").hidden = true;
-});
 navigator.mediaDevices?.addEventListener?.("devicechange", () => drawMics());
 
 // Opens the microphone; onSound gets its sound (16 kHz) in small pieces. Null (with a word about why) if it can't.
@@ -2687,7 +3237,7 @@ $("call-pause").onchange = (e) => localStorage.setItem("crosstalk-call-pause", e
 $("call").onclick = () => {
   if (hands) return endHands();
   if (rec || hearingNow || micOpening || handsOpening) return;
-  if (state.paused) return showError("The AIs are paused. Resume them first (on the left).");
+  if (state.paused) return showError("The AIs are paused. Resume them first (in the AI panel).");
   if (!state.agents.some((a) => usable(a) && !a.out && !room().muted.includes(a.id))) return showError("There's no AI here to talk to right now.");
   if (whisperReady("hands")) startHands();
 };
@@ -2988,7 +3538,7 @@ $("new-room").onclick = () => {
 };
 $("room-cancel").onclick = () => dialog.close();
 $("room-unpick").onclick = () => {
-  newRoom = { ...BLANK, team: newRoom.team };
+  newRoom = { ...BLANK, team: newRoom.team, private: newRoom.private };
   $("history-box").hidden = true;
   drawDialog();
 };
@@ -3011,7 +3561,7 @@ $("room-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("room-create").disabled = true;
   try {
-    const { id } = await call("/api/rooms/create", { name: $("room-name-input").value, folder: newRoom.folder, claudeSession: newRoom.session, access: newRoom.access, accessFor: newRoom.accessFor, team: newRoom.team, sameTime: newRoom.sameTime });
+    const { id } = await call("/api/rooms/create", { name: $("room-name-input").value, folder: newRoom.folder, claudeSession: newRoom.session, access: newRoom.access, accessFor: newRoom.accessFor, team: newRoom.team, sameTime: newRoom.sameTime, private: Boolean(newRoom.private) });
     dialog.close();
     openRoom(id);
   } catch (err) {
@@ -3181,7 +3731,7 @@ function drawLimits() {
   box.replaceChildren();
   const at = state.settings.alerts.at;
   const ready = state.agents.filter(usable);
-  if (!ready.length) return box.append(el("p", "hint", "Connect an AI first (on the left)."));
+  if (!ready.length) return box.append(el("p", "hint", "Connect an AI first (in the AI panel)."));
   for (const a of ready) {
     const info = state.limits?.[a.id];
     const card = el("div", "limit-card");
@@ -3218,6 +3768,8 @@ $("limits-check").onclick = async () => {
   }
 };
 const settings = (change) => call("/api/settings", change);
+$("memory-mode").onchange = (e) => settings({ memoryMode: e.target.value }).catch((err) => (alert(err.message), drawSettingsLive()));
+$("share-activity").onchange = (e) => settings({ shareActivity: e.target.checked }).catch((err) => (alert(err.message), drawSettingsLive()));
 $("notify-on").onchange = (e) => {
   if (e.target.checked) askToNotify();
   settings({ notify: e.target.checked }).catch((err) => alert(err.message));
@@ -3234,6 +3786,8 @@ $("alerts-at").onchange = (e) => settings({ alerts: { at: Number(e.target.value)
 // (the parts of Settings that follow the live state: drawn whenever it changes while Settings is open)
 let speechWas = null;
 function drawSettingsLive() {
+  $("memory-mode").value = state.settings.memoryMode === "auto" ? "auto" : "ask";
+  $("share-activity").checked = state.settings.shareActivity;
   // (the natural voices' download: its progress, and the picker once they're ready)
   if (state.speech?.status !== speechWas) (speechWas = state.speech?.status), drawVoices();
   else drawSpeechStatus();
@@ -3345,6 +3899,11 @@ function drawRulesButton() {
 let searchTimer = null;
 let searchSeq = 0;
 const search = $("search");
+$("room-search").onclick = () => {
+  toggleRooms(true);
+  search.focus();
+  search.select();
+};
 search.addEventListener("input", () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(runSearch, 250);
@@ -3356,14 +3915,14 @@ search.addEventListener("keydown", (e) => {
     text.focus();
   } else if (e.key === "Enter") {
     clearTimeout(searchTimer);
+    if (smallRooms.matches && search.value.trim()) showRooms(false);
     runSearch();
   }
 });
 document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K" || ((e.key === "f" || e.key === "F") && e.shiftKey))) {
     e.preventDefault();
-    search.focus();
-    search.select();
+    $("room-search").click();
   }
 });
 async function runSearch() {
@@ -3573,7 +4132,7 @@ function drawVoiceEach() {
   const box = $("voice-each");
   box.replaceChildren();
   const ais = state.agents.filter(usable);
-  if (!ais.length) return box.append(el("p", "hint", "Connect an AI first (on the left)."));
+  if (!ais.length) return box.append(el("p", "hint", "Connect an AI first (in the AI panel)."));
   for (const a of ais) {
     const row = el("div", "voice-row");
     const pick = el("select");
@@ -3778,6 +4337,376 @@ $("quit-app").onclick = () => call("/api/quit", {}).catch((err) => alert(err.mes
 
 connect();
 text.focus();
+
+// ---------- New Year's decoration above the chat box (January 1–5, local time) ----------
+
+// Miniature neighborhood props and firework builders so the street scales smoothly to any screen width.
+const NY_PROPS = {
+  cottage: {
+    w: 24,
+    svg: (x, d) =>
+      `<g transform="translate(${x} 0)"><g class="ny-house ny-d-${d}">`
+      + `<rect x="17.5" y="29.5" width="2.8" height="6" />`
+      + `<polygon points="0,36.5 12,28.5 24,36.5" />`
+      + `<rect x="2" y="36.5" width="20" height="10.5" />`
+      + `<rect class="ny-win" x="6" y="39.5" width="3.5" height="3.5" rx="0.5" />`
+      + `<rect class="ny-win" x="14.5" y="39.5" width="3.5" height="3.5" rx="0.5" />`
+      + `</g></g>`,
+  },
+  townhouse: {
+    w: 26,
+    svg: (x, d) =>
+      `<g transform="translate(${x} 0)"><g class="ny-house ny-d-${d}">`
+      + `<polygon points="0,33 13,25.5 26,33" />`
+      + `<rect x="2" y="33" width="22" height="14" />`
+      + `<rect class="ny-win" x="5.5" y="35.5" width="3.4" height="3" rx="0.5" />`
+      + `<rect class="ny-win" x="17.1" y="35.5" width="3.4" height="3" rx="0.5" />`
+      + `<rect class="ny-win" x="5.5" y="41" width="3.4" height="3.4" rx="0.5" />`
+      + `<rect class="ny-win ny-door" x="11.5" y="41.5" width="3" height="5.5" rx="0.4" />`
+      + `<rect class="ny-win" x="17.1" y="41" width="3.4" height="3.4" rx="0.5" />`
+      + `</g></g>`,
+  },
+  gable: {
+    w: 26,
+    svg: (x, d) =>
+      `<g transform="translate(${x} 0)"><g class="ny-house ny-d-${d}">`
+      + `<polygon points="0,34 13,26 26,34" />`
+      + `<rect x="2" y="34" width="22" height="13" />`
+      + `<circle class="ny-win" cx="13" cy="31" r="1.45" />`
+      + `<rect class="ny-win" x="5.5" y="36.5" width="3.4" height="3" rx="0.5" />`
+      + `<rect class="ny-win" x="17.1" y="36.5" width="3.4" height="3" rx="0.5" />`
+      + `<rect class="ny-win ny-door" x="11.5" y="41.5" width="3" height="5.5" rx="0.4" />`
+      + `</g></g>`,
+  },
+  bungalow: {
+    w: 28,
+    svg: (x, d) =>
+      `<g transform="translate(${x} 0)"><g class="ny-house ny-d-${d}">`
+      + `<rect x="5" y="30" width="2.8" height="6" />`
+      + `<polygon points="0,36 14,29 28,36" />`
+      + `<rect x="2" y="36" width="24" height="11" />`
+      + `<rect class="ny-win" x="5.5" y="39" width="3.5" height="3.4" rx="0.5" />`
+      + `<rect class="ny-win ny-door" x="12.5" y="41.5" width="3" height="5.5" rx="0.4" />`
+      + `<rect class="ny-win" x="19" y="39" width="3.5" height="3.4" rx="0.5" />`
+      + `</g></g>`,
+  },
+  rowhouse: {
+    w: 20,
+    svg: (x, d) =>
+      `<g transform="translate(${x} 0)"><g class="ny-house ny-d-${d}">`
+      + `<rect x="1" y="30.5" width="18" height="2" rx="0.4" />`
+      + `<rect x="2" y="32.5" width="16" height="14.5" />`
+      + `<rect class="ny-win" x="5" y="35" width="3.4" height="3.2" rx="0.5" />`
+      + `<rect class="ny-win" x="11.6" y="35" width="3.4" height="3.2" rx="0.5" />`
+      + `<rect class="ny-win" x="5" y="40.5" width="3.4" height="3.2" rx="0.5" />`
+      + `<rect class="ny-win" x="11.6" y="40.5" width="3.4" height="3.2" rx="0.5" />`
+      + `</g></g>`,
+  },
+  chalet: {
+    w: 24,
+    svg: (x, d) =>
+      `<g transform="translate(${x} 0)"><g class="ny-house ny-d-${d}">`
+      + `<rect x="17" y="28" width="2.6" height="5.5" />`
+      + `<polygon points="0,34.5 12,26.5 24,34.5" />`
+      + `<rect x="2" y="34.5" width="20" height="12.5" />`
+      + `<rect class="ny-win" x="5.8" y="37" width="3.3" height="2.9" rx="0.5" />`
+      + `<rect class="ny-win" x="14.9" y="37" width="3.3" height="2.9" rx="0.5" />`
+      + `<rect class="ny-win" x="10.3" y="41.5" width="3.4" height="3.4" rx="0.5" />`
+      + `</g></g>`,
+  },
+  pine: {
+    w: 10,
+    svg: (x, d) => `<g transform="translate(${x} 0)"><path class="ny-tree ny-d-${d}" d="M5 35L0 47H10ZM5 31L1.5 39H8.5Z" /></g>`,
+  },
+  tree: {
+    w: 9,
+    svg: (x, d) => `<g transform="translate(${x} 0)"><path class="ny-tree ny-d-${d}" d="M4.5 37L0.5 47H8.5Z" /></g>`,
+  },
+  lamp: {
+    w: 6,
+    svg: (x, d) =>
+      `<g transform="translate(${x} 0)"><g class="ny-lamp-wrap ny-d-${d}">`
+      + `<line class="ny-lamp-post" x1="3" y1="39.5" x2="3" y2="47" />`
+      + `<circle class="ny-lamp" cx="3" cy="39" r="1.4" />`
+      + `</g></g>`,
+  },
+};
+const NY_PATTERNS = {
+  left: ["pine", "cottage", "townhouse", "lamp", "tree", "bungalow", "chalet", "pine", "gable", "lamp", "rowhouse", "tree"],
+  right: ["lamp", "tree", "cottage", "gable", "lamp", "pine", "townhouse", "bungalow", "tree", "chalet", "lamp", "rowhouse"],
+};
+const NY_PALETTES = [
+  ["gold", "coral"],
+  ["blue", "gold"],
+  ["coral", "gold"],
+  ["violet", "gold"],
+  ["mint", "blue"],
+  ["gold", "blue"],
+  ["coral", "mint"],
+];
+const NY_BURSTS = [
+  {
+    flash: 2.2,
+    rays: "M0 -2.8V-9M0 2.8V9M-2.8 0H-9M2.8 0H9M-2.1 -2.1L-6.4 -6.4M2.1 -2.1L6.4 -6.4M-2.1 2.1L-6.4 6.4M2.1 2.1L6.4 6.4",
+    sparks: [[0, -11, 1], [7.8, -7.8, 0.9], [11, 0, 1], [7.8, 7.8, 0.9], [0, 11, 1], [-7.8, 7.8, 0.9], [-11, 0, 1], [-7.8, -7.8, 0.9]],
+  },
+  {
+    flash: 2.3,
+    rays: "M0 -2.5V-8.5M0 2.5V8.5M-2.5 0H-8.5M2.5 0H8.5M-2 -2L-6 -6M2 -2L6 -6M-2 2L-6 6M2 2L6 6",
+    sparks: [[4, -9.5, 0.9], [9.5, -4, 0.9], [9.5, 4, 0.9], [4, 9.5, 0.9], [-4, 9.5, 0.9], [-9.5, 4, 0.9], [-9.5, -4, 0.9], [-4, -9.5, 0.9]],
+  },
+  {
+    flash: 2,
+    rays: "M0 -2V-7.2M0 2V7.2M-2 0H-7.2M2 0H7.2M-1.5 -1.5L-5 -5M1.5 -1.5L5 -5M-1.5 1.5L-5 5M1.5 1.5L5 5",
+    sparks: [[0, -9, 0.85], [6.4, -6.4, 0.85], [9, 0, 0.85], [6.4, 6.4, 0.85], [0, 9, 0.85], [-6.4, 6.4, 0.85], [-9, 0, 0.85], [-6.4, -6.4, 0.85]],
+  },
+];
+
+const NY_TIMING_COUNT = 16;
+
+// Pick a fresh angled trajectory within [minX, maxX] so each firework shoots in a varied direction.
+function nyTrajectory(baseX, minX, maxX, rand = Math.random) {
+  const dir = rand() < 0.5 ? -1 : 1;
+  const spread = 4 + rand() * 16; // noticeable diagonal angle left or right
+  const drift = dir * spread;
+  const startX = +Math.max(minX, Math.min(maxX, baseX - drift * 0.45)).toFixed(1);
+  const endX = +Math.max(minX, Math.min(maxX, startX + drift)).toFixed(1);
+  const endY = +(8.5 + rand() * 8.5).toFixed(1);
+  const bow = (rand() - 0.5) * 6;
+  const midX = +((startX + endX) / 2 + bow).toFixed(1);
+  const midY = +(46 - (46 - endY) * 0.58).toFixed(1);
+  return { d: `M${startX} 46 Q${midX} ${midY} ${endX} ${+(endY + 1).toFixed(1)}`, endX, endY };
+}
+
+function nyFireworkSvg(baseX, minX, maxX, idx, timingSlot, sideOffset, rand = Math.random) {
+  const [main, tip] = NY_PALETTES[(idx + sideOffset) % NY_PALETTES.length];
+  const burst = NY_BURSTS[(idx + sideOffset) % NY_BURSTS.length];
+  const { d, endX, endY } = nyTrajectory(baseX, minX, maxX, rand);
+  const tClass = `ny-t-${timingSlot % NY_TIMING_COUNT}`;
+  const dots = burst.sparks.map(([x, y, r]) => `<circle cx="${x}" cy="${y}" r="${r}" />`).join("");
+  return (
+    `<g class="ny-fw" data-base="${+baseX.toFixed(1)}" data-min="${+minX.toFixed(1)}" data-max="${+maxX.toFixed(1)}">`
+    + `<path class="ny-rocket ny-c-${main} ${tClass}" pathLength="100" d="${d}" />`
+    + `<g class="ny-burst-pos" transform="translate(${endX} ${endY})"><g class="ny-burst-wrap ${tClass}">`
+    + `<circle class="ny-flash ny-c-${main} ${tClass}" r="${burst.flash}" />`
+    + `<g class="ny-rays ny-c-${main}"><path d="${burst.rays}" /></g>`
+    + `<g class="ny-sparks ny-c-${tip}">${dots}</g>`
+    + `</g></g></g>`
+  );
+}
+
+// Re-aim a firework at the invisible start of each cycle so it keeps launching in fresh random directions.
+function reaimNewYearFirework(rocket, rand = Math.random) {
+  const group = rocket?.closest?.(".ny-fw");
+  const pos = group?.querySelector?.(".ny-burst-pos");
+  if (!group || !pos) return;
+  const baseX = Number(group.dataset.base);
+  const minX = Number(group.dataset.min);
+  const maxX = Number(group.dataset.max);
+  if (!Number.isFinite(baseX) || !Number.isFinite(minX) || !Number.isFinite(maxX)) return;
+  const { d, endX, endY } = nyTrajectory(baseX, minX, maxX, rand);
+  rocket.setAttribute("d", d);
+  pos.setAttribute("transform", `translate(${endX} ${endY})`);
+}
+
+// Build one left or right street wing scaled to vw coordinate units at height 48.
+function buildNewYearWing(vw, side, rand = Math.random) {
+  const width = Math.max(0, Math.round(vw));
+  if (width < 28) return "";
+  const sideOffset = side === "left" ? 0 : 3;
+  const parts = [];
+  // Subtle twinkling sky stars across the full wing width.
+  const twinkles = ["a", "b", "c"];
+  const starCount = Math.max(1, Math.floor(width / 62));
+  for (let i = 0; i < starCount; i++) {
+    const sx = +(10 + ((i + 0.5) * (width - 20)) / starCount).toFixed(1);
+    const sy = +(5.5 + ((i * 3 + sideOffset) % 5) * 1.2).toFixed(1);
+    const sr = i % 2 === 0 ? "0.95" : "0.85";
+    parts.push(`<circle class="ny-sky-star ny-twinkle-${twinkles[(i + sideOffset) % 3]}" cx="${sx}" cy="${sy}" r="${sr}" />`);
+  }
+  // Staggered fireworks scaled with available width, with randomized timings & launch directions.
+  if (width >= 44) {
+    const count = Math.max(1, Math.round(width / 88));
+    const padL = Math.min(16, width * 0.25);
+    const padR = side === "right" ? Math.min(26, width * 0.3) : padL;
+    const minX = Math.min(14, width * 0.25);
+    const maxX = Math.max(minX, width - (side === "right" ? 24 : 14));
+    const span = Math.max(10, width - padL - padR);
+    const band = span / count;
+    // Shuffle the 16 CSP-safe timing slots so no two neighboring fireworks launch together.
+    const slots = Array.from({ length: NY_TIMING_COUNT }, (_, n) => n);
+    for (let i = slots.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [slots[i], slots[j]] = [slots[j], slots[i]];
+    }
+    for (let i = 0; i < count; i++) {
+      const jitter = band > 36 ? (rand() - 0.5) * Math.min(16, band * 0.32) : 0;
+      const baseX = Math.max(minX, Math.min(maxX, padL + band * (i + 0.5) + jitter));
+      parts.push(nyFireworkSvg(baseX, minX, maxX, i, slots[(i + sideOffset) % slots.length], sideOffset, rand));
+    }
+  }
+  // Pack whole miniature houses, trees, and lamps cleanly across the street without slicing any house.
+  const pattern = NY_PATTERNS[side] || NY_PATTERNS.left;
+  const minGap = 5;
+  const usable = width - 8;
+  const items = [];
+  let sumW = 0;
+  for (let i = 0; i < 120; i++) {
+    const key = pattern[i % pattern.length];
+    const prop = NY_PROPS[key];
+    const nextW = sumW + (items.length ? minGap : 0) + prop.w;
+    if (nextW > usable) {
+      // Fill any small leftover yard space with a pine or lamp if it fits.
+      for (const small of ["pine", "tree", "lamp"]) {
+        const sp = NY_PROPS[small];
+        if (sumW + (items.length ? minGap : 0) + sp.w <= usable) {
+          items.push(sp);
+          sumW += (items.length > 1 ? minGap : 0) + sp.w;
+          break;
+        }
+      }
+      break;
+    }
+    items.push(prop);
+    sumW = nextW;
+  }
+  const extra = Math.max(0, usable - sumW);
+  const gap = items.length > 1 ? minGap + Math.min(12, extra / (items.length - 1)) : 0;
+  const totalUsed = items.reduce((a, p) => a + p.w, 0) + gap * Math.max(0, items.length - 1);
+  let cursor = (width - totalUsed) / 2;
+  const street = [`<line class="ny-ground" x1="2" y1="47.2" x2="${width - 2}" y2="47.2" />`];
+  const wave = [0, 2, 1, 3];
+  items.forEach((prop, idx) => {
+    street.push(prop.svg(+cursor.toFixed(1), wave[(idx + sideOffset) % wave.length]));
+    cursor += prop.w + gap;
+  });
+  parts.push(`<g class="ny-street">${street.join("")}</g>`);
+  const align = side === "left" ? "xMaxYMax" : "xMinYMax";
+  return `<svg class="ny-scene" viewBox="0 0 ${width} 48" fill="none" preserveAspectRatio="${align} meet">${parts.join("")}</svg>`;
+}
+
+function renderNewYearSky(box, force = false) {
+  if (!box || box.hidden || box.classList?.contains("ny-hiding") || typeof box.querySelector !== "function") return;
+  for (const side of ["left", "right"]) {
+    const wing = box.querySelector(`.ny-${side}`);
+    if (!wing) continue;
+    const h = wing.clientHeight || 48;
+    const w = wing.clientWidth || 0;
+    const vw = Math.round(w * (48 / h));
+    const prev = Number(wing.dataset?.vw || 0);
+    if (!force && prev && Math.abs(vw - prev) < 18) continue;
+    if (wing.dataset) wing.dataset.vw = String(vw);
+    wing.innerHTML = buildNewYearWing(vw, side);
+  }
+}
+
+// Remember the choice for this season only.
+const SEASON_DISMISSED_KEY = "crosstalk-season-dismissed";
+
+function newYearFor(now = new Date()) {
+  return now.getMonth() === 0 && now.getDate() <= 5 ? now.getFullYear() : null;
+}
+function seasonIdForNewYear(year) {
+  return year == null ? null : `new-year-${year}`;
+}
+let unsavedDismissal;
+function saveDismissedSeason(id) {
+  try {
+    if (id) localStorage.setItem(SEASON_DISMISSED_KEY, id);
+    else localStorage.removeItem(SEASON_DISMISSED_KEY);
+    unsavedDismissal = undefined;
+  } catch {
+    unsavedDismissal = id;
+  }
+}
+function isSeasonDismissed(id) {
+  if (!id) return false;
+  if (unsavedDismissal !== undefined) return unsavedDismissal === id;
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(SEASON_DISMISSED_KEY) === id;
+  } catch {
+    return false;
+  }
+}
+const NY_TRANSITION_MS = 900;
+function reduceNewYearMotion() {
+  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function dismissNewYear(now = new Date(), { animate = false } = {}) {
+  const id = seasonIdForNewYear(newYearFor(now));
+  const box = $("new-year-decor");
+  if (!id || !box || box.hidden || box.classList?.contains("ny-hiding")) return;
+  saveDismissedSeason(id);
+  box.classList?.remove("ny-showing");
+  if (!animate || reduceNewYearMotion() || !box.classList) {
+    drawNewYear(now);
+    return;
+  }
+  box.classList.add("ny-hiding");
+  setTimeout(() => {
+    box.classList.remove("ny-hiding");
+    drawNewYear();
+  }, NY_TRANSITION_MS);
+}
+function restoreNewYear() {
+  const now = new Date();
+  if (newYearFor(now) == null) return drawNewYear(now);
+  saveDismissedSeason(null);
+  const box = $("new-year-decor");
+  if (!reduceNewYearMotion()) {
+    box.classList.add("ny-showing");
+    setTimeout(() => box.classList.remove("ny-showing"), NY_TRANSITION_MS);
+  }
+  drawNewYear(now);
+}
+function drawNewYear(now = new Date()) {
+  const box = $("new-year-decor");
+  if (!box || box.classList?.contains("ny-hiding")) return;
+  const year = newYearFor(now);
+  const id = seasonIdForNewYear(year);
+  const show = year != null && !isSeasonDismissed(id);
+  $("new-year-restore").hidden = year == null || show;
+  const wasHidden = box.hidden;
+  box.hidden = !show;
+  if (show) {
+    $("new-year-label").textContent = "Happy New Year";
+    if (wasHidden) renderNewYearSky(box, true);
+  }
+}
+// Aim for the next local midnight, and recheck the PC clock if its time zone changes.
+let newYearTimer;
+function syncNewYear() {
+  clearTimeout(newYearTimer);
+  const now = new Date();
+  drawNewYear(now);
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  newYearTimer = setTimeout(syncNewYear, Math.min(60_000, midnight - now));
+}
+function watchNewYear() {
+  syncNewYear();
+  const close = $("new-year-close");
+  if (close) close.onclick = () => dismissNewYear(new Date(), { animate: true });
+  $("new-year-restore").onclick = restoreNewYear;
+  const box = $("new-year-decor");
+  if (box) {
+    box.addEventListener("animationiteration", (e) => {
+      if (e.target?.classList?.contains("ny-rocket")) reaimNewYearFirework(e.target);
+    });
+  }
+  if (box && typeof ResizeObserver === "function") {
+    let settle;
+    new ResizeObserver(() => {
+      if (box.hidden || box.classList?.contains("ny-hiding") || box.classList?.contains("ny-showing")) return;
+      renderNewYearSky(box, false);
+      clearTimeout(settle);
+      settle = setTimeout(() => renderNewYearSky(box, true), 140);
+    }).observe(box);
+  }
+}
+watchNewYear();
+document.addEventListener("visibilitychange", () => !document.hidden && syncNewYear());
+window.addEventListener("focus", syncNewYear);
 
 // ---------- feedback (a new issue on CrossTalk's GitHub page, posted by the person with their own account) ----------
 
