@@ -1833,6 +1833,12 @@ button.file-look:focus-visible { outline: 2px solid var(--accent); outline-offse
 .tool-updates li .bad { flex-basis: 100%; margin: 0 0 6px; }
 .tool-updates li .p-primary { background: var(--panel-2); border-color: var(--line); color: var(--text); }
 .tool-updates li .p-primary:hover { border-color: var(--accent); }
+.tool-controls { display: flex; flex-wrap: wrap; gap: 7px; }
+.tool-updates > .tool-controls { margin-top: 9px; }
+.tool-updates li .tool-state { margin-left: auto; }
+.tool-updates li .tool-state + .tool-controls { margin-left: 8px; }
+.tool-updates li p { flex-basis: 100%; }
+.tool-updates li p + .tool-controls { margin: 7px 0 9px; }
 .tool-state { color: var(--dim); font-size: 12px; }
 .tool-state.updated { color: var(--ready); }
 #team-toggle { position: relative; }

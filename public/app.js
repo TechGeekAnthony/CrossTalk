@@ -2244,12 +2244,16 @@ window.addEventListener("focus", () => {
 
 // New versions of the AIs' own tools: one notice at the top of the AI panel, however many there are.
 const hiddenTools = new Set(); // "claude 2.1.358 available": what the owner closed, until something changes or CrossTalk opens again
-const toolKey = (u) => `${u.id} ${u.newest} ${u.state}`;
+const toolKey = (u) => `${u.id} ${u.newest} ${u.state}${u.slow ? " slow" : ""}`;
 const TOOL_STATE = { waiting: "Waiting", updating: "Updating…", updated: "Updated", same: "No change" };
+const SLOW = "The download may be on a slow connection. Try again starts it over on a new one, which often helps.";
 const ONE_TOOL = {
   available: (n) => [`${n} has an update for its models`, "New versions bring its newest models and fixes."],
   waiting: (n) => [`${n} is about to update`, `It starts when ${n} is done with what it's doing.`],
-  updating: (n) => [`Updating ${n}…`, `You can keep chatting. ${n} answers again right after.`],
+  updating: (n, u) =>
+    u.stopping ? [`Stopping ${n}'s update…`, "Just a moment."]
+    : u.slow ? [`${n}'s update is taking longer than usual`, SLOW]
+    : [`Updating ${n}…`, `You can keep chatting. ${n} answers again right after.`],
   updated: (n) => [`${n} is updated`, "Its newest models are in its list now: click its name to pick one."],
   same: (n) => [`${n}'s updater didn't find anything newer yet`, "CrossTalk tells you when there's another version."],
   failed: (n, u) => [`${n} couldn't update`, u.error],
@@ -2263,13 +2267,29 @@ function toolButton(label, ids, title) {
   b.onclick = () => updateTools(ids);
   return b;
 }
+// (for one that's waiting or under way: Cancel, and when it's slow, Try again on a new connection)
+function toolControls(u) {
+  const button = (label, action, title, main) => {
+    const b = el("button", `p-small${main ? " p-primary" : ""}`, label);
+    b.type = "button";
+    b.title = title;
+    b.disabled = Boolean(u.stopping);
+    b.onclick = () => call("/api/tool-updates", { action, id: u.id }).catch((err) => alert(err.message));
+    return b;
+  };
+  const n = toolName(u.id);
+  const box = el("div", "tool-controls");
+  if (u.slow) box.append(button("Try again", "retry", `Stops this download and starts ${n}'s update over on a new connection`, true));
+  box.append(button("Cancel", "cancel", `Stops this update. ${n} keeps the version it has, and you can update it later.`));
+  return box;
+}
 let toolsDrawn = "";
 function drawToolUpdates() {
   const all = state.toolUpdates?.list ?? [];
   const shown = all.some((u) => !hiddenTools.has(toolKey(u))) ? all : [];
   const box = $("tool-updates");
   box.hidden = !shown.length;
-  $("team-toggle").classList.toggle("has-updates", shown.some((u) => u.state === "available"));
+  $("team-toggle").classList.toggle("has-updates", shown.some((u) => u.state === "available" || u.slow));
   drawToolsStatus();
   const as = JSON.stringify([shown, shown.map((u) => toolName(u.id))]);
   if (as === toolsDrawn) return; // (so a button doesn't change under the mouse)
@@ -2286,11 +2306,13 @@ function drawToolUpdates() {
   };
   const offer = (u, short) => toolButton(u.state === "failed" ? "Try again" : "Update", [u.id], `Updates ${toolName(u.id)}'s own tool from ${u.current} to ${u.newest}${short ? "" : ". CrossTalk stays open."}`);
   const canStart = (u) => u.state === "available" || u.state === "failed";
+  const underWay = (u) => u.state === "waiting" || u.state === "updating";
   if (shown.length === 1) {
     const [u] = shown;
     const [title, more] = ONE_TOOL[u.state](toolName(u.id), u);
     box.append(close, el("strong", null, title), el("p", null, more));
     if (canStart(u)) box.append(offer(u));
+    else if (underWay(u)) box.append(toolControls(u));
     return;
   }
   const left = shown.filter((u) => !["updated", "same"].includes(u.state));
@@ -2301,7 +2323,12 @@ function drawToolUpdates() {
   for (const u of shown) {
     const row = el("li");
     row.append(el("span", null, toolName(u.id)));
-    row.append(canStart(u) ? offer(u, true) : el("span", `tool-state ${u.state}`, TOOL_STATE[u.state]));
+    if (canStart(u)) row.append(offer(u, true));
+    else {
+      row.append(el("span", `tool-state ${u.state}`, u.stopping ? "Stopping…" : TOOL_STATE[u.state]));
+      if (underWay(u) && !u.slow) row.append(toolControls(u));
+      else if (u.slow) row.append(el("p", null, `Taking longer than usual. ${SLOW}`), toolControls(u));
+    }
     if (u.state === "failed") row.append(el("p", "bad", `Couldn't update: ${u.error}`));
     list.append(row);
   }

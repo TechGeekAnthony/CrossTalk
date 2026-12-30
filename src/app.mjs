@@ -1571,6 +1571,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     updater: toolUpdater,
     isBusy: (id) => checking.has(id) || Boolean(setup[id]?.step) || [...jobs].some(([k, list]) => k.endsWith(`|${id}`) && list.length > 0),
     automatic: () => settings.updateTools,
+    slowAfter: 2 * minute,
     changed: () => broadcast(),
     // (it can have moved, and its new models can be picked right away)
     updated: async (agent) => {
@@ -2319,6 +2320,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         if (url.pathname === "/api/tool-updates") {
           if (body.action === "check") await toolUpdates.look();
           else if (body.action === "update" && Array.isArray(body.ids)) toolUpdates.start(body.ids.map(String));
+          else if (body.action === "cancel" || body.action === "retry") toolUpdates.stop(String(body.id ?? ""), body.action);
           else return reply(res, 400, "Pick what to update.");
           return reply(res, 200, { ok: true }, "application/json");
         }

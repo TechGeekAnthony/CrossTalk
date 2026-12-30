@@ -61,7 +61,8 @@ the chat. **Ctrl+K** opens search from anywhere in the chat.
 - **Updates for the AIs' models:** an AI's newest models come with new versions of its own tool (Claude Code, Codex,
   Antigravity, Grok). CrossTalk looks for one when it opens and once a day, and says so at the top of the AI panel, with
   an **Update** button for each AI and **Update all** for several. It runs the tool's own updater while that AI isn't
-  answering; CrossTalk stays open and none of your plans are used. **Keep my AIs' tools up to date** in Settings → App
+  answering; CrossTalk stays open and none of your plans are used. **Cancel** stops an update. If one takes longer than
+  usual, CrossTalk says so, and **Try again** starts the download over on a new connection. **Keep my AIs' tools up to date** in Settings → App
   does it without asking (it's off at first). Looking for a new version asks each company only for its newest version
   number.
 - **Pictures for the AIs:** click an AI's circle in the AI panel to give it a picture instead of its letter. It's kept

@@ -14,7 +14,7 @@ import { findMentions } from "../src/mentions.mjs";
 import { cleanUp } from "../src/voice.mjs";
 import { choiceLabel, forgetModels, listModels, parseAgyModels, parseClaudeModels, parseGrokModels, runChoice, validChoice } from "../src/models.mjs";
 import { askCodexLimits, parseAgyUsage, parseClaudeUsage, parseCodexLimits } from "../src/limits.mjs";
-import { isNewer, newestIn, versionIn } from "../src/tool-updates.mjs";
+import { isNewer, newestIn, toolUpdater, versionIn } from "../src/tool-updates.mjs";
 import { createApp } from "../src/app.mjs";
 import { NATURAL_VOICES, wav } from "../src/speech.mjs";
 import { applyMemoryChanges, exportMemoryMarkdown, extractMemory, extractMemoryChanges, findNote, importMemoryText, memoryText, undoMemoryChange } from "../src/memory.mjs";
@@ -6309,4 +6309,113 @@ test("without Git, Project settings still shows the folder and what the AIs can 
     await t.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// (a stand-in for a tool's updater that never gets anywhere until it's stopped, or told to finish)
+function stuckUpdater(over = {}) {
+  const runs = [];
+  return {
+    runs,
+    check: async (a) => (["claude", "codex"].includes(a.id) ? { current: "1.0.0", newest: "1.1.0" } : null),
+    version: async () => "1.0.0",
+    update: (a, { onStart }) => new Promise((resolve, reject) => {
+      runs.push({ id: a.id, finish: () => resolve("1.1.0") });
+      onStart(() => setTimeout(() => reject(new Error("stopped")), 20));
+    }),
+    ...over,
+  };
+}
+
+test("a tool's update that's slow says so, and can be started again on a new connection or cancelled", async () => {
+  const up = stuckUpdater();
+  const t = await start("echo", { toolUpdater: up, minute: 60, connector: { locate: async () => null } });
+  const one = (s, id) => s.toolUpdates.list.find((u) => u.id === id);
+  try {
+    await t.post("/api/tool-updates", { action: "check" });
+    await t.post("/api/tool-updates", { action: "update", ids: ["claude", "codex"] });
+    assert.equal(toolState(await t.state(), "codex"), "waiting");
+    await t.until((s) => one(s, "claude").slow);
+    // (Try again: the same one goes first, not the one behind it)
+    await t.post("/api/tool-updates", { action: "retry", id: "claude" });
+    const s = await t.until(() => up.runs.length === 2);
+    assert.deepEqual(up.runs.map((r) => r.id), ["claude", "claude"]);
+    assert.equal(one(s, "claude").state, "updating");
+    // (Cancel, for one that's waiting and one that's under way: both can be updated later)
+    await t.post("/api/tool-updates", { action: "cancel", id: "codex" });
+    assert.equal(toolState(await t.state(), "codex"), "available");
+    await t.post("/api/tool-updates", { action: "cancel", id: "claude" });
+    await t.until((x) => toolState(x, "claude") === "available");
+    assert.equal(up.runs.length, 2);
+    await t.post("/api/tool-updates", { action: "update", ids: ["claude"] });
+    await t.until(() => up.runs.length === 3);
+    up.runs[2].finish();
+    await t.until((x) => toolState(x, "claude") === "updated");
+    // (nothing under way: nothing happens)
+    assert.equal((await t.post("/api/tool-updates", { action: "retry", id: "nobody" })).status, 200);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("what an AI was asked while its tool updates is answered as soon as that's cancelled", async () => {
+  const up = stuckUpdater();
+  const t = await start("echo", { toolUpdater: up, connector: { locate: async () => null } });
+  try {
+    await t.post("/api/tool-updates", { action: "check" });
+    await t.post("/api/tool-updates", { action: "update", ids: ["claude"] });
+    await t.send("@Claude hello");
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(!(await t.state()).messages.some((m) => m.from === "claude"));
+    await t.post("/api/tool-updates", { action: "cancel", id: "claude" });
+    await t.until((s) => s.messages.some((m) => m.from === "claude"));
+  } finally {
+    await t.stop();
+  }
+});
+
+test("an update the owner cancelled isn't started again by itself", async () => {
+  const up = stuckUpdater({ check: async (a) => (a.id === "claude" ? { current: "1.0.0", newest: "1.1.0" } : null) });
+  const t = await start("echo", { toolUpdater: up, connector: { locate: async () => null } });
+  try {
+    await t.post("/api/settings", { updateTools: true });
+    await t.post("/api/tool-updates", { action: "check" });
+    await t.until((s) => toolState(s, "claude") === "updating");
+    await t.post("/api/tool-updates", { action: "cancel", id: "claude" });
+    await t.until((s) => toolState(s, "claude") === "available");
+    await t.post("/api/tool-updates", { action: "check" });
+    assert.equal(toolState(await t.state(), "claude"), "available");
+    assert.equal(up.runs.length, 1);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a tool that doesn't start after its update was stopped is put back with its own installer", async () => {
+  let works = true;
+  const repaired = [];
+  const up = stuckUpdater({ version: async () => (works ? "1.0.0" : null), repair: async (a) => (repaired.push(a.id), (works = true), "1.1.0") });
+  const t = await start("echo", { toolUpdater: up, connector: { locate: async () => null } });
+  try {
+    await t.post("/api/tool-updates", { action: "check" });
+    await t.post("/api/tool-updates", { action: "update", ids: ["claude"] });
+    works = false;
+    await t.post("/api/tool-updates", { action: "cancel", id: "claude" });
+    const s = await t.until((x) => toolState(x, "claude") === "failed");
+    assert.match(s.toolUpdates.list.find((u) => u.id === "claude").error, /installs it fresh/);
+    await t.post("/api/tool-updates", { action: "update", ids: ["claude"] });
+    await t.until((x) => toolState(x, "claude") === "updated");
+    assert.deepEqual(repaired, ["claude"]);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("stopping a tool's updater really ends it", { timeout: 30_000 }, async () => {
+  let stop;
+  const at = Date.now();
+  const agent = { exe: process.execPath, updateArgs: ["-e", "setInterval(() => {}, 1000)"] };
+  const run = toolUpdater.update(agent, { onStart: (s) => (stop = s) });
+  setTimeout(() => stop(), 300);
+  await assert.rejects(run);
+  assert.ok(Date.now() - at < 15_000);
 });

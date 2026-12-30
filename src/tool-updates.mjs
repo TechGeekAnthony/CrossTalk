@@ -11,6 +11,7 @@
 //   Grok     `grok update --check`
 
 import { lastLines, runTool } from "./agents.mjs";
+import { install, locate } from "./connect.mjs";
 
 const ARCH = process.arch === "arm64" ? "arm64" : "amd64";
 const NEWEST = {
@@ -66,24 +67,34 @@ export async function check(agent) {
   }
 }
 
-// Runs the tool's own updater. Resolves to the version that's there afterwards.
-export async function update(agent) {
-  const { code, out, late } = await runTool(agent.exe, agent.updateArgs, { timeoutMs: 15 * 60_000, stdio: ["ignore", "pipe", "pipe"] });
+// Runs the tool's own updater. Resolves to the version that's there afterwards. (`onStart` gets the way to stop it.)
+export async function update(agent, { onStart } = {}) {
+  const { code, out, late } = await runTool(agent.exe, agent.updateArgs, { timeoutMs: 15 * 60_000, onStart, stdio: ["ignore", "pipe", "pipe"] });
   if (late) throw new Error("it took longer than 15 minutes, so CrossTalk stopped it.");
   if (code !== 0) throw new Error(lastLines(out, 2).slice(0, 300) || `its updater stopped with exit code ${code}`);
   return installedVersion(agent);
 }
 
-export const toolUpdater = { check, update };
+// An updater that was stopped halfway can leave a tool that doesn't start, so it can't update itself either: the company's
+// own installer puts it back.
+export async function repair(agent, { onStart } = {}) {
+  await install(agent, { onStart });
+  agent.exe = (await locate(agent)) ?? agent.exe;
+  return installedVersion(agent);
+}
+
+export const toolUpdater = { check, update, repair, version: installedVersion };
 
 // Which tools have an update, and how far each one is. One is updated at a time, and only while that AI isn't working:
-// `isBusy` says so, and what it's asked meanwhile waits for `held`.
-export function createToolUpdates({ agents, updater = toolUpdater, isBusy, automatic, updated, changed }) {
+// `isBusy` says so, and what it's asked meanwhile waits for `held`. A download can get stuck on a bad connection while the
+// company's server is fine: after `slowAfter` the owner is told, and can cancel it or start it again on a new connection.
+export function createToolUpdates({ agents, updater = toolUpdater, isBusy, automatic, updated, changed, slowAfter = 2 * 60_000 }) {
   const list = new Map(); // AI → { current, newest, state: available | waiting | updating | updated | same | failed, error }
   const nothingNewer = new Map(); // AI → a version its own updater didn't offer (it can be set to wait for tested ones)
+  const cancelled = new Map(); // AI → the version the owner cancelled (not started again by itself)
   const unknown = new Set(); // the AIs whose newest version couldn't be looked up last time
   let looking = null;
-  let running = null; // { id, promise }
+  let running = null; // { id, promise, stop, asked: "cancel" | "retry", slow }
   const underWay = (id) => ["waiting", "updating"].includes(list.get(id)?.state);
 
   function look() {
@@ -101,7 +112,7 @@ export function createToolUpdates({ agents, updater = toolUpdater, isBusy, autom
       }),
     ).finally(() => {
       looking = null;
-      if (automatic()) startAll();
+      if (automatic()) start([...list].filter(([id, u]) => u.state === "available" && cancelled.get(id) !== u.newest).map(([id]) => id));
       changed();
     });
     changed();
@@ -111,41 +122,72 @@ export function createToolUpdates({ agents, updater = toolUpdater, isBusy, autom
   function start(ids) {
     for (const id of ids) {
       const u = list.get(id);
-      if (u?.state === "available" || u?.state === "failed") list.set(id, { ...u, state: "waiting", error: null });
+      if (u?.state !== "available" && u?.state !== "failed") continue;
+      cancelled.delete(id);
+      list.set(id, { ...u, state: "waiting", error: null });
     }
     changed();
     next();
   }
-  function next() {
+  // The owner stops one, or starts the one under way again. (Stopping it takes a moment: `next` does the rest.)
+  function stop(id, asked) {
+    const u = list.get(id);
+    if (running?.id === id) {
+      if (running.asked) return;
+      running.asked = asked;
+      running.stop?.();
+    } else if (asked === "cancel" && u?.state === "waiting") {
+      cancelled.set(id, u.newest);
+      list.set(id, { ...u, state: "available" });
+    }
+    changed();
+  }
+  function next(first = null) {
     if (running) return;
-    const id = [...list].find(([id, u]) => u.state === "waiting" && !isBusy(id))?.[0];
+    const waiting = [...list].filter(([id, u]) => u.state === "waiting" && !isBusy(id)).map(([id]) => id);
+    const id = waiting.includes(first) ? first : waiting[0];
     if (!id) return;
     const agent = agents.find((a) => a.id === id);
     const u = list.get(id);
+    const run = { id, stop: null, asked: null, slow: false };
+    running = run;
     list.set(id, { ...u, state: "updating" });
-    const promise = updater
-      .update(agent)
-      .then((now) => {
-        if (isNewer(now, u.current)) return list.set(id, { ...u, current: now, state: "updated" });
-        nothingNewer.set(id, u.newest);
-        list.set(id, { ...u, state: "same" });
-      })
-      .catch((err) => list.set(id, { ...u, state: "failed", error: err.message }))
-      .then(async () => {
+    const timer = setTimeout(() => ((run.slow = true), changed()), slowAfter);
+    timer.unref?.();
+    const onStart = (stop) => {
+      run.stop = stop;
+      if (run.asked) stop();
+    };
+    run.promise = (u.broken ? updater.repair(agent, { onStart }) : updater.update(agent, { onStart }))
+      .then((now) => ({ now }), async (err) => ({ err, now: updater.version ? await updater.version(agent).catch(() => null) : undefined }))
+      .then(async ({ err, now }) => {
+        clearTimeout(timer);
         running = null;
-        if (list.get(id).state === "updated") await updated(agent);
+        if (isNewer(now, u.current)) {
+          list.set(id, { ...u, current: now, state: "updated", broken: false }); // (also when it was done just before it was stopped)
+          await updated(agent);
+        } else if (now === null) list.set(id, { ...u, state: "failed", broken: true, error: "The update didn't finish, so its tool doesn't start right now. Try again installs it fresh." });
+        else if (run.asked === "retry") list.set(id, { ...u, state: "waiting", broken: false });
+        else if (run.asked === "cancel") {
+          cancelled.set(id, u.newest);
+          list.set(id, { ...u, state: "available", broken: false });
+        } else if (err) list.set(id, { ...u, state: "failed", error: err.message });
+        else {
+          nothingNewer.set(id, u.newest);
+          list.set(id, { ...u, state: "same", broken: false });
+        }
       })
       .catch(() => {})
-      .finally(() => (changed(), next()));
-    running = { id, promise };
+      .finally(() => (changed(), next(run.asked === "retry" ? id : null)));
     changed();
   }
   return {
     look,
     start,
     startAll,
+    stop,
     next,
     held: (id) => (running?.id === id ? running.promise : null),
-    view: () => ({ looking: Boolean(looking), unknown: [...unknown], list: [...list].map(([id, u]) => ({ id, ...u })) }),
+    view: () => ({ looking: Boolean(looking), unknown: [...unknown], list: [...list].map(([id, u]) => ({ id, ...u, ...(running?.id === id ? { slow: running.slow, stopping: Boolean(running.asked) } : {}) })) }),
   };
 }

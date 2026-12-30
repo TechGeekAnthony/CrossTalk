@@ -8,8 +8,8 @@
 
 import { findCommand, isSignedIn, lastLines, runTool } from "./agents.mjs";
 
-// Install the AI's tool with the first installer this PC can use.
-export async function install(agent) {
+// Install the AI's tool with the first installer this PC can use. (`onStart` gets the way to stop it.)
+export async function install(agent, { onStart } = {}) {
   const tried = [];
   for (const step of agent.installers?.() ?? []) {
     const exe = step.exe ?? (await findCommand(step.needs));
@@ -17,7 +17,7 @@ export async function install(agent) {
       tried.push(step.needs);
       continue;
     }
-    const { code, out } = await runTool(exe, step.args, { timeoutMs: 15 * 60_000, stdio: ["ignore", "pipe", "pipe"] });
+    const { code, out } = await runTool(exe, step.args, { timeoutMs: 15 * 60_000, onStart, stdio: ["ignore", "pipe", "pipe"] });
     if (code !== 0) throw new Error(`the installer stopped with an error: ${lastLines(out) || `exit code ${code}`}`);
     return;
   }
