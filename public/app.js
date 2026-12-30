@@ -1474,6 +1474,13 @@ function drawProject() {
   where.append(el("div", "p-hint p-path", info?.repo ? info.root : project.folder));
   box.append(where);
   drawAccess(box);
+  if (info?.problem) {
+    const s = pSection("Changes and branches");
+    s.append(info.noGit
+      ? el("p", "p-hint", "To see changes and branches here, install Git from git-scm.com, then quit CrossTalk (Settings → App) and open it again. Chatting and the choices above work without it.")
+      : el("p", "p-note error", info.problem));
+    return box.append(s);
+  }
   if (!info?.repo) {
     where.append(el("p", "p-hint", "This folder isn't a git repository, so there are no changes or branches to show. (Git keeps track of what changes in a folder: start it there with git init.)"));
     return;

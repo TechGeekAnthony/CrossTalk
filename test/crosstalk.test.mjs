@@ -6281,3 +6281,32 @@ test("the owner's picture for an AI is kept, can be removed, and is only ever a 
     await t.stop().catch(() => {});
   }
 });
+
+test("without Git, Project settings still shows the folder and what the AIs can do there", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-nogit-"));
+  const t = await start("echo", { pickFolder: async () => dir });
+  const was = process.env.PATH;
+  try {
+    const { path: folder } = await (await t.post("/api/pick-folder", {})).json();
+    const { id } = await (await t.post("/api/rooms/create", { name: "No Git", folder, access: "read", team: false })).json();
+    process.env.PATH = "";
+    const got = await t.post("/api/project", { room: id });
+    assert.equal(got.status, 200);
+    const { folders, info } = await got.json();
+    assert.equal(folders.length, 1);
+    assert.equal(info.repo, false);
+    assert.equal(info.noGit, true);
+    assert.match(info.problem, /git-scm\.com, then quit CrossTalk .* open it again/);
+    assert.equal((await t.post("/api/room-access", { room: id, access: "read", accessFor: {} })).status, 200);
+    // (something that does need Git still says what's wrong)
+    const no = await t.post("/api/project/branches", { room: id, folder });
+    assert.equal(no.status, 500);
+    assert.match(await no.text(), /Git isn't installed/);
+    process.env.PATH = was;
+    assert.equal((await (await t.post("/api/project", { room: id })).json()).info.noGit, undefined);
+  } finally {
+    process.env.PATH = was;
+    await t.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

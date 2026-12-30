@@ -1909,7 +1909,9 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     try {
       info = await repoInfo(folder);
     } catch (err) {
-      return reply(res, 500, err.message);
+      if (action !== "") return reply(res, 500, err.message);
+      // (only the git parts of the panel need git: the folder and what the AIs can do there still show)
+      info = { repo: false, noGit: Boolean(err.noGit), problem: err.message };
     }
     const list = folders.map((f) => ({ path: f, name: path.basename(f) || f }));
     // (writing code: only in the room's own project folder)

@@ -16,10 +16,11 @@ const MAX_COUNT = 2 * 1024 * 1024; // new files bigger than this aren't read to 
 // One git command. Its own settings never pop up an editor, a pager or colors, and a read never takes git's locks
 // (so it can't get in the way of the owner's own git, or the editor's). File names are taken as they are, never as
 // patterns.
-const missing = "Git isn't installed on this PC. Get it from git-scm.com, then open this panel again.";
+// (CrossTalk learns where programs are when it starts, and its close button only minimizes it: so quit, then open it)
+const missing = () => Object.assign(new Error("Git isn't installed on this PC. Install it from git-scm.com, then quit CrossTalk (Settings → App) and open it again."), { noGit: true });
 export function git(cwd, args, { timeout = 20_000, ok = [0], input = null, network = false, hooks = true, env = {} } = {}) {
   const exe = onPath([process.platform === "win32" ? "git.exe" : "git"]); // (never one in the project's own folder)
-  if (!exe) return Promise.reject(new Error(missing));
+  if (!exe) return Promise.reject(missing());
   return new Promise((resolve, reject) => {
     const child = execFile(
       exe,
@@ -34,7 +35,7 @@ export function git(cwd, args, { timeout = 20_000, ok = [0], input = null, netwo
         env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_LITERAL_PATHSPECS: "1", GIT_EDITOR: "true", GIT_PAGER: "cat", ...(network ? {} : { GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" }), ...env },
       },
       (err, stdout, stderr) => {
-        if (err?.code === "ENOENT") return reject(new Error(missing));
+        if (err?.code === "ENOENT") return reject(missing());
         if (err?.killed) return reject(new Error(network ? "Git took too long to reach GitHub. Check the internet connection and try again." : "Git took too long to answer."));
         const code = err ? (typeof err.code === "number" ? err.code : -1) : 0;
         if (!ok.includes(code)) return reject(new Error(explain(stderr || err?.message || "")));
