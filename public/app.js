@@ -151,6 +151,17 @@ function withFiles(words, listed = false) {
 function avatar(name, color, status) {
   const a = el("div", "avatar", name[0]);
   a.style.setProperty("--ink", color);
+  // (the picture the owner chose for this AI, instead of its letter)
+  const picture = state?.agents.find((x) => x.name === name)?.picture;
+  if (picture) {
+    const img = el("img");
+    img.src = picture;
+    img.alt = "";
+    img.decoding = "sync"; // (the panel is drawn again often: no blink)
+    img.draggable = false;
+    a.classList.add("has-picture");
+    a.replaceChildren(img);
+  }
   if (status) a.append(el("span", `dot ${status}`));
   return a;
 }
@@ -383,7 +394,7 @@ function drawMessages() {
   }
   // A message is drawn again only when something in it changed, so what's selected in the others stays selected (and a
   // sound playing in one goes on).
-  const around = JSON.stringify([r.id, r.folder, r.shared, r.muted, Boolean(viewers), state.agents.map((a) => [a.id, a.name, a.color, usable(a), a.out])]);
+  const around = JSON.stringify([r.id, r.folder, r.shared, r.muted, Boolean(viewers), state.agents.map((a) => [a.id, a.name, a.color, usable(a), a.out, a.picture])]);
   if (around !== drawn.around) drawn.clear(), (drawn.around = around);
   const rows = messages.map((m) => {
     const review = m.memoryProposal && r.memoryPending?.some((p) => p.id === m.memoryProposal.id);
@@ -603,6 +614,53 @@ function keyboardClick(item) {
     }
   };
 }
+
+// A picture for an AI: the owner clicks its circle and picks one. It becomes a small square here, so what's sent is
+// always a plain little PNG, whatever kind of picture it was.
+const PICTURE_SIDE = 192;
+let pictureFor = null;
+function changePicture(a) {
+  pictureFor = a.id;
+  if (!a.picture) return $("picture-file").click();
+  $("picture-title").textContent = `${a.name}'s picture`;
+  $("picture-now").replaceChildren(avatar(a.name, a.color));
+  $("picture-dialog").showModal();
+}
+async function smallPicture(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const [w, h] = [img.naturalWidth || PICTURE_SIDE, img.naturalHeight || PICTURE_SIDE];
+    const side = Math.min(w, h); // (the middle of it, as a square)
+    const canvas = el("canvas");
+    canvas.width = canvas.height = PICTURE_SIDE;
+    const draw = canvas.getContext("2d");
+    draw.imageSmoothingQuality = "high";
+    draw.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, PICTURE_SIDE, PICTURE_SIDE);
+    return canvas.toDataURL("image/png").split(",")[1];
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+$("picture-file").onchange = async (e) => {
+  const file = e.target.files[0];
+  const id = pictureFor;
+  e.target.value = ""; // (so the same picture can be picked again)
+  if (!file || !id) return;
+  const picture = await smallPicture(file).catch(() => null);
+  if (!picture) return alert(`CrossTalk couldn't open ${file.name} as a picture. Try a PNG or JPG.`);
+  call("/api/agent-picture", { id, picture }).catch((err) => alert(err.message));
+};
+$("picture-choose").onclick = () => {
+  $("picture-dialog").close();
+  $("picture-file").click();
+};
+$("picture-remove").onclick = () => {
+  $("picture-dialog").close();
+  call("/api/agent-picture", { id: pictureFor, picture: null }).catch((err) => alert(err.message));
+};
 
 // Only attachments in the current chat. Older files stay available through All files.
 function drawRecent(r) {
@@ -831,7 +889,17 @@ function drawAgents() {
     // (in a room where writing code is on, what each one can do there)
     const reads = room().coding ? (a.codes ? "Writes code in its own copy of this project" : "Reads and reviews the code (can't write it)") : ACCESS_LINE[room().folder ? accessOf(room(), a.id) : "read"] ?? a.reads;
     if (usable(a) && reads && here !== "out") who.append(el("span", "reads", reads));
-    li.append(avatar(a.name, a.color, BUSY.has(here) || here === "compacting" ? "thinking" : here), who);
+    const face = avatar(a.name, a.color, BUSY.has(here) || here === "compacting" ? "thinking" : here);
+    face.classList.add("face");
+    face.title = a.picture ? `Change ${a.name}'s picture` : `Choose a picture for ${a.name}`;
+    face.setAttribute("role", "button");
+    face.setAttribute("aria-label", face.title);
+    keyboardClick(face);
+    face.onclick = (e) => {
+      e.stopPropagation(); // (the rest of the row opens its model)
+      changePicture(a);
+    };
+    li.append(face, who);
 
     if (a.status === "soon") li.title = `${a.name} can join in a later version of CrossTalk`;
     else if (NEEDS_CONNECT.has(a.status) || a.error) {
@@ -969,6 +1037,7 @@ function draw() {
   drawMessages();
   drawVoice();
   drawUpdates();
+  drawToolUpdates();
   drawRulesButton();
   drawPins();
   if (!$("files-panel").hidden) loadFiles(), loadPages();
@@ -2165,6 +2234,95 @@ window.addEventListener("focus", () => {
 });
 
 // ---------- settings and updates ----------
+
+// New versions of the AIs' own tools: one notice at the top of the AI panel, however many there are.
+const hiddenTools = new Set(); // "claude 2.1.358 available": what the owner closed, until something changes or CrossTalk opens again
+const toolKey = (u) => `${u.id} ${u.newest} ${u.state}`;
+const TOOL_STATE = { waiting: "Waiting", updating: "Updating…", updated: "Updated", same: "No change" };
+const ONE_TOOL = {
+  available: (n) => [`${n} has an update for its models`, "New versions bring its newest models and fixes."],
+  waiting: (n) => [`${n} is about to update`, `It starts when ${n} is done with what it's doing.`],
+  updating: (n) => [`Updating ${n}…`, `You can keep chatting. ${n} answers again right after.`],
+  updated: (n) => [`${n} is updated`, "Its newest models are in its list now: click its name to pick one."],
+  same: (n) => [`${n}'s updater didn't find anything newer yet`, "CrossTalk tells you when there's another version."],
+  failed: (n, u) => [`${n} couldn't update`, u.error],
+};
+const toolName = (id) => agentById(id)?.name ?? id;
+const updateTools = (ids) => call("/api/tool-updates", { action: "update", ids }).catch((err) => alert(err.message));
+function toolButton(label, ids, title) {
+  const b = el("button", "p-small p-primary", label);
+  b.type = "button";
+  b.title = title;
+  b.onclick = () => updateTools(ids);
+  return b;
+}
+let toolsDrawn = "";
+function drawToolUpdates() {
+  const all = state.toolUpdates?.list ?? [];
+  const shown = all.some((u) => !hiddenTools.has(toolKey(u))) ? all : [];
+  const box = $("tool-updates");
+  box.hidden = !shown.length;
+  $("team-toggle").classList.toggle("has-updates", shown.some((u) => u.state === "available"));
+  drawToolsStatus();
+  const as = JSON.stringify([shown, shown.map((u) => toolName(u.id))]);
+  if (as === toolsDrawn) return; // (so a button doesn't change under the mouse)
+  toolsDrawn = as;
+  box.replaceChildren();
+  if (!shown.length) return;
+  const close = el("button", "tool tools-close", "×");
+  close.type = "button";
+  close.title = "Hide this";
+  close.setAttribute("aria-label", "Hide this");
+  close.onclick = () => {
+    for (const u of shown) hiddenTools.add(toolKey(u));
+    drawToolUpdates();
+  };
+  const offer = (u, short) => toolButton(u.state === "failed" ? "Try again" : "Update", [u.id], `Updates ${toolName(u.id)}'s own tool from ${u.current} to ${u.newest}${short ? "" : ". CrossTalk stays open."}`);
+  const canStart = (u) => u.state === "available" || u.state === "failed";
+  if (shown.length === 1) {
+    const [u] = shown;
+    const [title, more] = ONE_TOOL[u.state](toolName(u.id), u);
+    box.append(close, el("strong", null, title), el("p", null, more));
+    if (canStart(u)) box.append(offer(u));
+    return;
+  }
+  const left = shown.filter((u) => !["updated", "same"].includes(u.state));
+  const failed = left.length > 0 && left.every((u) => u.state === "failed");
+  const title = failed ? `${toolNames(left.map((u) => u.id))} couldn't update` : left.length > 1 ? `${left.length} AIs have updates for their models` : left.length ? `${toolName(left[0].id)} has an update for its models` : "Your AIs are up to date";
+  box.append(close, el("strong", null, title), el("p", null, failed ? "The rest are up to date." : left.length ? "New versions bring their newest models and fixes." : "Their newest models are in their lists now: click a name to pick one."));
+  const list = el("ul");
+  for (const u of shown) {
+    const row = el("li");
+    row.append(el("span", null, toolName(u.id)));
+    row.append(canStart(u) ? offer(u, true) : el("span", `tool-state ${u.state}`, TOOL_STATE[u.state]));
+    if (u.state === "failed") row.append(el("p", "bad", `Couldn't update: ${u.error}`));
+    list.append(row);
+  }
+  box.append(list);
+  const ready = shown.filter((u) => u.state === "available").map((u) => u.id);
+  if (ready.length > 1) box.append(toolButton("Update all", ready, "Updates them one after another. CrossTalk stays open."));
+}
+const toolNames = (ids) => ids.map(toolName).join(", ").replace(/, ([^,]+)$/, " and $1");
+let toolsChecked = false; // (the owner clicked Check now: then it also says when there's nothing new)
+function drawToolsStatus() {
+  const t = state.toolUpdates;
+  $("tools-check").disabled = !t || t.looking;
+  $("tools-check").textContent = t?.looking ? "Checking…" : "Check now";
+  const has = (t?.list ?? []).filter((u) => ["available", "failed"].includes(u.state)).map((u) => u.id);
+  const doing = (t?.list ?? []).filter((u) => ["waiting", "updating"].includes(u.state)).map((u) => u.id);
+  $("tools-status").textContent = t?.looking ? "" : [
+    doing.length ? `Updating ${toolNames(doing)}.` : "",
+    has.length ? `${toolNames(has)} ${has.length > 1 ? "have updates" : "has an update"}: see the top of the AI panel.` : "",
+    toolsChecked && t.unknown.length ? `Couldn't check ${toolNames(t.unknown)}.` : "",
+    toolsChecked && !has.length && !doing.length && !t.unknown.length ? "Your AIs have the newest versions." : "",
+  ].filter(Boolean).join(" ");
+}
+$("tools-check").onclick = async () => {
+  toolsChecked = true;
+  hiddenTools.clear();
+  await call("/api/tool-updates", { action: "check" }).catch((err) => alert(err.message));
+};
+$("update-tools").onchange = (e) => call("/api/settings", { updateTools: e.target.checked }).catch((err) => (alert(err.message), drawSettingsLive()));
 
 let laterFor = null; // (the version whose update notice the user hid, until CrossTalk opens again)
 function drawUpdates() {
@@ -3807,6 +3965,7 @@ let speechWas = null;
 function drawSettingsLive() {
   $("memory-mode").value = state.settings.memoryMode === "auto" ? "auto" : "ask";
   $("share-activity").checked = state.settings.shareActivity;
+  $("update-tools").checked = state.settings.updateTools;
   // (the natural voices' download: its progress, and the picker once they're ready)
   if (state.speech?.status !== speechWas) (speechWas = state.speech?.status), drawVoices();
   else drawSpeechStatus();

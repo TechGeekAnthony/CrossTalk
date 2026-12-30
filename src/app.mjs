@@ -37,6 +37,8 @@ import { createPages, isPage, pagesIn, rootFor } from "./pages.mjs";
 import { ACCESS, accessOf, changedSince, changeNote, cleanAccessFor, inside, lookThrough, real, saveInFolder, signature, whyNotWritable } from "./access.mjs";
 import { choiceLabel, goneFrom, listModels, loadChoices, runChoice, saveChoices, tokensText, validChoice } from "./models.mjs";
 import { readLimits } from "./limits.mjs";
+import { createToolUpdates } from "./tool-updates.mjs";
+import { createPictures } from "./pictures.mjs";
 import { outOfUsage, outText } from "./usage.mjs";
 import { applySettings, loadSettings, saveSettings } from "./settings.mjs";
 import { createHash } from "node:crypto";
@@ -185,7 +187,7 @@ const PAGE_IN_FRAME = "sandbox allow-scripts; default-src 'none'; script-src 'un
 const VERSION = JSON.parse(fs.readFileSync(path.join(PUBLIC, "..", "package.json"), "utf8")).version;
 const sizeText = (n) => (n < 1024 ? `${n} bytes` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
-export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextSize = 30, lookDelay = 3000, connector = realConnector, pickFolder = realPickFolder, showInFolder = realShowInFolder, voice: givenVoice, speech: givenSpeech, updates = null, desktop = null, windowKey = null, version = VERSION, limitsReader = readLimits }) {
+export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextSize = 30, lookDelay = 3000, connector = realConnector, pickFolder = realPickFolder, showInFolder = realShowInFolder, voice: givenVoice, speech: givenSpeech, updates = null, desktop = null, windowKey = null, version = VERSION, limitsReader = readLimits, toolUpdater }) {
   const damaged = []; // (files of CrossTalk's own that couldn't be read when it started: see store.mjs)
   const rooms = loadRooms(home, damaged);
   const roomById = (id) => rooms.find((r) => r.id === id);
@@ -297,6 +299,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     github: GITHUB_REPO,
     settings,
     limits,
+    toolUpdates: toolUpdates.view(),
     // (the desktop app's start-up settings; null when CrossTalk runs with `npm start`)
     desktop: desktop?.state() ?? null,
     // (updates come with the installed app; when CrossTalk runs with `npm start`, this is null)
@@ -349,6 +352,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       status: !a.adapter ? "soon" : setup[a.id]?.step ? setup[a.id].step : !a.exe ? "missing" : a.signedIn === false ? "signin" : "ready",
       error: setup[a.id]?.error ?? null,
       out: spent.get(a.id) ?? null,
+      picture: pictures.url(a.id),
       reads: a.reads ?? null,
       codes: Boolean(a.codes),
       defaultChoice: choiceLabel(a.id, defaults[a.id]),
@@ -746,6 +750,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     busy.set(k, (busy.get(k) ?? 0) + 1);
     jobs.set(k, [...(jobs.get(k) ?? []), job]);
     const next = (queues.get(k) ?? Promise.resolve())
+      .then(() => toolUpdates.held(k.slice(k.lastIndexOf("|") + 1))) // (its tool is being updated: it answers right after)
       .then(() => job.off ? undefined : track(room, run()))
       .catch(() => {})
       .finally(() => {
@@ -755,6 +760,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         if (looking.get(k) === job) looking.delete(k);
         jobs.set(k, (jobs.get(k) ?? []).filter((j) => j !== job));
         lookSoon(room);
+        toolUpdates.next(); // (one may have been waiting for this answer)
       });
     queues.set(k, next);
     return next;
@@ -1528,7 +1534,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
   const checking = new Set();
   async function checkLimits(id, { force = false, thread = null } = {}) {
     const agent = byId(id);
-    if (!agent || !ready(agent) || checking.has(id)) return;
+    if (!agent || !ready(agent) || checking.has(id) || toolUpdates.held(id)) return;
     const last = limits[id]?.at ?? 0;
     if (Date.now() - last < (force ? 20_000 : 3 * 60_000)) return;
     checking.add(id);
@@ -1537,6 +1543,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     } finally {
       checking.delete(id);
       broadcast();
+      toolUpdates.next();
     }
   }
   // Claude's models show the version they are today ("Opus 5.6"). That changes when Claude Code updates itself, so it's
@@ -1557,6 +1564,25 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
     checkVersions();
   }, 5000);
   startupCheck.unref?.();
+
+  // ---------- updates for the AIs' own tools (see tool-updates.mjs), and the pictures the owner chose for the AIs ----------
+  const toolUpdates = createToolUpdates({
+    agents,
+    updater: toolUpdater,
+    isBusy: (id) => checking.has(id) || Boolean(setup[id]?.step) || [...jobs].some(([k, list]) => k.endsWith(`|${id}`) && list.length > 0),
+    automatic: () => settings.updateTools,
+    changed: () => broadcast(),
+    // (it can have moved, and its new models can be picked right away)
+    updated: async (agent) => {
+      agent.exe = (await connector.locate(agent)) ?? agent.exe;
+      if (ready(agent)) await modelsOf(agent, 0);
+    },
+  });
+  const firstLook = setTimeout(() => toolUpdates.look(), 12_000);
+  const dailyLook = setInterval(() => toolUpdates.look(), 24 * 60 * 60_000);
+  firstLook.unref?.();
+  dailyLook.unref?.();
+  const pictures = createPictures(home, agents.map((a) => a.id));
 
   // ---------- search ----------
   function search(q) {
@@ -1646,7 +1672,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
 
   // What a backup holds: the chats, the files in them, and CrossTalk's settings. Never the Whisper model (it
   // downloads again) or the AIs' own working folders; and CrossTalk keeps no sign-ins, so there are none in it.
-  const BACKUP = ["rooms.json", "rooms", "files", "agents.json", "settings.json", "memory.json"];
+  const BACKUP = ["rooms.json", "rooms", "files", "agents.json", "settings.json", "memory.json", "pictures"];
   const keep = (src) => !/[\\/]rooms[\\/][^\\/]+[\\/](work|code)([\\/]|$)/.test(src);
   function backup(into) {
     const stamp = new Date().toISOString().slice(0, 16).replace("T", " ").replace(":", "-");
@@ -1706,7 +1732,9 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
       rooms.splice(0, rooms.length, ...loadRooms(home, damaged));
       for (const k of Object.keys(defaults)) delete defaults[k];
       Object.assign(defaults, loadChoices(home, damaged));
-      settings = loadSettings(home, damaged);
+      // (whether to update the tools on this PC is this PC's own choice)
+      saveSettings(home, (settings = { ...loadSettings(home, damaged), updateTools: settings.updateTools }));
+      pictures.load();
       // (or an older backup's messages would be deleted again right away)
       if (settings.keepDays) saveSettings(home, (settings = { ...settings, keepDays: 0 }));
       memory = loadMemory(home, damaged);
@@ -2150,6 +2178,12 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         return reply(res, 200, { files }, "application/json; charset=utf-8");
       }
       if (req.method === "GET" && url.pathname === "/api/state") return reply(res, 200, view(), "application/json; charset=utf-8");
+      if (req.method === "GET" && url.pathname.startsWith("/api/agent-picture/")) {
+        const bytes = pictures.read(url.pathname.slice("/api/agent-picture/".length));
+        if (!bytes) return reply(res, 404, "Not found.");
+        res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "private, max-age=3600", "Content-Security-Policy": "default-src 'none'; sandbox", "X-Content-Type-Options": "nosniff" });
+        return res.end(bytes);
+      }
       if (req.method === "GET" && url.pathname.startsWith("/page/")) {
         // A web page in a room's folder that the owner opened, or a file it uses (see pages.mjs).
         const at = pages.find(url.pathname, req.headers.host);
@@ -2234,7 +2268,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         uploads.set(fid, meta);
         return reply(res, 200, meta, "application/json");
       }
-      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/speech-setup", "/api/speak", "/api/rooms/create", "/api/rooms/delete", "/api/room-access", "/api/room-team", "/api/room-privacy", "/api/agent-stop", "/api/find-files", "/api/show-file", "/api/open-page", "/api/pages", "/api/claude-history", "/api/updates", "/api/export", "/api/models", "/api/agent-choice", "/api/compact", "/api/room-agent", "/api/agent-retry", "/api/pin", "/api/answer", "/api/show-window", "/api/room-instructions", "/api/settings", "/api/limits", "/api/search", "/api/history", "/api/backup", "/api/restore", "/api/delete-old", "/api/desktop", "/api/quit", "/api/memory", "/api/memory/decide", "/api/memory/undo", "/api/memory/import", "/api/memory/export", "/api/project", "/api/project/diff", "/api/project/branches", "/api/project/switch", "/api/project/commit", "/api/project/link", "/api/project/push", "/api/project/pull", "/api/project/coding", "/api/project/ai-diff", "/api/project/merge", "/api/project/update", "/api/project/remove-copy"].includes(url.pathname)) {
+      if (req.method === "POST" && ["/api/send", "/api/pause", "/api/connect", "/api/pick-folder", "/api/unshare", "/api/voice-setup", "/api/speech-setup", "/api/speak", "/api/rooms/create", "/api/rooms/delete", "/api/room-access", "/api/room-team", "/api/room-privacy", "/api/agent-stop", "/api/find-files", "/api/show-file", "/api/open-page", "/api/pages", "/api/claude-history", "/api/updates", "/api/export", "/api/models", "/api/agent-choice", "/api/compact", "/api/room-agent", "/api/agent-retry", "/api/pin", "/api/answer", "/api/show-window", "/api/room-instructions", "/api/settings", "/api/limits", "/api/tool-updates", "/api/agent-picture", "/api/search", "/api/history", "/api/backup", "/api/restore", "/api/delete-old", "/api/desktop", "/api/quit", "/api/memory", "/api/memory/decide", "/api/memory/undo", "/api/memory/import", "/api/memory/export", "/api/project", "/api/project/diff", "/api/project/branches", "/api/project/switch", "/api/project/commit", "/api/project/link", "/api/project/push", "/api/project/pull", "/api/project/coding", "/api/project/ai-diff", "/api/project/merge", "/api/project/update", "/api/project/remove-copy"].includes(url.pathname)) {
         if (!okPage(req)) return reply(res, 403, "Only the CrossTalk window on this PC can do that. Reload it and try again.");
         let body;
         try {
@@ -2257,6 +2291,7 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
           // (AIs already at work get the new limit too, unless they'd be stopped on the spot)
           for (const w of working.values()) if (body.timeLimit !== undefined && !w.look && (!limitNow() || w.since + limitNow() > Date.now())) w.limit = limitNow();
           if (body.keepDays !== undefined) tidy();
+          if (body.updateTools === true) toolUpdates.startAll();
           broadcast();
           return reply(res, 200, { ok: true }, "application/json");
         }
@@ -2277,6 +2312,21 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         }
         if (url.pathname === "/api/limits") {
           await Promise.all(agents.filter(ready).map((a) => checkLimits(a.id, { force: body.quiet !== true })));
+          return reply(res, 200, { ok: true }, "application/json");
+        }
+        if (url.pathname === "/api/tool-updates") {
+          if (body.action === "check") await toolUpdates.look();
+          else if (body.action === "update" && Array.isArray(body.ids)) toolUpdates.start(body.ids.map(String));
+          else return reply(res, 400, "Pick what to update.");
+          return reply(res, 200, { ok: true }, "application/json");
+        }
+        if (url.pathname === "/api/agent-picture") {
+          try {
+            pictures.set(String(body.id ?? ""), body.picture ?? null);
+          } catch (err) {
+            return reply(res, 400, err.message);
+          }
+          broadcast();
           return reply(res, 200, { ok: true }, "application/json");
         }
         if (url.pathname === "/api/search") {
@@ -2831,6 +2881,8 @@ export function createApp({ home, agents, maxHops = 3, minute = 60_000, contextS
         setPaused(true, { cancel: false });
         for (const s of Object.values(setup)) s.stop?.();
         clearTimeout(startupCheck);
+        clearTimeout(firstLook);
+        clearInterval(dailyLook);
         clearInterval(tidyTimer);
         saveAgain(); // (the last try for anything another program was holding up)
         clearTimeout(saveTimer);

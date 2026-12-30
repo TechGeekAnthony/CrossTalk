@@ -58,6 +58,14 @@ the chat. **Ctrl+K** opens search from anywhere in the chat.
   Code's `/usage`, Codex's `app-server`, Antigravity's `agy usage`). Reading
   them uses none of your plan. Grok's tool can't report it to other apps yet (type `/usage` in Grok to see it). Past
   the level you pick (80% to start), CrossTalk says so in the window and with a Windows notification, once per limit.
+- **Updates for the AIs' models:** an AI's newest models come with new versions of its own tool (Claude Code, Codex,
+  Antigravity, Grok). CrossTalk looks for one when it opens and once a day, and says so at the top of the AI panel, with
+  an **Update** button for each AI and **Update all** for several. It runs the tool's own updater while that AI isn't
+  answering; CrossTalk stays open and none of your plans are used. **Keep my AIs' tools up to date** in Settings → App
+  does it without asking (it's off at first). Looking for a new version asks each company only for its newest version
+  number.
+- **Pictures for the AIs:** click an AI's circle in the AI panel to give it a picture instead of its letter. It's kept
+  on this PC, and in your backups.
 - **Out of usage:** when an AI's plan or balance runs out, CrossTalk says so once, in plain words, and leaves that AI
   alone in every room until you click **Try again** next to it. Then it answers what it missed in the room you're in.
   If it stopped partway, one other AI in the room (the one with the most usage left) says what's left and asks you who

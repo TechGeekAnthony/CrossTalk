@@ -14,6 +14,7 @@ import { findMentions } from "../src/mentions.mjs";
 import { cleanUp } from "../src/voice.mjs";
 import { choiceLabel, forgetModels, listModels, parseAgyModels, parseClaudeModels, parseGrokModels, runChoice, validChoice } from "../src/models.mjs";
 import { askCodexLimits, parseAgyUsage, parseClaudeUsage, parseCodexLimits } from "../src/limits.mjs";
+import { isNewer, newestIn, versionIn } from "../src/tool-updates.mjs";
 import { createApp } from "../src/app.mjs";
 import { NATURAL_VOICES, wav } from "../src/speech.mjs";
 import { applyMemoryChanges, exportMemoryMarkdown, extractMemory, extractMemoryChanges, findNote, importMemoryText, memoryText, undoMemoryChange } from "../src/memory.mjs";
@@ -81,7 +82,7 @@ async function start(mode, options = {}) {
   const home = options.home ?? fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
   const agents = options.agents ?? fakeAgents(mode);
   // (plan limits: a stand-in, so the tests never run the real tools)
-  const app = createApp({ home, limitsReader: async () => ({ unavailable: "test", at: Date.now() }), ...options, agents });
+  const app = createApp({ home, limitsReader: async () => ({ unavailable: "test", at: Date.now() }), toolUpdater: { check: async () => null }, ...options, agents });
   const port = await app.listen(0);
   const page = await (await fetch(`http://127.0.0.1:${port}/`)).text();
   const secret = page.match(/name="crosstalk-secret" content="([0-9a-f]+)"/)[1];
@@ -269,7 +270,7 @@ test("the header Teamwork switch only changes the current room and recovers if s
 
 test("closing finishes even while a browser keeps an idle connection open", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-test-"));
-  const app = createApp({ home, agents: fakeAgents("echo"), limitsReader: async () => ({ unavailable: "test", at: Date.now() }) });
+  const app = createApp({ home, agents: fakeAgents("echo"), limitsReader: async () => ({ unavailable: "test", at: Date.now() }), toolUpdater: { check: async () => null } });
   const port = await app.listen(0);
   // (like the desktop app's browser: one request, then the connection is kept open, idle)
   const agent = new http.Agent({ keepAlive: true });
@@ -5377,7 +5378,7 @@ test("the time the PC sleeps doesn't count towards an AI's time limit", async (t
 
 test("only CrossTalk's own window gets the page and the chats, not another program on this PC", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "crosstalk-key-"));
-  const make = (more) => createApp({ home, agents: fakeAgents("echo"), limitsReader: async () => ({ unavailable: "test", at: Date.now() }), windowKey: "k".repeat(48), ...more });
+  const make = (more) => createApp({ home, agents: fakeAgents("echo"), limitsReader: async () => ({ unavailable: "test", at: Date.now() }), toolUpdater: { check: async () => null }, windowKey: "k".repeat(48), ...more });
   const key = "k".repeat(48);
   for (const desktop of [{ state: () => ({}) }, null]) {
     const app = make({ desktop });
@@ -6145,4 +6146,138 @@ test("New Year's decoration appears and disappears at local midnight with the wi
   now = new Date(2027, 0, 6);
   next();
   assert.equal(box.hidden, true);
+});
+
+// ---------- new versions of the AIs' own tools, and the owner's pictures for the AIs ----------
+
+const toolState = (s, id) => s.toolUpdates.list.find((u) => u.id === id)?.state;
+
+test("a tool's version is read from what it and its company say, and compared as numbers", () => {
+  assert.equal(versionIn("2.1.353 (Claude Code)"), "2.1.353");
+  assert.equal(versionIn("codex-cli 0.177.4"), "0.177.4");
+  assert.equal(versionIn("nothing"), null);
+  assert.equal(newestIn("2.1.358\n"), "2.1.358");
+  assert.equal(newestIn('{"version":"1.6.6","url":"https://example.com"}'), "1.6.6");
+  assert.equal(newestIn("<html>Sorry, version 9.9.9 of this page is gone for good</html>"), null);
+  assert.equal(newestIn("{broken"), null);
+  assert.ok(isNewer("2.1.10", "2.1.9"));
+  assert.ok(isNewer("0.180.0", "0.177.4"));
+  assert.ok(!isNewer("1.6.6", "1.6.6"));
+  assert.ok(!isNewer("1.9.9", "2.0.0"));
+  assert.ok(!isNewer(null, "2.0.0"));
+  assert.deepEqual(AGENTS.filter((a) => a.adapter).map((a) => a.updateArgs), [["update"], ["update"], ["update"], ["update"]]);
+});
+
+test("updates for the AIs' tools wait for the owner, go one at a time, and one that fails doesn't stop the others", async () => {
+  const ran = [];
+  let atOnce = 0;
+  const toolUpdater = {
+    check: async (a) => (a.id === "grok" ? { current: "1.0.0", newest: "1.0.0" } : { current: "1.0.0", newest: "1.1.0" }),
+    update: async (a) => {
+      assert.equal(++atOnce, 1);
+      ran.push(a.id);
+      await new Promise((r) => setTimeout(r, 60));
+      atOnce--;
+      if (a.id === "codex") throw new Error("no internet");
+      return a.id === "gemini" ? "1.0.0" : "1.1.0";
+    },
+  };
+  const t = await start({ claude: "echo", codex: "echo", gemini: "echo", grok: "echo" }, { toolUpdater, connector: { locate: async () => process.execPath } });
+  try {
+    assert.equal((await t.post("/api/tool-updates", { action: "check" })).status, 200);
+    let s = await t.state();
+    assert.deepEqual(s.toolUpdates.list.map((u) => [u.id, u.state]).sort(), [["claude", "available"], ["codex", "available"], ["gemini", "available"]]);
+    assert.deepEqual(ran, []); // (off until the owner says so)
+    await t.post("/api/tool-updates", { action: "update", ids: ["claude", "codex", "gemini", "grok", "nobody"] });
+    s = await t.until((x) => toolState(x, "gemini") === "same");
+    assert.deepEqual([...ran].sort(), ["claude", "codex", "gemini"]);
+    assert.equal(toolState(s, "claude"), "updated");
+    assert.equal(toolState(s, "codex"), "failed");
+    assert.equal(s.toolUpdates.list.find((u) => u.id === "codex").error, "no internet");
+    // (a version its updater doesn't give isn't offered over and over)
+    await t.post("/api/tool-updates", { action: "check" });
+    assert.notEqual(toolState(await t.state(), "gemini"), "available");
+    assert.equal((await t.post("/api/tool-updates", { action: "nonsense" })).status, 400);
+    assert.equal((await fetch(`http://127.0.0.1:${t.port}/api/tool-updates`, { method: "POST", body: "{}" })).status, 403);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a tool is updated only once its AI is done, and what the AI is asked meanwhile waits", async () => {
+  let finish;
+  const ran = [];
+  const toolUpdater = {
+    check: async (a) => (a.id === "claude" ? { current: "1.0.0", newest: "1.1.0" } : null),
+    update: async (a) => (ran.push(a.id), await new Promise((r) => (finish = r)), "1.1.0"),
+  };
+  const t = await start({ claude: "slow", codex: "echo" }, { toolUpdater, connector: { locate: async () => null } });
+  try {
+    await t.post("/api/tool-updates", { action: "check" });
+    await t.send("@Claude first");
+    await t.until((s) => s.activity.claude === "thinking");
+    await t.post("/api/tool-updates", { action: "update", ids: ["claude"] });
+    assert.equal(toolState(await t.state(), "claude"), "waiting");
+    assert.deepEqual(ran, []);
+    await t.until((s) => toolState(s, "claude") === "updating", 15_000);
+    const answers = (s) => s.messages.filter((m) => m.from === "claude").length;
+    assert.equal(answers(await t.state()), 1);
+    await t.send("@Claude second");
+    await new Promise((r) => setTimeout(r, 400));
+    assert.notEqual((await t.state()).activity.claude, "thinking");
+    finish();
+    const s = await t.until((s) => answers(s) === 2, 15_000);
+    assert.equal(toolState(s, "claude"), "updated");
+  } finally {
+    finish?.();
+    await t.stop();
+  }
+});
+
+test("keeping the tools up to date by itself is off at first, and starts what's waiting when turned on", async () => {
+  const ran = [];
+  const toolUpdater = { check: async (a) => (a.id === "claude" ? { current: "1.0.0", newest: "1.1.0" } : null), update: async (a) => (ran.push(a.id), "1.1.0") };
+  const t = await start("echo", { toolUpdater, connector: { locate: async () => null } });
+  try {
+    assert.equal((await t.state()).settings.updateTools, false);
+    await t.post("/api/tool-updates", { action: "check" });
+    assert.deepEqual(ran, []);
+    assert.deepEqual((await t.state()).toolUpdates.unknown, ["codex"]);
+    await t.post("/api/settings", { updateTools: true });
+    await t.until((s) => toolState(s, "claude") === "updated");
+    assert.deepEqual(ran, ["claude"]);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("the owner's picture for an AI is kept, can be removed, and is only ever a small PNG", async () => {
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]), Buffer.from("IHDR"), Buffer.from([0, 0, 0, 192, 0, 0, 0, 192, 8, 6, 0, 0, 0]), Buffer.alloc(40)]);
+  const wide = Buffer.from(png);
+  wide.writeUInt32BE(9000, 16);
+  const t = await start("echo", { keepHome: true });
+  const pictureOf = (s) => s.agents.find((a) => a.id === "claude").picture;
+  try {
+    assert.equal(pictureOf(await t.state()), null);
+    for (const [id, bytes] of [["claude", Buffer.from("<svg onload='alert(1)'/>".repeat(5))], ["claude", wide], ["../settings", png], ["nobody", png]])
+      assert.equal((await t.post("/api/agent-picture", { id, picture: bytes.toString("base64") })).status, 400);
+    assert.equal((await t.post("/api/agent-picture", { id: "claude", picture: png.toString("base64") })).status, 200);
+    const url = pictureOf(await t.state());
+    const got = await fetch(`http://127.0.0.1:${t.port}${url}`);
+    assert.equal(got.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await got.arrayBuffer()), png);
+    assert.equal((await fetch(`http://127.0.0.1:${t.port}/api/agent-picture/..%2Fsettings`)).status, 404);
+    await t.stop();
+    const again = await start("echo", { home: t.home });
+    try {
+      assert.ok(pictureOf(await again.state()));
+      await again.post("/api/agent-picture", { id: "claude", picture: null });
+      assert.equal(pictureOf(await again.state()), null);
+      assert.ok(!fs.existsSync(path.join(t.home, "pictures", "claude.png")));
+    } finally {
+      await again.stop();
+    }
+  } finally {
+    await t.stop().catch(() => {});
+  }
 });

@@ -15,6 +15,7 @@ export const DEFAULTS = {
   // how AI memory changes are handled: "unset" (ask on the first one), "ask" (ask every time), "auto" (save with Undo)
   memoryMode: "unset",
   shareActivity: true, // share what AIs are working on across non-private rooms
+  updateTools: false, // update the AIs' own tools by itself (off: the owner clicks Update)
   // quick prompts: type / in the message box to put one in
   prompts: [
     { name: "review", text: "Review this carefully. Say what's right, what's wrong or missing, and what you'd change." },
@@ -45,6 +46,7 @@ export function loadSettings(home, damaged) {
     notify: saved.notify !== false,
     memoryMode: MEMORY_MODES.includes(saved.memoryMode) ? saved.memoryMode : DEFAULTS.memoryMode,
     shareActivity: saved.shareActivity !== false,
+    updateTools: saved.updateTools === true,
     prompts: Array.isArray(saved.prompts) ? cleanPrompts(saved.prompts) : structuredClone(DEFAULTS.prompts),
   };
 }
@@ -74,6 +76,7 @@ export function applySettings(settings, change, agentIds) {
   if (typeof change.notify === "boolean") out.notify = change.notify;
   if (MEMORY_MODES.includes(change.memoryMode)) out.memoryMode = change.memoryMode;
   if (typeof change.shareActivity === "boolean") out.shareActivity = change.shareActivity;
+  if (typeof change.updateTools === "boolean") out.updateTools = change.updateTools;
   if (Array.isArray(change.prompts)) out.prompts = cleanPrompts(change.prompts);
   if (change.keepDays !== undefined) {
     const d = Number(change.keepDays);

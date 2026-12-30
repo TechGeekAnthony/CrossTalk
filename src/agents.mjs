@@ -405,6 +405,7 @@ export const AGENTS = [
     // (asks how it's set up, to know which version "opus" is today: see models.mjs)
     modelArgs: ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--restricted", "--strict-mcp-config", "--no-session-persistence"],
     signInArgs: ["auth", "login"],
+    updateArgs: ["update"], // (its own updater: see tool-updates.mjs)
     installers: () =>
       isWindows
         ? [{ exe: inWindows("powershell.exe"), args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex"] }]
@@ -428,6 +429,7 @@ export const AGENTS = [
         : ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"],
     statusArgs: ["login", "status"],
     signInArgs: ["login"],
+    updateArgs: ["update"],
     // npm if Node.js is installed (the newest version), otherwise Windows' own installer (winget) or Homebrew
     installers: () => [
       { needs: "npm", args: ["install", "-g", "@openai/codex"] },
@@ -454,6 +456,7 @@ export const AGENTS = [
     statusArgs: ["login", "--status"],
     modelArgs: ["models"],
     signInArgs: ["login"],
+    updateArgs: ["update"],
     installers: () =>
       isWindows
         ? [{ exe: inWindows("powershell.exe"), args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "$f = Join-Path $env:TEMP 'agy-install.ps1'; irm https://antigravity.google/cli/install.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f; Remove-Item $f"] }]
@@ -475,6 +478,7 @@ export const AGENTS = [
     modelArgs: ["models"],
     signedInCheck: () => fs.existsSync(path.join(process.env.GROK_HOME || path.join(os.homedir(), ".grok"), "auth.json")),
     signInArgs: ["login"],
+    updateArgs: ["update"],
     installers: () =>
       isWindows
         ? [
