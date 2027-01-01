@@ -119,8 +119,8 @@ the chat. **Ctrl+K** opens search from anywhere in the chat.
 - **Closing:** the close button minimizes CrossTalk to the taskbar, so AIs that are answering carry on. Turn that off
   in Settings → App to have it quit instead; Quit CrossTalk there always closes it completely.
 - **Updates:** the installed app checks CrossTalk's GitHub releases for new versions: shortly after it starts and
-  every 4 hours while it runs, or when you click Check for updates in Settings → App (turn the automatic checks off
-  there). A new version downloads in the background, then a small notice next to Feedback offers **Update now**
+  every 30 minutes while it runs (less often while checks fail), or when you click Check for updates in Settings → App
+  (turn the automatic checks off there). A new version downloads in the background, then a small notice next to Feedback offers **Update now**
   (CrossTalk closes, installs it and opens again, so an AI that's answering stops). CrossTalk never restarts by
   itself: if you leave the notice, the update goes in quietly the next time you quit CrossTalk or Windows restarts.
 - When an AI answers, CrossTalk starts that AI's own command-line tool in the background, signed in with your own

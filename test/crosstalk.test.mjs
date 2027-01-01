@@ -15,6 +15,7 @@ import { cleanUp } from "../src/voice.mjs";
 import { choiceLabel, forgetModels, listModels, parseAgyModels, parseClaudeModels, parseGrokModels, runChoice, validChoice } from "../src/models.mjs";
 import { askCodexLimits, parseAgyUsage, parseClaudeUsage, parseCodexLimits } from "../src/limits.mjs";
 import { isNewer, newestIn, toolUpdater, versionIn } from "../src/tool-updates.mjs";
+import { nextCheck } from "../electron/update-times.mjs";
 import { createApp } from "../src/app.mjs";
 import { NATURAL_VOICES, wav } from "../src/speech.mjs";
 import { applyMemoryChanges, exportMemoryMarkdown, extractMemory, extractMemoryChanges, findNote, importMemoryText, memoryText, undoMemoryChange } from "../src/memory.mjs";
@@ -5224,6 +5225,10 @@ test("a small file that unpacks to something enormous, and very long tables, don
     assert.ok(performance.now() - start < 300, line.slice(0, 5));
   }
   assert.deepEqual(["# One ##", "# C#", "# Two  ", "## ##"].map((l) => plainText(parseMarkdown(l)[0].runs)), ["One", "C#", "Two", ""]);
+});
+
+test("the app looks for a new version every 30 minutes, and less often while that fails", () => {
+  assert.deepEqual([0, 1, 2, 3, 4, 50].map((n) => nextCheck(n) / 60_000), [30, 60, 120, 240, 240, 240]);
 });
 
 // ---------- a new user's first hour ----------
