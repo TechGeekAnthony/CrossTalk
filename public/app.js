@@ -253,10 +253,77 @@ function fileCard(a, how) {
   cards.set(a.id, card);
   return card;
 }
+// ---------- videos the AIs write ----------
+
+// An AI writes a video as a drawing in code, and this window makes the .mp4 (film.js), one at a time.
+const FILMER = crypto.randomUUID();
+let filming = null; // { id, done: 0…1 }
+const filmNow = (id) => (filming?.id === id ? `Making the video… ${Math.round(filming.done * 100)}%` : "Waiting to be made");
+function filmCard(a) {
+  const card = el("div", "file-card as-film");
+  const look = el("div", "file-look");
+  const foot = el("div", "file-foot");
+  foot.append(el("span", "file-card-name", `🎬 ${a.name}`));
+  if (a.film === "failed") {
+    look.append(el("span", "file-none", `Couldn't be made: ${a.why}`));
+    const again = el("button", "view3d", "Try again");
+    again.type = "button";
+    again.onclick = () => call("/api/film", { id: a.id, action: "retry" }).catch((err) => showError(err.message));
+    foot.append(again);
+  } else {
+    const now = el("span", "file-none", filmNow(a.id));
+    now.dataset.film = a.id;
+    look.append(now);
+  }
+  const code = el("a", "size", "Code");
+  code.href = fileUrl({ id: a.id, name: a.source });
+  code.download = a.source;
+  code.title = "Download the drawing as the AI wrote it";
+  foot.append(code);
+  card.append(look, foot);
+  return card;
+}
+let filmLater = 0;
+async function makeFilms() {
+  if (filming) return;
+  const a = state.rooms.flatMap((r) => r.messages).flatMap((m) => m.attachments ?? []).find((x) => x.film === "waiting");
+  if (!a) return;
+  clearTimeout(filmLater);
+  const say = (action, more) => call("/api/film", { id: a.id, by: FILMER, action, ...more });
+  const mine = (filming = { id: a.id, done: 0 });
+  const show = () => {
+    for (const e of document.querySelectorAll(`[data-film="${CSS.escape(a.id)}"]`)) e.textContent = filmNow(a.id);
+  };
+  let alive = 0;
+  let wait = 0;
+  try {
+    if (!(await say("start")).ok) return;
+    alive = setInterval(() => say("going").catch(() => {}), 5000);
+    show();
+    const { makeFilm } = await import("/film.js");
+    const code = await fetch(fileUrl({ id: a.id, name: a.source }));
+    if (!code.ok) throw new Error("its code isn't there anymore");
+    const { data, silent } = await makeFilm(await code.text(), (done) => {
+      mine.done = done;
+      show();
+    });
+    const res = await fetch(`/api/film-made?${new URLSearchParams({ id: a.id, by: FILMER, silent })}`, { method: "POST", headers: { "X-Crosstalk-Secret": secret }, body: data });
+    if (!res.ok) throw new Error(await res.text());
+  } catch (err) {
+    // (another window is making it, or CrossTalk can't be reached: looked at again later)
+    if (!alive || !(await say("failed", { why: err.message }).catch(() => null))) wait = 15_000;
+  } finally {
+    clearInterval(alive);
+    filming = null;
+    show();
+    filmLater = setTimeout(makeFilms, wait || 200);
+  }
+}
 function attachmentsView(list) {
   const box = el("div", "attachments");
   for (const a of list) {
-    if (a.kind === "picture") {
+    if (a.film) box.append(filmCard(a));
+    else if (a.kind === "picture") {
       const link = el("a", "thumb");
       link.href = fileUrl(a);
       link.target = "_blank";
@@ -1052,6 +1119,7 @@ function draw() {
   drawAgents();
   drawTeamHub();
   drawMessages();
+  makeFilms();
   drawVoice();
   drawUpdates();
   drawToolUpdates();

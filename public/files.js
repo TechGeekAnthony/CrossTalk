@@ -17,7 +17,7 @@ const url = (a, name = a.name) => `/files/${a.id}/${encodeURIComponent(name)}`;
 
 // How a file is shown: its way of showing, and the file that's read for it (a Word file is shown from its words).
 export function showing(a) {
-  if (!a?.id) return null;
+  if (!a?.id || a.film) return null; // (film: a video that isn't made yet)
   const end = ending(a.name);
   if (end === "pdf") return { as: "pdf", name: a.name, icon: "📕" };
   if (/^(docx?|docm)$/.test(end)) return a.source ? { as: "words", name: a.source, icon: "📘" } : null;

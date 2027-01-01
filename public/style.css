@@ -1217,6 +1217,8 @@ button.file-look:focus-visible { outline: 2px solid var(--accent); outline-offse
 }
 .as-audio .file-look { height: 64px; display: grid; align-items: center; padding: 0 8px; }
 .as-audio audio, .as-video video { display: block; width: 100%; }
+.as-film .file-look { height: 120px; }
+.as-film .file-none { padding: 0 14px; text-align: center; overflow-wrap: anywhere; }
 .as-video .file-look { height: auto; min-height: 80px; background: #000; }
 .as-video video { max-height: 240px; }
 .file-foot { display: flex; align-items: center; gap: 8px; padding: 7px 10px; font-size: 13px; }

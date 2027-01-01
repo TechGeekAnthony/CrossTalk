@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CrossTalk video</title>
+<script>
+// Where a video an AI wrote is drawn: a closed frame with no internet, no files and no CrossTalk (its rules are FILM_FRAME
+// in src/app.mjs). The drawing runs in a worker, so one that never ends can't hold up the window.
+const DRAW = `
+;(() => {
+  let port, ctx, about;
+  const wrong = (err) => port.postMessage({ wrong: String((err && err.message) || err).slice(0, 300) });
+  const draws = async (n) => {
+    ctx.save();
+    draw(ctx, n / about.fps, about);
+    ctx.restore();
+    const picture = await createImageBitmap(ctx.canvas);
+    port.postMessage({ n, picture }, [picture]);
+  };
+  self.addEventListener("message", (e) => {
+    if (port || !e.ports[0]) return;
+    port = e.ports[0];
+    port.onmessage = ({ data }) => {
+      try {
+        if (data.size) {
+          about = { ...video, ...data.size };
+          ctx = new OffscreenCanvas(about.width, about.height).getContext("2d", { alpha: false });
+        } else draws(data.n).catch(wrong);
+      } catch (err) { wrong(err); }
+    };
+    try {
+      if (typeof video !== "object" || typeof draw !== "function") throw new Error("it needs a video and a draw(ctx, t)");
+      port.postMessage({ video: { width: Number(video.width), height: Number(video.height), fps: Number(video.fps), seconds: Number(video.seconds), sound: video.sound ? String(video.sound) : "" } });
+    } catch (err) { wrong(err); }
+  });
+})();`;
+addEventListener("message", (e) => {
+  if (e.source !== parent || !e.ports[0]) return;
+  const worker = new Worker(URL.createObjectURL(new Blob([e.data.code, "\n", DRAW], { type: "text/javascript" })));
+  worker.onerror = (err) => parent.postMessage({ wrong: String(err.message || "its code couldn't be read").slice(0, 300) }, "*");
+  worker.postMessage(0, [e.ports[0]]);
+}, { once: true });
+</script>

@@ -190,6 +190,11 @@ the chat. **Ctrl+K** opens search from anywhere in the chat.
   web pages that run closed off from your files (and, in the desktop app, from the internet), tables, Markdown, code and text. Each shows a small
   preview: click it to open the whole file, or download it. Up to 2 MB each from an AI. The same goes for what you
   attach, plus sound and video; the words in your Word, Excel and PowerPoint files are passed on so every AI can read them.
+- **Videos and sounds from the AIs:** ask for a video, a tune or a sound effect, and it plays right in the chat. The AI
+  writes the drawing and the notes, and CrossTalk turns them into a real `.mp4` (up to 60 seconds, 1920×1080, with sound) or
+  `.wav` (up to 3 minutes) on your PC: nothing is uploaded, and no other service is used. These are animations and
+  played notes, not filmed scenes or voices. A video's drawing runs closed off from your files, your chats and the internet.
+  If one can't be made, the chat says why, with a **Try again** button. Videos are made while the CrossTalk window is open.
 - **Web pages in a project:** when the AIs build a web page, a game or a 3D scene in a room's folder, click its name in the
   chat (or **Open** next to it) and it opens inside CrossTalk, with the scripts, pictures and models it uses from that
   folder. **Reload** shows the newest changes, and **All files** lists the pages in the folder. A page runs closed off: it can't

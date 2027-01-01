@@ -29,6 +29,9 @@ import { choicesText, extractAsk } from "../src/ask.mjs";
 import { followSteps } from "../src/steps.mjs";
 import { extractFiles, makeFile } from "../src/outputs.mjs";
 import { officeText } from "../src/office.mjs";
+import { makeWav, parseSound, renderSound } from "../public/sound.js";
+import { toMp4 } from "../public/mp4.js";
+import { shapeOf } from "../public/film.js";
 import { parseMarkdown, parseSheets, pieces, plainText, sayable } from "../public/markdown.js";
 import { zip } from "../src/zip.mjs";
 import { AGENTS, claudeAdapter, cleanEnv, codexAdapter, findCommand, isSignedIn, grokAdapter, agyAdapter, runAgent, runTool, signInEnded } from "../src/agents.mjs";
@@ -981,6 +984,107 @@ test("a room exports as a transcript for another AI, a web page, or a JSON backu
   }
 });
 
+// ---------- sounds and videos the AIs make ----------
+
+test("notes an AI writes become a real .wav, and a mistake in them says where", async () => {
+  const song = parseSound("tempo 60\npiano vol 50: C4:1 -:1 [E4 G4]:1/2\n---\nsine x2: 300>900:.5");
+  assert.equal(song.seconds, 3.5);
+  assert.deepEqual(song.notes.map((n) => [n.at, n.long, Math.round(n.from), Math.round(n.to)]), [[0, 1, 262, 262], [2, 0.5, 330, 330], [2, 0.5, 392, 392], [2.5, 0.5, 300, 900], [3, 0.5, 300, 900]]);
+  const { left, right } = await renderSound(song, { rate: 8000, long: 2 });
+  assert.equal(left.length, 16_000);
+  const peak = Math.max(...left.map(Math.abs), ...right.map(Math.abs));
+  assert.ok(peak > 0.5 && peak <= 0.9, String(peak));
+  const wav = Buffer.from(await makeWav("drums: kick:1 snare:1"));
+  assert.equal(wav.toString("latin1", 0, 4) + wav.toString("latin1", 8, 12), "RIFFWAVE");
+  assert.equal(wav.readUInt32LE(40), wav.length - 44);
+  for (const [notes, said] of [["", /no notes/], ["tempo 90\nkazoo: C4:1", /line 2 .*kazoo/], ["piano: H4:1", /line 1 .*H4/], ["piano x200: C4:400", /longer than 3 minutes/], ["piano x200: " + "C4:.01 ".repeat(200), /too many notes/]]) assert.throws(() => parseSound(notes), said);
+});
+
+test("a video's size and length stay within what CrossTalk makes, and its .mp4 says where every picture is", () => {
+  assert.deepEqual(shapeOf({}), { width: 1280, height: 720, fps: 30, seconds: 8 });
+  assert.deepEqual(shapeOf({ width: 99999, height: 99999, fps: 1000, seconds: 9999 }), { width: 1440, height: 1440, fps: 60, seconds: 60 });
+  assert.deepEqual(shapeOf({ width: 721, height: NaN, fps: 24, seconds: -1 }), { width: 722, height: 720, fps: 24, seconds: 0.5 });
+  const pictures = ["first", "second!", "3rd"].map((s, i) => ({ data: new TextEncoder().encode(s), long: 1000, key: !i }));
+  const mp4 = Buffer.from(toMp4([{ video: { width: 64, height: 64, about: Uint8Array.of(1, 2, 3) }, clock: 30_000, samples: pictures }, { sound: { rate: 48_000, bitrate: 1, about: Uint8Array.of(17, 144) }, clock: 48_000, samples: [{ data: new TextEncoder().encode("snd"), long: 1024 }] }]));
+  // (every box ends where the next one starts, to the end of the file)
+  const names = [];
+  for (let at = 0; at < mp4.length; at += mp4.readUInt32BE(at)) names.push(mp4.toString("latin1", at + 4, at + 8));
+  assert.deepEqual(names, ["ftyp", "moov", "mdat"]);
+  const stco = mp4.indexOf("stco");
+  assert.deepEqual(pictures.map((p, i) => mp4.toString("latin1", mp4.readUInt32BE(stco + 12 + i * 4), mp4.readUInt32BE(stco + 12 + i * 4) + p.data.length)), ["first", "second!", "3rd"]);
+});
+
+test("an AI's video waits for the window to make it; a window can't put anything else in its place", async () => {
+  const t = await start("film");
+  try {
+    await t.send("@Claude make a film");
+    const s = await t.until((s) => s.messages.some((m) => m.from === "system" && /bad\.wav couldn't be made: line 1/.test(m.text)));
+    const [film, tune] = s.messages.find((m) => m.from === "claude").attachments;
+    assert.deepEqual([film.name, film.source, film.film, film.size], ["party.mp4", "party.js", "waiting", 0]);
+    assert.deepEqual([tune.kind, tune.name, tune.source], ["file", "tune.wav", "tune.txt"]);
+    const files = async () => (await (await fetch(`http://127.0.0.1:${t.port}/api/files`)).json()).files.map((f) => f.name);
+    assert.deepEqual(await files(), ["tune.wav"]);
+    // (the frame it's drawn in is closed off from CrossTalk and the internet)
+    const frame = await fetch(`http://127.0.0.1:${t.port}/film.html`);
+    const rules = frame.headers.get("content-security-policy");
+    assert.match(rules, /^sandbox allow-scripts; default-src 'none'/);
+    assert.doesNotMatch(rules, /connect-src|allow-same-origin|http/);
+
+    const say = (action, by, more) => t.post("/api/film", { id: film.id, action, by, ...more });
+    const made = (by, data, key = t.secret) => fetch(`http://127.0.0.1:${t.port}/api/film-made?${new URLSearchParams({ id: film.id, by, silent: "" })}`, { method: "POST", headers: { "X-Crosstalk-Secret": key }, body: data });
+    const mp4 = Buffer.from("\0\0\0\x18ftypisom and the rest", "latin1");
+    assert.equal((await made("one", mp4)).status, 409); // (it never said it was making it)
+    assert.equal((await say("start", "one")).status, 200);
+    assert.equal((await say("start", "two")).status, 409);
+    assert.equal((await say("failed", "two", { why: "no" })).status, 409);
+    assert.equal((await made("one", mp4, "wrong")).status, 403);
+    assert.equal((await made("one", "<h1>not a video</h1>")).status, 400);
+    await say("failed", "one", { why: "its code has\na mistake" });
+    let a = (await t.state()).messages.find((m) => m.from === "claude").attachments[0];
+    assert.deepEqual([a.film, a.why], ["failed", "its code has a mistake"]);
+    assert.ok((await t.state()).messages.some((m) => m.from === "system" && m.text === "From Claude: party.mp4 couldn't be made: its code has a mistake"));
+    await say("retry");
+    await say("start", "two");
+    assert.equal((await made("two", mp4)).status, 200);
+    a = (await t.state()).messages.find((m) => m.from === "claude").attachments[0];
+    assert.deepEqual([a.film, a.size, a.tries], [undefined, mp4.length, undefined]);
+    assert.deepEqual((await files()).sort(), ["party.mp4", "tune.wav"]);
+    const played = await fetch(`http://127.0.0.1:${t.port}/files/${film.id}/party.mp4`, { headers: { Range: "bytes=4-7" } });
+    assert.deepEqual([played.status, played.headers.get("content-type"), await played.text()], [206, "video/mp4", "ftyp"]);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a video that stops the window each time isn't tried forever", async () => {
+  const t = await start("film");
+  try {
+    await t.send("@Claude make a film");
+    const s = await t.until((s) => s.messages.some((m) => m.from === "claude"));
+    const { id } = s.messages.find((m) => m.from === "claude").attachments[0];
+    for (const want of [true, true, true, false]) assert.equal((await (await t.post("/api/film", { id, action: "start", by: "one" })).json()).ok, want);
+    assert.equal((await t.state()).messages.find((m) => m.from === "claude").attachments[0].film, "failed");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("every AI is told how to make a sound or a video: at the start, and again when asked for one", async () => {
+  const t = await start("plays");
+  try {
+    const used = async (text, n) => {
+      await t.send(text);
+      const s = await t.until((s) => s.messages.filter((m) => m.from === "claude").length === n);
+      return s.messages.filter((m) => m.from === "claude").at(-1).text;
+    };
+    assert.match(await used("@Claude hi", 1), /told how/);
+    assert.match(await used("@Claude sounds good", 2), /not told/);
+    assert.match(await used("@Claude now a video", 3), /told how/);
+  } finally {
+    await t.stop();
+  }
+});
+
 // ---------- files the AIs make ----------
 
 test("an AI's file blocks become a picture, a 3D model and a file; the Files list shows them", async () => {
@@ -1319,7 +1423,7 @@ test("each room counts the tokens its AIs use and how full their conversations a
     // compact: the summary is asked for in the same conversation, then the next message starts a new one with it
     const first = (await t.state()).messages.length;
     assert.deepEqual((await (await t.post("/api/compact", { room: "general" })).json()).compacting, ["claude"]);
-    await t.until((s) => s.messages.some((m) => m.from === "system" && /Claude's conversation here was compacted \(it was about \d+ tokens\)/.test(m.text)));
+    await t.until((s) => s.messages.some((m) => m.from === "system" && /Claude's conversation here was compacted \(it was about \d+K? tokens\)/.test(m.text)));
     g = await usage();
     assert.equal(g.usage.claude.runs, 2);
     assert.ok(g.usage.claude.context < 20, "about the summary's size now");
