@@ -148,11 +148,28 @@ function withFiles(words, listed = false) {
   });
 }
 
+// Each AI's own icon, drawn for CrossTalk (not its company's logo): a book, code braces, twin peaks and a lightning bolt.
+const FACES = {
+  claude: "M12 7.2C10 5.6 7.4 5 3.8 5v12.6c3.6 0 6.2.6 8.2 2.2 2-1.6 4.6-2.2 8.2-2.2V5c-3.6 0-6.2.6-8.2 2.2zM12 7.2v12.6",
+  codex: "M9 4.5c-2.1 0-3 .9-3 2.9v1.8c0 1.6-.7 2.4-2.2 2.8C5.3 12.4 6 13.2 6 14.8v1.8c0 2 .9 2.9 3 2.9M15 4.5c2.1 0 3 .9 3 2.9v1.8c0 1.6.7 2.4 2.2 2.8-1.5.4-2.2 1.2-2.2 2.8v1.8c0 2-.9 2.9-3 2.9M12 11.6v.8",
+  gemini: "M2.5 18.8 8.2 8.8l3 5.2M8.6 18.8 15.3 5.5l6.4 13.3zM2.5 18.8h7",
+  grok: "M13.6 3 5.5 13.6h5.7L10.2 21l8.3-10.9h-5.8z",
+};
+function faceIcon(id) {
+  const [svg, path] = ["svg", "path"].map((tag) => document.createElementNS("http://www.w3.org/2000/svg", tag));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  path.setAttribute("d", FACES[id]);
+  svg.append(path);
+  return svg;
+}
 function avatar(name, color, status) {
-  const a = el("div", "avatar", name[0]);
+  const agent = state?.agents.find((x) => x.name === name);
+  const a = el("div", "avatar", FACES[agent?.id] ? "" : name[0]);
+  if (FACES[agent?.id]) a.append(faceIcon(agent.id));
   a.style.setProperty("--ink", color);
-  // (the picture the owner chose for this AI, instead of its letter)
-  const picture = state?.agents.find((x) => x.name === name)?.picture;
+  // (the picture the owner chose for this AI, instead of its icon)
+  const picture = agent?.picture;
   if (picture) {
     const img = el("img");
     img.src = picture;

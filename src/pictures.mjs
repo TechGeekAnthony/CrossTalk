@@ -1,4 +1,4 @@
-// The picture the owner chose for each AI, shown instead of its letter. The window makes a small square PNG of what they
+// The picture the owner chose for each AI, shown instead of its icon. The window makes a small square PNG of what they
 // picked; it's kept in ~/.crosstalk/pictures/<AI>.png and goes along in a backup.
 
 import fs from "node:fs";
@@ -35,7 +35,7 @@ export function createPictures(home, ids) {
       return null;
     }
   }
-  // (null puts the letter back)
+  // (null puts the icon back)
   function set(id, base64) {
     if (!ids.includes(id)) throw new Error("That AI isn't here.");
     if (base64 === null) {

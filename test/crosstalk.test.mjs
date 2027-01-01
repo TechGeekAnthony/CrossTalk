@@ -6419,3 +6419,11 @@ test("stopping a tool's updater really ends it", { timeout: 30_000 }, async () =
   await assert.rejects(run);
   assert.ok(Date.now() - at < 15_000);
 });
+
+test("every AI has an icon of its own in the window", () => {
+  const code = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const icons = Object.fromEntries([.../^const FACES = \{([\s\S]*?)^\};/m.exec(code)[1].matchAll(/^ {2}(\w+): "([^"]+)",\r?$/gm)].map((m) => [m[1], m[2]]));
+  assert.deepEqual(Object.keys(icons).sort(), AGENTS.map((a) => a.id).sort());
+  assert.equal(new Set(Object.values(icons)).size, AGENTS.length);
+  for (const d of Object.values(icons)) assert.match(d, /^M[\d\s.,a-zA-Z-]+$/);
+});

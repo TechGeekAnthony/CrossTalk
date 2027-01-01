@@ -65,7 +65,7 @@ the chat. **Ctrl+K** opens search from anywhere in the chat.
   usual, CrossTalk says so, and **Try again** starts the download over on a new connection. **Keep my AIs' tools up to date** in Settings → App
   does it without asking (it's off at first). Looking for a new version asks each company only for its newest version
   number.
-- **Pictures for the AIs:** click an AI's circle in the AI panel to give it a picture instead of its letter. It's kept
+- **Pictures for the AIs:** click an AI's circle in the AI panel to give it a picture instead of its icon. It's kept
   on this PC, and in your backups.
 - **Out of usage:** when an AI's plan or balance runs out, CrossTalk says so once, in plain words, and leaves that AI
   alone in every room until you click **Try again** next to it. Then it answers what it missed in the room you're in.
